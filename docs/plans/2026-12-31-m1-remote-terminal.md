@@ -32,9 +32,11 @@
 | 0x04 SNAPSHOT | to client | pane | Ghostty snapshot bytes, ended by an empty frame |
 
 - Bit 0x80 on the type means the payload is one zstd frame. Used for payloads over 512 bytes when it saves at least 10%, and never when `Hello.compression` is false. Decompressed size is at most 4 MiB.
-- Messages: `Hello{min_version,max_version,client_id,compression,ghostty_commit}` / `HelloReply{version,server_version,ghostty_commit}`; `List`, `Create{name,cwd,argv,cols,rows}`, `Attach{pane,cols,rows,width_px,height_px,have_seq,read_only,history_lines}` / `Attached{pane,start_seq,mode: REPLAY|SNAPSHOT,cols,rows}`, `Detach`, `Resize`, `Focus`, `Kill`, `Ack{pane,seq}`, `Event{created|exited|title|cwd|renamed|resized}`, `PolicyRequest{pane,category,detail}`, `Error{code,message}`. Requests carry an `id` that the reply repeats; one without its own reply gets `Done`, and `id` 0 asks for none. `proto/foo.proto` is authoritative.
+- Messages: `Hello{min_version,max_version,client_id,compression,ghostty_commit}` / `HelloReply{version,server_version,ghostty_commit}`; `List`, `Create{name,cwd,argv,cols,rows}`, `Attach{pane,cols,rows,width_px,height_px,have_seq,read_only,history_lines}` / `Attached{pane,start_seq,mode: REPLAY|SNAPSHOT|SCREEN_TEXT,cols,rows}`, `Detach`, `Resize`, `Focus`, `Kill`, `Ack{pane,seq}`, `Event{created|exited|title|cwd|renamed|resized}`, `PolicyRequest{pane,category,detail}`, `Error{code,message}`. Requests carry an `id` that the reply repeats; one without its own reply gets `Done`, and `id` 0 asks for none. `proto/foo.proto` is authoritative.
 - Flow control: at most 1 MiB of unacknowledged output per pane. The client acknowledges every 256 KiB consumed, or when idle. When a client falls behind by more than 1 MiB, the server drops its backlog and, once it catches up, sends `Attached` with id 0 followed by a snapshot.
-- No overlapping version, or a different Ghostty commit: `REPLAY` still works, snapshots are refused with a clear error naming both versions.
+- No overlapping version: the server replies with version 0 and closes; the app names both versions and offers to update the server, which leaves programs running.
+- A different Ghostty commit: everything works, with `SCREEN_TEXT` in place of `SNAPSHOT`.
+- No OUTPUT is sent for a pane between its `Attached` and the empty frame that ends the snapshot. `start_seq` is the position after the snapshot.
 
 ## Review Focus
 - The link dies without a FIN (sleep, network change): the app notices within 15 s and resumes without lost or repeated output.
