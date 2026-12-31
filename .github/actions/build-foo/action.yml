@@ -1,0 +1,33 @@
+name: Build Foo.app
+description: Builds the app against the ghosttykit artifact of this run, with licences and, if build/dist/foo exists, the server.
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ghosttykit
+        path: build
+    - shell: bash
+      run: |
+        mkdir -p vendor/ghostty/src/macos build/ghosttykit
+        tar -xf build/ghosttykit.tar -C build/ghosttykit
+        cp -R build/ghosttykit/GhosttyKit.xcframework vendor/ghostty/src/macos/
+    # FooCore links zstd too. Ghostty's own decoder is written in Zig, so the
+    # library must export none of zstd's C symbols, or the linker would pick one.
+    - shell: bash
+      run: |
+        symbols=$(find build/ghosttykit/GhosttyKit.xcframework -name '*.a' -exec nm -gU {} +)
+        if grep -E ' _(ZSTD|ZDICT|HUF|FSE)_' <<<"$symbols"; then
+          echo "GhosttyKit exports zstd symbols, which would clash with FooCore's" >&2
+          exit 1
+        fi
+    - uses: ./.github/actions/xcodegen
+    - shell: bash
+      run: |
+        xcodegen generate --spec mac/Foo/project.yml
+        xcodebuild -project mac/Foo/Foo.xcodeproj -scheme Foo -configuration Release \
+          -destination 'platform=macOS,arch=x86_64' -derivedDataPath build/DerivedData build
+    - shell: bash
+      env:
+        GHOSTTY_LICENSES: build/ghosttykit/licenses
+      run: mac/Foo/scripts/bundle-extras.sh build/DerivedData/Build/Products/Release/Foo.app build/DerivedData

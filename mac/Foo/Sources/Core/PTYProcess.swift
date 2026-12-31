@@ -157,7 +157,7 @@ final class PTYProcess: @unchecked Sendable {
     /// Call exactly once.
     func start(feed: ByteFeed, onExit: @escaping @Sendable (Exit) -> Void) {
         let thread = Thread { [self] in run(feed: feed, onExit: onExit) }
-        thread.name = "spike.pty"
+        thread.name = "foo.pty"
         thread.qualityOfService = .userInitiated
         thread.start()
     }

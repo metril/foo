@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerate mac/Spike/Fixtures from real sessions, using libghostty-vt built
+# Regenerate mac/Foo/Fixtures from real sessions, using libghostty-vt built
 # from the patched Ghostty, and report snapshot sizes.
 # Run scripts/ghostty-src.sh first.
 set -euo pipefail
@@ -26,7 +26,7 @@ zig_run "$src" -v "$root/tools/snapshot-fixture:/tool:ro" -v "$work:/out" -- sh 
     done
 '
 
-dest=$root/mac/Spike/Fixtures
+dest=$root/mac/Foo/Fixtures
 mkdir -p "$dest"
-cp "$work/vim.snapshot" "$work/vim.expected.txt" "$work/shell.vt" "$dest/"
+cp "$work/history-short.snapshot" "$work/history-long.snapshot" "$work/vim.snapshot" "$work/vim.expected.txt" "$work/shell.vt" "$dest/"
 echo "wrote $dest"

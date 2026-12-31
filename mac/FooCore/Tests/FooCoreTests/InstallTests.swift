@@ -8,14 +8,14 @@ final class InstallTests: XCTestCase {
     /// Larger than a pipe's buffer, so it arrives in pieces.
     let binary = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
 
-    func run(_ program: String, _ arguments: [String], input: Data, home: URL) throws -> (Int32, String) {
+    func run(_ program: String, _ arguments: [String], input: Data, home: URL, path: String? = nil) throws -> (Int32, String) {
         // A file, not a pipe: a script that stops early must not kill the test.
         let inputFile = try scratchDirectory().appendingPathComponent("input")
         try input.write(to: inputFile)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: program)
         process.arguments = arguments
-        process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        process.environment = ["HOME": home.path, "PATH": (path.map { $0 + ":" } ?? "") + "/usr/bin:/bin:/usr/sbin:/sbin"]
         process.currentDirectoryURL = home
         let output = Pipe()
         process.standardInput = try FileHandle(forReadingFrom: inputFile)
@@ -31,12 +31,12 @@ final class InstallTests: XCTestCase {
         String(try run("/usr/bin/env", ["sha256sum"], input: data, home: home).1.prefix(64))
     }
 
-    func install(_ sent: Data, sha256: String, target: String, home: URL) throws -> (Int32, String) {
+    func install(_ sent: Data, sha256: String, target: String, home: URL, path: String? = nil) throws -> (Int32, String) {
         let command = try SSHCommand(controlDirectory: "/tmp/foo")
         let forwarding = Forwarding(agent: .init(.deny, .noPrompts), ports: .init(.deny, .noPrompts))
         let remote = try XCTUnwrap(try command.install(host: "h", forwarding: forwarding).last)
         let header = try SSHCommand.installHeader(sha256: sha256, target: target)
-        return try run("/bin/sh", ["-c", remote], input: header + sent, home: home)
+        return try run("/bin/sh", ["-c", remote], input: header + sent, home: home, path: path)
     }
 
     func files(in directory: URL) throws -> [String] {
@@ -89,6 +89,21 @@ final class InstallTests: XCTestCase {
         XCTAssertNotEqual(status, 0)
         XCTAssertEqual(try files(in: home), ["foo"])
         XCTAssertEqual(try files(in: home.appendingPathComponent("foo")), [])
+    }
+
+    func testAnotherSystemIsNamedAndNothingIsWritten() throws {
+        for (system, machine) in [("Darwin", "arm64"), ("Linux", "aarch64"), ("FreeBSD", "x86_64")] {
+            let home = try scratchDirectory()
+            let tools = try scratchDirectory()
+            let uname = tools.appendingPathComponent("uname")
+            try Data("#!/bin/sh\ncase $1 in -s) echo \(system) ;; -m) echo \(machine) ;; esac\n".utf8).write(to: uname)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: uname.path)
+            let (status, output) = try install(
+                binary, sha256: sha256(binary, home: home), target: ".local/bin/foo", home: home, path: tools.path)
+            XCTAssertNotEqual(status, 0)
+            XCTAssertTrue(output.contains("\(system) \(machine)"), output)
+            XCTAssertEqual(try files(in: home), [])
+        }
     }
 
     /// The script has to survive the quoting of any login shell.

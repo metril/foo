@@ -67,7 +67,9 @@ public struct SSHCommand: Sendable {
     public func master(host: String, interactive: Bool = true, forwarding: Forwarding) throws -> [String] {
         var options = try common(host: host, forwarding: forwarding)
         options += ["ControlPersist=no", "PermitLocalCommand=yes", "LocalCommand=echo \(Self.masterReady)"]
-        if !interactive { options.append("BatchMode=yes") }
+        // `ConnectTimeout` also counts the time the user takes to answer a jump
+        // host's prompt. Someone who is asked can cancel instead.
+        if !interactive { options += ["BatchMode=yes", Self.connectTimeout] }
         if forwarding.ports.verdict != .allow { options.append("ClearAllForwardings=yes") }
         return ["-N", "-M"] + options.flatMap { ["-o", $0] } + ["--", host]
     }
@@ -101,6 +103,8 @@ public struct SSHCommand: Sendable {
         "set -eu",
         "IFS= read -r sum",
         "IFS= read -r target",
+        "system=\"$(uname -s) $(uname -m)\"",
+        "[ \"$system\" = \"Linux x86_64\" ] || { echo \"foo: the server needs Linux x86_64; this host is $system\" >&2; exit 1; }",
         "case $target in /*) ;; *) target=$HOME/$target ;; esac",
         "dir=$(dirname -- \"$target\")",
         "umask 077",
@@ -125,16 +129,18 @@ public struct SSHCommand: Sendable {
         options += [
             "ControlMaster=no", "BatchMode=yes", "ProxyCommand=false", "PermitLocalCommand=no",
             "ClearAllForwardings=yes",
+            Self.connectTimeout,
         ]
         return ["-T"] + options.flatMap { ["-o", $0] } + ["--", host]
     }
+
+    private static let connectTimeout = "ConnectTimeout=10"
 
     private func common(host: String, forwarding: Forwarding) throws -> [String] {
         var options = [
             "ControlPath=\(try controlPath(host: host))",
             "ServerAliveInterval=5",
             "ServerAliveCountMax=2",
-            "ConnectTimeout=10",
             "RemoteCommand=none",
             // `ssh_config` could hide the messages that say why ssh failed.
             "LogLevel=INFO",

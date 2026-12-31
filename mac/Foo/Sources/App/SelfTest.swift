@@ -1,5 +1,6 @@
 import Cocoa
 import CoreImage
+import FooCore
 import GhosttyKit
 import Metal
 
@@ -59,7 +60,7 @@ final class SelfTest: @unchecked Sendable {
         "feed_text", "split_utf8", "key_callback", "mouse_callback", "resize_callback",
         "no_query_replies", "snapshot_vim", "corrupt_snapshot", "close_during_flood", "metal_device", "rendered_pixels",
         "frame_delivery", "resize_coverage",
-    ]
+    ] + SessionScenarios.names
 
     init(runtime: GhosttyRuntime, output: URL) {
         self.runtime = runtime
@@ -128,6 +129,7 @@ final class SelfTest: @unchecked Sendable {
         checkPixels(terminal)
         checkFrameDelivery(terminal)
         checkResizeCoverage()
+        checkSessions()
         lock.lock()
         checksDone = true
         lock.unlock()
@@ -404,6 +406,27 @@ final class SelfTest: @unchecked Sendable {
         abs(a.0 - b.0) <= 48 && abs(a.1 - b.1) <= 48 && abs(a.2 - b.2) <= 48
     }
 
+    /// Milestone 1: real sessions against a scripted stand-in for `ssh`.
+    private func checkSessions() {
+        guard let executable = Bundle.main.executablePath,
+              let helper = Bundle.main.url(forAuxiliaryExecutable: "foo-askpass")?.path,
+              let snapshot = Bundle.main.url(forResource: "vim", withExtension: "snapshot")?.path else {
+            for name in SessionScenarios.names { record(name, false, "not in the bundle") }
+            return
+        }
+        let expected = Self.lines(String(decoding: fixture("vim.expected", "txt") ?? Data(), as: UTF8.self))
+            .filter { !$0.isEmpty }
+        SessionScenarios(
+            executable: executable, askPassHelper: helper, snapshotFile: snapshot,
+            scratch: output.appendingPathComponent("sessions-\(getpid())"),
+            terminal: { [self] in
+                guard let terminal = makeTerminal() else { return nil }
+                return SurfaceScenarioTerminal(terminal: terminal, expected: expected)
+            },
+            record: { [self] in record($0, $1, $2) }
+        ).run()
+    }
+
     // MARK: Metrics
 
     private func measure(_ t: Terminal) {
@@ -586,5 +609,56 @@ final class SelfTest: @unchecked Sendable {
             exit(2)
         }
         exit(passed ? 0 : 1)
+    }
+}
+
+/// A real surface for a session scenario. Its window stays open until the
+/// self-test exits.
+private final class SurfaceScenarioTerminal: ScenarioTerminal, @unchecked Sendable {
+    let feed: ByteFeed
+    let size: PaneSize
+    let restore: @Sendable (Data) -> Bool
+    private let view: TerminalSurfaceView
+    /// The fixture's lines. Output after the snapshot overwrites the first.
+    private let expected: [String]
+
+    init?(terminal: Terminal, expected: [String]) {
+        let view = terminal.view
+        let grid = onMain { view.gridSize }
+        guard let surface = onMain({ view.surface }) else { return nil }
+        self.view = view
+        self.expected = Array(expected.dropFirst())
+        feed = terminal.feed
+        size = PaneSize(cols: UInt32(grid.columns), rows: UInt32(grid.rows))
+        nonisolated(unsafe) let target = surface
+        let position = view.scrollPosition
+        restore = { restoreKeepingView(target, $0, position: position) }
+    }
+
+    func scroll(rows: Int) {
+        onMain {
+            guard let surface = view.surface else { return }
+            let action = "scroll_page_lines:\(rows)"
+            _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
+        }
+    }
+
+    func scrollbar() -> HistoryPager.Scrollbar? { view.scrollPosition.value }
+
+    func topLine() -> String {
+        let line = screenText().split(separator: "\n", omittingEmptySubsequences: false).first ?? ""
+        return line.trimmingCharacters(in: .whitespaces)
+    }
+
+    func screenText() -> String { onMain { view.screenText() } }
+
+    func showsSnapshot() -> Bool {
+        var remaining = expected[...]
+        for line in screenText().split(separator: "\n") {
+            var line = String(line)
+            while line.last?.isWhitespace == true { line.removeLast() }
+            if line == remaining.first { remaining = remaining.dropFirst() }
+        }
+        return !expected.isEmpty && remaining.isEmpty
     }
 }

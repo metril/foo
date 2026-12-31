@@ -316,6 +316,26 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(h.messages().isEmpty)
     }
 
+    func testSnapshotIsAcknowledgedAndThenOutputWhenIdle() {
+        let h = Harness()
+        h.ready()
+        h.attach(1)
+        // The server dropped the backlog and restarts the pane by itself.
+        h.attached(1, seq: 5000, snapshot: true, id: 0)
+        h.frame(.snapshot, 1, Data("SNAP".utf8))
+        h.frame(.snapshot, 1, Data())
+        guard case .snapshotEnd(1, let end) = h.changes.last else { return XCTFail("\(h.changes)") }
+        XCTAssertTrue(h.messages().isEmpty, "received is not consumed")
+        h.send(.consumed(pane: 1, end))
+        XCTAssertEqual(h.messages().map(\.ack), [.with { $0.pane = 1; $0.seq = 5000 }])
+        h.changes = []
+        h.frame(.output, 1, Data("more".utf8))
+        h.send(.consumed(pane: 1, h.outputs[0].2))
+        XCTAssertTrue(h.messages().isEmpty)
+        h.advance(1)
+        XCTAssertEqual(h.messages().map(\.ack), [.with { $0.pane = 1; $0.seq = 5004 }])
+    }
+
     func testReloadHistoryAsksForASnapshot() {
         let h = Harness()
         h.ready()

@@ -29,6 +29,9 @@ public struct PaneStream: Sendable {
     /// Replayed bytes the app already has.
     private var skip: UInt64 = 0
     private var receivingSnapshot = false
+    /// A snapshot the server has not been told about. It sends nothing more
+    /// for a pane it restarted until it hears.
+    private var owesSnapshot = false
     /// Attached on the current connection.
     public private(set) var isLive = false
 
@@ -46,6 +49,7 @@ public struct PaneStream: Sendable {
         let resumes = !snapshot && !receivingSnapshot && received.map { startSeq <= $0 } == true
         isLive = true
         receivingSnapshot = snapshot
+        owesSnapshot = snapshot
         acknowledged = startSeq
         if resumes {
             skip = received! - startSeq
@@ -86,8 +90,15 @@ public struct PaneStream: Sendable {
     /// The app has processed output up to `position`. Returns a position to
     /// acknowledge now, if one is due.
     public mutating func consumed(_ position: OutputPosition) -> UInt64? {
-        guard position.epoch == epoch, let received, position.seq <= received, position.seq > consumedSeq
-        else { return nil }
+        guard position.epoch == epoch, let received, position.seq <= received else { return nil }
+        // Due at once, though the snapshot's position counts no new bytes.
+        if owesSnapshot, !receivingSnapshot, position.seq >= consumedSeq {
+            owesSnapshot = false
+            consumedSeq = position.seq
+            acknowledged = consumedSeq
+            return consumedSeq
+        }
+        guard position.seq > consumedSeq else { return nil }
         consumedSeq = position.seq
         guard consumedSeq > acknowledged, consumedSeq - acknowledged >= Self.acknowledgeEvery else { return nil }
         return takeAcknowledgement()
@@ -103,6 +114,7 @@ public struct PaneStream: Sendable {
     public mutating func disconnected() {
         isLive = false
         skip = 0
+        owesSnapshot = false
         // Half a snapshot is no screen at all.
         if receivingSnapshot {
             received = nil

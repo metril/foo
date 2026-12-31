@@ -59,7 +59,16 @@ jobs:
           mkdir -p build/ghosttykit
           cp -R vendor/ghostty/src/macos/GhosttyKit.xcframework build/ghosttykit/
           cp vendor/ghostty/src/include/ghostty.h build/ghosttykit/
-          tar -cf build/ghosttykit.tar -C build/ghosttykit GhosttyKit.xcframework ghostty.h
+          # The licences of Ghostty and of every package it may link.
+          mkdir -p build/ghosttykit/licenses
+          cp vendor/ghostty/src/LICENSE build/ghosttykit/licenses/ghostty-LICENSE
+          find vendor/ghostty/src/zig-pkg -maxdepth 3 -type f \
+            \( -iname 'LICENSE*' -o -iname 'LICENCE*' -o -iname 'COPYING*' -o -iname 'OFL*' -o -iname 'NOTICE*' \) |
+            while IFS= read -r file; do
+              name=${file#vendor/ghostty/src/zig-pkg/}
+              cp "$file" "build/ghosttykit/licenses/${name//\//-}"
+            done
+          tar -cf build/ghosttykit.tar -C build/ghosttykit GhosttyKit.xcframework ghostty.h licenses
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ghosttykit
