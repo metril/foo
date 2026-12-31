@@ -43,7 +43,7 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 - **Terminal queries:** exactly one side replies, the Foo server or tmux. Mac surfaces and `foo attach` never do, or programs would receive duplicate answers.
 - **Several clients:** the last active client sets the size. Read-only attach is supported by the protocol.
 - **`Backend` protocol (Swift):** Foo server, tmux and local shell implement the same session/tab/pane/event interface, so UI code never checks which it is.
-- **tmux backend:** own control-mode parser in Swift. Uses `pause-after` flow control, `refresh-client -C` for size, `-B` subscriptions for status, and a force-detach that always works. One control client per open session; other sessions are polled with `list-panes -a`, keeping within sshd's default limit of 10 channels per connection. Minimum tmux 3.2.
+- **tmux backend:** own control-mode parser in Swift. Uses `pause-after` flow control, `refresh-client -C` for size, `-B` subscriptions for status, and a force-detach that always works. One control client per open session, keeping within sshd's default limit of 10 channels per connection. Sessions that are not open are never polled: tmux's own notifications (`%sessions-changed`, `%unlinked-window-*`) say when the list changed, and Foo then runs `list-panes -a` once. It also does so when you expand the host or return to the app, since tmux does not announce pane titles in other sessions. Minimum tmux 3.2; milestone 3 confirms which notifications each version sends.
 - **Files** travel over the Foo protocol on Foo hosts and over SFTP elsewhere. **Forwarding** uses `ssh -O forward` on the shared connection, so both also work on tmux-only hosts.
 - **VS Code extension (TypeScript):** runs on the host under Remote-SSH. It adds a Foo terminal profile and an attach/create picker, both running `foo attach`. Closing the terminal detaches. VS Code draws these panes itself, so they do not use libghostty.
 
@@ -125,7 +125,7 @@ Send only what the user can see or asks for, and never add delay to typing to sa
 - **History on demand.** Older pages are sent when scrolled to or matched by a search, then cached on the Mac. Search returns matches, not history.
 - **Small frames.** Binary protocol with variable-length headers. Output is sent at once when idle and combined for a few milliseconds only under load. Layout and status are sent as changes, not full state.
 - **Compression.** Streaming zstd for snapshots, history and bulk output. Keystrokes and tiny frames skip it. If `ssh -G` reports `Compression yes`, Foo leaves compression to SSH.
-- **Idle means silent.** No polling between app and Foo server; only the SSH keepalive. tmux polling runs only while its sidebar entries are visible.
+- **No polling, anywhere.** Foo reacts to events: socket and PTY readiness, tmux notifications, and macOS wake and network changes. When idle, the only traffic is the SSH keepalive, which is what detects a dead link. Timers are one-shot deadlines, such as timeouts and reconnect delays, never repeated checks. The one exception outside Foo is tmux, which checks subscribed values itself once a second and sends only changes.
 - **Lean code.** Bounded buffers, no copies or per-chunk allocations on the output path, no work for hidden panes on the Mac.
 - **Enforced in CI.** Scripted scenarios (idle, typing, build log, flood, hidden panes, reattach, reconnect) record bytes on the wire, latency, CPU and memory. Exceeding a stored budget fails the build.
 
