@@ -50,6 +50,13 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 ## Scrollback, mouse and copying
 - **Scrollback:** 100,000 lines per pane by default, set with `scrollback_lines` globally or per host (0 turns it off). The Foo server keeps it on disk, with a total cap per host (default 5 GB, configurable) that drops the oldest history of closed panes first, then of open ones.
 - **Loading:** attaching sends the screen and the latest 10,000 lines. Scrolling past that loads more. Ghostty snapshots carry history newest-first so a decoder can prepend it; rebuilding the pane's view is the fallback. Search runs on the server over the full history.
+- **On disk:** `~/.local/state/foo/panes/<id>/` (directories 0700, files 0600).
+  - `history/NNNNNN.zst`: append-only segments of finished lines as UTF-8 text with standard colour and link escape codes. Lines are stored unwrapped, so they fit any window width. Each segment is a series of independent zstd frames of about 256 KiB of text, readable with `zstdcat FILE | less -R`.
+  - `history/index`: first line number, time and byte offset of each frame, plus prompt marks. It can be rebuilt from the segments.
+  - `screen.snap`: latest Ghostty snapshot of the live screen, replaced atomically. If a newer Ghostty cannot read it, only the live screen is lost, not history.
+  - Only lines that have scrolled off the screen are written, in batches and never on the typing path. Full-screen programs and progress-bar redraws add nothing. Trimming deletes whole old segments.
+  - To show old lines, the server loads the frames into a temporary terminal at the client's width and sends the result as snapshot pages.
+  - Clearing scrollback (`CSI 3 J`, sent by many `clear` commands) deletes it from disk too. Files are not encrypted. Inline images are not kept in history.
 - **tmux panes:** older history comes from tmux and is bounded by its own `history-limit` (2,000 lines by default, set in `tmux.conf`, new panes only). Foo shows that limit and never changes it. While attached, Foo keeps new output up to its own limit.
 - **Mouse:** click to focus panes, tabs and sidebar items; drag dividers; drag, double-click and triple-click to select; Option-drag for a rectangle; Cmd-click links; right-click menu. Selection stays inside one pane and wrapped lines copy as one line.
 - **Programs that use the mouse** (vim, htop) receive clicks and scrolling; hold Shift to select text instead. On attach, Foo restores each pane's mouse mode, read from tmux's `mouse_*` flags on tmux hosts.
