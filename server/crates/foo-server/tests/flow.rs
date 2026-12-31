@@ -64,8 +64,8 @@ fn a_gap_too_large_to_replay_is_a_snapshot() {
     assert!(attached.start_seq > 2_000_000);
     let text = screen_text(&c.panes[&pane]).unwrap();
     assert!(text.contains("end"));
-    // 10,000 lines of history by default.
-    assert!(text.contains("\n391000\n") && !text.contains("\n300000\n"));
+    // 2,000 lines of history by default.
+    assert!(text.contains("\n399000\n") && !text.contains("\n391000\n"));
     // More can be asked for.
     let mut more = fx.connect();
     more.attach_with(pb::Attach {
