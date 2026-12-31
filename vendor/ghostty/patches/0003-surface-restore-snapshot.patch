@@ -1,0 +1,788 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index ed05bbc..d9dacb7 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -1213,6 +1213,12 @@ GHOSTTY_API void ghostty_surface_write_buffer(ghostty_surface_t,
+ GHOSTTY_API void ghostty_surface_process_exit(ghostty_surface_t,
+                                               uint32_t exit_code,
+                                               uint64_t runtime_ms);
++// Replace the whole terminal with a libghostty-vt snapshot, then reflow it to
++// the surface's size. Returns false and changes nothing if the data is bad.
++// Same queue as ghostty_surface_write_buffer.
++GHOSTTY_API bool ghostty_surface_restore_snapshot(ghostty_surface_t,
++                                                  const uint8_t*,
++                                                  uintptr_t);
+ GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 34b88ec..47949ee 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -1962,6 +1962,21 @@ pub const CAPI = struct {
+         }, .{ .forever = {} });
+     }
+ 
++    /// Replace the screen of a surface with a terminal snapshot. False if the
++    /// snapshot could not be restored, leaving the surface unchanged.
++    export fn ghostty_surface_restore_snapshot(
++        surface: *Surface,
++        ptr: ?[*]const u8,
++        len: usize,
++    ) bool {
++        const data = ptr orelse return false;
++        surface.core_surface.io.restoreSnapshot(data[0..len]) catch |err| {
++            log.warn("error restoring snapshot err={}", .{err});
++            return false;
++        };
++        return true;
++    }
++
+     /// Returns true if the surface has a selection.
+     export fn ghostty_surface_has_selection(surface: *Surface) bool {
+         return surface.core_surface.hasSelection();
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 04635b3..ed95bdb 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -11,6 +11,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
+ const EnvMap = std.process.Environ.Map;
+ const posix = std.posix;
+ const termio = @import("../termio.zig");
++const snapshot_limits = @import("snapshot_limits.zig");
+ const StreamHandler = @import("stream_handler.zig").StreamHandler;
+ const terminalpkg = @import("../terminal/main.zig");
+ const global = @import("../global.zig");
+@@ -727,6 +728,182 @@ pub fn processHostOutput(self: *Termio, buf: []const u8) void {
+     }
+ }
+ 
++/// The state of our terminal that belongs to this surface rather than to the
++/// program, and so survives restoring a snapshot.
++const LocalState = struct {
++    grid: renderer.GridSize,
++    width_px: u32,
++    height_px: u32,
++    background: ?terminalpkg.color.RGB,
++    foreground: ?terminalpkg.color.RGB,
++    cursor_color: ?terminalpkg.color.RGB,
++    palette: terminalpkg.color.Palette,
++    default_modes: terminalpkg.ModePacked,
++    cursor_style: terminalpkg.CursorStyle,
++    cursor_blink: ?bool,
++    xt_checksum: terminalpkg.xt_checksum.Flags,
++    scrollback_bytes: ?usize,
++    scrollback_lines: ?usize,
++    image_storage_limit: usize,
++    image_limits: terminalpkg.kitty.graphics.LoadingImage.Limits,
++    focused: bool,
++    visible: bool,
++
++    /// The renderer lock must be held.
++    fn init(self: *const Termio) LocalState {
++        const t = &self.terminal;
++        const primary = t.screens.get(.primary).?;
++        const limits = &primary.pages.limits;
++        const unlimited = std.math.maxInt(usize);
++        return .{
++            .grid = .{ .columns = t.cols, .rows = t.rows },
++            .width_px = t.width_px,
++            .height_px = t.height_px,
++            .background = t.colors.background.default,
++            .foreground = t.colors.foreground.default,
++            .cursor_color = t.colors.cursor.default,
++            .palette = t.colors.palette.original.*,
++            .default_modes = t.modes.default,
++            .cursor_style = t.cursor.default_style,
++            .cursor_blink = t.cursor.default_blink,
++            .xt_checksum = t.default_xt_checksum,
++            .scrollback_bytes = if (limits.bytes.explicit == unlimited) null else limits.bytes.explicit,
++            .scrollback_lines = if (limits.lines.explicit == unlimited) null else limits.lines.explicit,
++            .image_storage_limit = self.config.image_storage_limit,
++            .image_limits = primary.kitty_images.image_limits,
++            .focused = t.flags.focused,
++            .visible = t.flags.visible,
++        };
++    }
++
++    fn apply(
++        self: *const LocalState,
++        alloc: Allocator,
++        t: *terminalpkg.Terminal,
++    ) !void {
++        t.colors.background.default = self.background;
++        t.colors.foreground.default = self.foreground;
++        t.colors.cursor.default = self.cursor_color;
++        try t.colors.palette.changeDefault(alloc, self.palette);
++        t.modes.default = self.default_modes;
++        t.setDefaultCursorStyle(self.cursor_style);
++        t.setDefaultCursorBlink(self.cursor_blink);
++        t.default_xt_checksum = self.xt_checksum;
++        t.setScrollbackMaxBytes(self.scrollback_bytes);
++        t.setScrollbackMaxLines(self.scrollback_lines);
++        t.setKittyGraphicsSizeLimit(alloc, self.image_storage_limit);
++        t.setKittyGraphicsLoadingLimits(self.image_limits);
++        t.flags.focused = self.focused;
++        t.flags.visible = self.visible;
++    }
++
++    /// Resize (and so reflow) a terminal to the surface's grid.
++    fn resize(
++        self: *const LocalState,
++        alloc: Allocator,
++        t: *terminalpkg.Terminal,
++    ) !void {
++        try t.resize(alloc, .{
++            .cols = self.grid.columns,
++            .rows = self.grid.rows,
++            .cell_size_px = .{
++                .width = self.width_px / self.grid.columns,
++                .height = self.height_px / self.grid.rows,
++            },
++        });
++        t.width_px = self.width_px;
++        t.height_px = self.height_px;
++    }
++};
++
++/// Replace the terminal with the one encoded in a snapshot. On error nothing
++/// has changed. Must not be called concurrently with processOutput.
++///
++/// Decoding, reflowing and freeing the old terminal all happen outside the
++/// renderer lock, which is only held to swap.
++///
++/// The snapshot is untrusted: see snapshot_limits.zig for what bounds it.
++pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
++    var local = local: {
++        self.renderer_state.mutex.lockUncancelable(global.io());
++        defer self.renderer_state.mutex.unlock(global.io());
++        break :local LocalState.init(self);
++    };
++
++    try snapshot_limits.check(data);
++    var source: std.Io.Reader = .fixed(data);
++    var decoder: terminalpkg.snapshot.Decoder = .init(&source);
++    var decoded = try decoder.ready(self.alloc, global.io(), .{
++        // A continuation is part of the data so can't be larger.
++        .max_continuation_bytes = data.len,
++        .kitty_image_storage_limit = local.image_storage_limit,
++    });
++    defer decoded.deinit(self.alloc);
++
++    // After the swap below this holds the old terminal.
++    var t = decoded.toOwned();
++    defer t.deinit(self.alloc);
++    // The history that follows is kept only up to the local limits.
++    t.setScrollbackMaxBytes(@min(
++        local.scrollback_bytes orelse snapshot_limits.max_history_bytes,
++        snapshot_limits.max_history_bytes,
++    ));
++    t.setScrollbackMaxLines(local.scrollback_lines);
++    while (try decoder.next(self.alloc, &t)) |_| {}
++    if (source.bufferedLen() > 0) return error.TrailingData;
++
++    try local.apply(self.alloc, &t);
++    try local.resize(self.alloc, &t);
++
++    {
++        self.renderer_state.mutex.lockUncancelable(global.io());
++        defer self.renderer_state.mutex.unlock(global.io());
++
++        // The surface may have been resized or refocused while we decoded.
++        const old = &self.terminal;
++        local.grid = .{ .columns = old.cols, .rows = old.rows };
++        local.width_px = old.width_px;
++        local.height_px = old.height_px;
++        try local.resize(self.alloc, &t);
++        t.flags.focused = old.flags.focused;
++        t.flags.visible = old.flags.visible;
++
++        // Selection, search and mouse gestures hold pins into the old
++        // screens. They detect that by the screen generation changing.
++        for ([_]terminalpkg.ScreenSet.Key{ .primary, .alternate }) |key| {
++            t.screens.generations.put(key, old.screens.generation(key) +% 1);
++        }
++
++        // Everything derived from the old contents must be rebuilt.
++        t.flags.dirty.clear = true;
++        t.flags.search_viewport_dirty = true;
++        const images_dirty = old.screens.active.kitty_images.dirty +% 1;
++        var it = t.screens.all.iterator();
++        while (it.next()) |entry| entry.value.*.kitty_images.dirty = images_dirty;
++
++        std.mem.swap(terminalpkg.Terminal, &self.terminal, &t);
++
++        // Drop our own unfinished input and take on the snapshot's.
++        const stream = &self.terminal_stream;
++        stream.parser.deinit();
++        stream.parser = .init();
++        stream.parser.osc_parser.alloc = self.alloc;
++        stream.utf8decoder = .{};
++        stream.handler.resetUnfinished();
++        switch (decoded.continuation) {
++            .ground => {},
++            .bytes => |bytes| stream.nextSlice(bytes),
++        }
++
++        // The IO thread tracks this mode itself.
++        self.queueMessage(.{
++            .linefeed_mode = self.terminal.modes.get(.linefeed),
++        }, .locked);
++    }
++
++    self.renderer_wakeup.notify() catch {};
++}
++
+ /// Process output from readdata but the lock is already held.
+ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+     // Schedule a render. We can call this first because we have the lock.
+@@ -913,3 +1090,380 @@ test "suppress replies: resize with mode 2048 sends nothing when host-managed" {
+     try testing.expectEqual(100, io.terminal.cols);
+     try testing.expectEqual(0, written);
+ }
++
++/// Enough of a host-managed Termio to process output and restore snapshots.
++const RestoreTest = struct {
++    mutex: std.Io.Mutex = .init,
++    renderer_state: renderer.State,
++    io: Termio,
++
++    fn write(_: ?*anyopaque, _: [*]const u8, _: usize) callconv(.c) void {}
++
++    fn create(cols: u16, rows: u16) !*RestoreTest {
++        const testing = std.testing;
++        const alloc = testing.allocator;
++        const self = try alloc.create(RestoreTest);
++        errdefer alloc.destroy(self);
++        self.mutex = .init;
++        self.renderer_state = .{ .mutex = &self.mutex, .terminal = &self.io.terminal };
++
++        const io = &self.io;
++        io.alloc = alloc;
++        io.backend = .{ .host_managed = .init(try .initC(null, write, null)) };
++        io.terminal = try .init(testing.io, alloc, .{
++            .cols = cols,
++            .rows = rows,
++            .max_scrollback_bytes = null,
++        });
++        io.config.image_storage_limit = 1024 * 1024;
++        io.renderer_state = &self.renderer_state;
++        io.renderer_mailbox = try renderer.Thread.Mailbox.create(alloc);
++        io.renderer_wakeup = try xev.Async.init();
++        io.mailbox = try termio.Mailbox.initSPSC(alloc);
++        io.last_cursor_reset = null;
++        io.terminal_stream = .init(.{
++            .allocator = alloc,
++            .handler = .{
++                .alloc = alloc,
++                .size = &io.size,
++                .terminal = &io.terminal,
++                .termio_mailbox = &io.mailbox,
++                .surface_mailbox = undefined,
++                .renderer_state = &self.renderer_state,
++                .renderer_mailbox = io.renderer_mailbox,
++                .renderer_wakeup = io.renderer_wakeup,
++                .enquiry_response = "",
++                .osc_color_report_format = .@"16-bit",
++                .clipboard_write = .deny,
++                .clipboard_write_limit = 0,
++                .xt_checksum_report = false,
++                .host_managed = true,
++            },
++        });
++        return self;
++    }
++
++    fn destroy(self: *RestoreTest) void {
++        const alloc = self.io.alloc;
++        self.io.terminal_stream.deinit();
++        self.io.mailbox.deinit(alloc);
++        self.io.renderer_wakeup.deinit();
++        self.io.renderer_mailbox.destroy(alloc);
++        self.io.terminal.deinit(alloc);
++        alloc.destroy(self);
++    }
++
++    /// The viewport text.
++    fn expectScreen(self: *RestoreTest, expected: []const u8) !void {
++        const text = try self.io.terminal.plainString(std.testing.allocator);
++        defer std.testing.allocator.free(text);
++        try std.testing.expectEqualStrings(expected, text);
++    }
++};
++
++/// Snapshot a terminal of the given size after feeding it `input`.
++fn testSnapshot(
++    cols: u16,
++    rows: u16,
++    input: []const u8,
++    continuation: []const u8,
++) ![]u8 {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    var t: terminalpkg.Terminal = try .init(testing.io, alloc, .{
++        .cols = cols,
++        .rows = rows,
++        .max_scrollback_bytes = null,
++    });
++    defer t.deinit(alloc);
++    var stream = t.vtStream();
++    defer stream.deinit();
++    stream.nextSlice(input);
++
++    var out: std.Io.Writer.Allocating = .init(alloc);
++    errdefer out.deinit();
++    try terminalpkg.snapshot.encode(alloc, &out.writer, &t, .{
++        .continuation = if (continuation.len == 0) .ground else .{ .bytes = continuation },
++    });
++    return try out.toOwnedSlice();
++}
++
++test "restore snapshot: alternate screen, modes and scrollback round-trip" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var input: std.Io.Writer.Allocating = .init(alloc);
++    defer input.deinit();
++    for (1..5001) |i| try input.writer.print("line {d}\r\n", .{i});
++    try input.writer.writeAll(
++        "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[H~ vim\r\n~ text",
++    );
++    const snapshot = try testSnapshot(20, 4, input.written(), "");
++    defer alloc.free(snapshot);
++
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++    rt.io.processOutput("old");
++    try rt.io.restoreSnapshot(snapshot);
++
++    const t = &rt.io.terminal;
++    try testing.expectEqual(.alternate, t.screens.active_key);
++    try testing.expectEqual(.button, t.flags.mouse_event);
++    try testing.expectEqual(.sgr, t.flags.mouse_format);
++    try testing.expect(t.modes.get(.bracketed_paste));
++    try rt.expectScreen("~ vim\n~ text");
++
++    rt.io.processOutput("\x1b[?1049l");
++    try rt.expectScreen("line 4998\nline 4999\nline 5000");
++    t.scrollViewport(.top);
++    try rt.expectScreen("line 1\nline 2\nline 3\nline 4");
++}
++
++test "restore snapshot: bad data changes nothing" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    const snapshot = try testSnapshot(20, 4, "new text\r\n", "");
++    defer alloc.free(snapshot);
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++    rt.io.processOutput("old text");
++    const screen = rt.io.terminal.screens.active;
++
++    // Every truncation point, and every byte with one bit flipped.
++    for (0..snapshot.len) |len| {
++        try testing.expect(std.meta.isError(rt.io.restoreSnapshot(snapshot[0..len])));
++    }
++    const bad = try alloc.dupe(u8, snapshot);
++    defer alloc.free(bad);
++    for (bad, 0..) |*byte, i| {
++        const bit = @as(u8, 1) << @intCast(i % 8);
++        byte.* ^= bit;
++        defer byte.* ^= bit;
++        try testing.expect(std.meta.isError(rt.io.restoreSnapshot(bad)));
++    }
++
++    try testing.expectEqual(screen, rt.io.terminal.screens.active);
++    try rt.expectScreen("old text");
++}
++
++test "restore snapshot: a different grid size reflows" {
++    const testing = std.testing;
++    const snapshot = try testSnapshot(10, 4, "abcdefghijklmnopqrst", "");
++    defer testing.allocator.free(snapshot);
++    const rt = try RestoreTest.create(40, 6);
++    defer rt.destroy();
++    try rt.io.restoreSnapshot(snapshot);
++    try testing.expectEqual(40, rt.io.terminal.cols);
++    try testing.expectEqual(6, rt.io.terminal.rows);
++    try rt.expectScreen("abcdefghijklmnopqrst");
++}
++
++test "restore snapshot: later output completes unfinished input" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++
++    // An escape sequence cut in two. The surface's own unfinished input
++    // must not leak into it.
++    {
++        const snapshot = try testSnapshot(20, 4, "a", "\x1b[3");
++        defer alloc.free(snapshot);
++        rt.io.processOutput("\x1b]0;unfinished title");
++        try rt.io.restoreSnapshot(snapshot);
++        rt.io.processOutput("1mred");
++        try rt.expectScreen("ared");
++        const fg = rt.io.terminal.screens.active.cursor.style.fg_color;
++        try testing.expectEqual(1, fg.palette);
++    }
++
++    // A UTF-8 character cut in two.
++    {
++        const snapshot = try testSnapshot(20, 4, "b", "\xe2\x82");
++        defer alloc.free(snapshot);
++        try rt.io.restoreSnapshot(snapshot);
++        rt.io.processOutput("\xac");
++        try rt.expectScreen("b\u{20ac}");
++    }
++}
++
++test "restore snapshot: keeps local settings and invalidates old screen state" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const snapshot = try testSnapshot(20, 4, "\x1b]4;2;#010203\x07new", "");
++    defer alloc.free(snapshot);
++
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++    const t = &rt.io.terminal;
++    const bg: terminalpkg.color.RGB = .{ .r = 9, .g = 8, .b = 7 };
++    var palette = terminalpkg.color.default;
++    palette[1] = bg;
++    try t.colors.palette.changeDefault(alloc, palette);
++    t.colors.background.default = bg;
++    t.setDefaultCursorStyle(.underline);
++    t.setScrollbackMaxLines(1234);
++    t.width_px = 200;
++    t.height_px = 80;
++    t.flags.focused = false;
++    const generation = t.screens.generation(.primary);
++
++    var gesture: terminalpkg.SelectionGesture = .init;
++    defer gesture.deinit(t);
++    _ = try gesture.press(t, .{
++        .time = null,
++        .pin = t.screens.active.pages.pin(.{ .active = .{} }).?,
++        .xpos = 0,
++        .ypos = 0,
++        .max_distance = 1,
++        .repeat_interval = 0,
++        .word_boundary_codepoints = &.{},
++    });
++    try testing.expect(gesture.validatedLeftClickPin(&t.screens) != null);
++
++    try rt.io.restoreSnapshot(snapshot);
++
++    try testing.expectEqual(bg, t.colors.background.get().?);
++    try testing.expectEqual(bg, t.colors.palette.current[1]);
++    try testing.expectEqual(2, t.colors.palette.current[2].g);
++    try testing.expectEqual(.underline, t.screens.active.cursor.cursor_style);
++    try testing.expectEqual(1234, t.screens.active.pages.limits.lines.explicit);
++    try testing.expectEqual(200, t.width_px);
++    try testing.expectEqual(80, t.height_px);
++    try testing.expect(!t.flags.focused);
++    try testing.expect(t.screens.generation(.primary) != generation);
++    try testing.expect(gesture.validatedLeftClickPin(&t.screens) == null);
++    try testing.expect(t.screens.active.selection == null);
++}
++
++/// Records of a snapshot by tag, so that tests can forge them.
++fn testRecord(data: []u8, tag: terminalpkg.snapshot.record.Tag) []u8 {
++    var offset: usize = 10; // the envelope
++    while (true) {
++        const len = std.mem.readInt(u32, data[offset + 2 ..][0..4], .little);
++        const record = data[offset..][0 .. 10 + len];
++        if (std.mem.readInt(u16, record[0..2], .little) == @backingInt(tag)) return record;
++        offset += record.len;
++    }
++}
++
++/// Overwrite an integer in the payload of the first record with `tag` and
++/// make its checksum right again.
++fn testForge(
++    comptime T: type,
++    data: []u8,
++    tag: terminalpkg.snapshot.record.Tag,
++    offset: usize,
++    value: T,
++) void {
++    const record = testRecord(data, tag);
++    std.mem.writeInt(T, record[10 + offset ..][0..@sizeOf(T)], value, .little);
++    var crc = @import("../crc32c.zig").Crc32c.init();
++    crc.update(record[0..6]);
++    crc.update(record[10..]);
++    std.mem.writeInt(u32, record[6..10], crc.final(), .little);
++}
++
++/// Restoring must fail before anything is allocated.
++fn expectRejected(rt: *RestoreTest, expected: anyerror, data: []const u8) !void {
++    const alloc = rt.io.alloc;
++    rt.io.alloc = std.testing.failing_allocator;
++    defer rt.io.alloc = alloc;
++    try std.testing.expectError(expected, rt.io.restoreSnapshot(data));
++}
++
++test "restore snapshot: hostile sizes are rejected before allocating" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const limits = snapshot_limits;
++
++    const good = try testSnapshot(20, 4, "\x1b]8;;http://x\x07link", "");
++    defer alloc.free(good);
++    const bad = try alloc.dupe(u8, good);
++    defer alloc.free(bad);
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++    rt.io.processOutput("old text");
++
++    // Forging the value already there gives a snapshot that still restores.
++    testForge(u16, bad, .terminal, 0, 20);
++    try testing.expectEqualSlices(u8, good, bad);
++
++    const Forge = struct {
++        fn case(
++            comptime T: type,
++            t: *RestoreTest,
++            source: []const u8,
++            scratch: []u8,
++            tag: terminalpkg.snapshot.record.Tag,
++            offset: usize,
++            value: T,
++        ) !void {
++            @memcpy(scratch, source);
++            testForge(T, scratch, tag, offset, value);
++            errdefer std.debug.print("forged {t} at {d}\n", .{ tag, offset });
++            try expectRejected(t, error.SnapshotTooLarge, scratch);
++        }
++    };
++
++    // Columns and rows of the terminal.
++    try Forge.case(u16, rt, good, bad, .terminal, 0, 65535);
++    try Forge.case(u16, rt, good, bad, .terminal, 2, 65535);
++    // The pwd length, after the header, tab stops, palette and override mask.
++    const pwd_len = terminalpkg.snapshot.terminal.Header.len + 3 + 768 + 32;
++    try Forge.case(u32, rt, good, bad, .terminal, pwd_len, std.math.maxInt(u32));
++    // The title length, after an empty pwd.
++    try Forge.case(u32, rt, good, bad, .terminal, pwd_len + 4, std.math.maxInt(u32));
++    // The cursor hyperlink URI length, after its kind and ID.
++    const uri_len = terminalpkg.snapshot.screen.Header.len + 1 + 4;
++    try Forge.case(u32, rt, good, bad, .screen, uri_len, std.math.maxInt(u32));
++    // Page columns, grapheme capacity and string capacity.
++    try Forge.case(u16, rt, good, bad, .page, 0, 65535);
++    try Forge.case(u32, rt, good, bad, .page, 12, std.math.maxInt(u32));
++    try Forge.case(u32, rt, good, bad, .page, 16, std.math.maxInt(u32));
++
++    // A record claiming more than the input holds.
++    @memcpy(bad, good);
++    std.mem.writeInt(u32, bad[12..16], std.math.maxInt(u32), .little);
++    try expectRejected(rt, error.InvalidSnapshot, bad);
++
++    const huge = try alloc.alloc(u8, limits.max_bytes + 1);
++    defer alloc.free(huge);
++    @memset(huge, 0);
++    try expectRejected(rt, error.SnapshotTooLarge, huge);
++
++    try rt.expectScreen("old text");
++}
++
++test "restore snapshot: history stops at the local scrollback limit" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var input: std.Io.Writer.Allocating = .init(alloc);
++    defer input.deinit();
++    for (1..10_001) |i| try input.writer.print("line {d}\r\n", .{i});
++    const snapshot = try testSnapshot(20, 4, input.written(), "");
++    defer alloc.free(snapshot);
++
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++    const t = &rt.io.terminal;
++
++    const limit = 1024 * 1024;
++    t.setScrollbackMaxBytes(limit);
++    try rt.io.restoreSnapshot(snapshot);
++    const pages = &t.screens.active.pages;
++    try testing.expect(pages.page_size <= limit);
++    try testing.expectEqual(limit, pages.limits.bytes.explicit);
++    try rt.expectScreen("line 9998\nline 9999\nline 10000");
++    t.scrollViewport(.top);
++    const top = try t.plainString(alloc);
++    defer alloc.free(top);
++    try testing.expect(!std.mem.startsWith(u8, top, "line 1\n"));
++
++    t.scrollViewport(.bottom);
++    t.setScrollbackMaxBytes(0);
++    try rt.io.restoreSnapshot(snapshot);
++    try testing.expectEqual(4, t.screens.active.pages.total_rows);
++}
+diff --git a/src/termio/snapshot_limits.zig b/src/termio/snapshot_limits.zig
+new file mode 100644
+index 0000000..e558192
+--- /dev/null
++++ b/src/termio/snapshot_limits.zig
+@@ -0,0 +1,143 @@
++//! Bounds on what restoring a snapshot may allocate. The snapshot decoder
++//! trusts the sizes a snapshot declares, so `check` looks at them first.
++//!
++//! Restoring then costs at most the scrollback limit (capped at
++//! `max_history_bytes`), the image storage limit, a fixed amount for the
++//! screens (`max_screen_bytes` plus one page) and a small multiple of the
++//! input size.
++
++const std = @import("std");
++const terminalpkg = @import("../terminal/main.zig");
++const snapshot = terminalpkg.snapshot;
++const pagepkg = terminalpkg.page;
++
++/// Largest snapshot accepted.
++pub const max_bytes = 64 * 1024 * 1024;
++
++/// Largest terminal grid accepted.
++pub const max_columns = 2048;
++pub const max_rows = 1024;
++
++/// Largest single page of cells and their data.
++pub const max_page_bytes = 16 * 1024 * 1024;
++
++/// Memory for the pages ahead of the scrollback history.
++pub const max_screen_bytes = 64 * 1024 * 1024;
++
++/// Scrollback restored when the surface's own limit is higher or unlimited.
++pub const max_history_bytes = 256 * 1024 * 1024;
++
++pub const Error = error{ SnapshotTooLarge, InvalidSnapshot };
++
++/// Check every size that `data` declares and the decoder would allocate.
++/// Never allocates. Checksums and meaning are left to the decoder.
++pub fn check(data: []const u8) Error!void {
++    if (data.len > max_bytes) return error.SnapshotTooLarge;
++    checkRecords(data) catch |err| return switch (err) {
++        error.SnapshotTooLarge => error.SnapshotTooLarge,
++        else => error.InvalidSnapshot,
++    };
++}
++
++fn checkRecords(data: []const u8) !void {
++    var source: std.Io.Reader = .fixed(data);
++    try snapshot.envelope.decode(&source);
++
++    var ready = false;
++    var screen_bytes: usize = 0;
++    while (true) {
++        const header = try snapshot.record.Header.decode(&source);
++        // Fails unless the whole declared payload is present.
++        var payload: std.Io.Reader = .fixed(try source.take(header.payload_len));
++        switch (header.tag) {
++            .terminal => try checkTerminal(&payload),
++            .screen => try checkScreen(&payload),
++            .page => {
++                const bytes = try checkPage(&payload);
++                if (!ready) {
++                    screen_bytes += bytes;
++                    if (screen_bytes > max_screen_bytes) return error.SnapshotTooLarge;
++                }
++            },
++            .kitty_image_payload => {
++                // Screen key, image id and frame.
++                try payload.discardAll(2 + 4 + 4);
++                const len = try payload.takeInt(u64, .little);
++                if (len > payload.bufferedLen()) return error.SnapshotTooLarge;
++            },
++            .ready => ready = true,
++            .finish => return,
++            else => {},
++        }
++    }
++}
++
++fn checkTerminal(payload: *std.Io.Reader) !void {
++    const header = try snapshot.terminal.Header.decode(payload);
++    if (header.columns > max_columns or header.rows > max_rows) {
++        return error.SnapshotTooLarge;
++    }
++
++    // Tab stops and the default palette, then the palette overrides.
++    try payload.discardAll((@as(usize, header.columns) + 7) / 8 + 256 * 3);
++    var overrides: usize = 0;
++    for (try payload.takeArray(32)) |byte| overrides += @popCount(byte);
++    try payload.discardAll(overrides * 3);
++
++    try skipString(payload); // pwd
++    try skipString(payload); // title
++}
++
++fn checkScreen(payload: *std.Io.Reader) !void {
++    const header = try snapshot.screen.Header.decode(payload);
++    if (header.saved_cursor_present) {
++        try payload.discardAll(snapshot.screen.SavedCursor.len);
++    }
++
++    // The hyperlink under the cursor.
++    switch (try payload.takeByte()) {
++        // Implicit: a numeric ID and the URI.
++        1 => {
++            try payload.discardAll(4);
++            try skipString(payload);
++        },
++        // Explicit: the ID and the URI.
++        2 => {
++            try skipString(payload);
++            try skipString(payload);
++        },
++        else => {},
++    }
++}
++
++/// Skip a length-prefixed string, which must really be there.
++fn skipString(payload: *std.Io.Reader) !void {
++    const len = try payload.takeInt(u32, .little);
++    if (len > payload.bufferedLen()) return error.SnapshotTooLarge;
++    payload.toss(len);
++}
++
++/// Returns the memory the page takes.
++fn checkPage(payload: *std.Io.Reader) !usize {
++    const header = try snapshot.page.Header.decode(payload);
++    if (header.columns > max_columns or
++        @as(usize, header.columns) * header.rows > max_columns * max_rows or
++        header.grapheme_capacity_bytes > max_page_bytes or
++        header.string_capacity_bytes > max_page_bytes)
++    {
++        return error.SnapshotTooLarge;
++    }
++
++    const bytes = pagepkg.Page.layout(.{
++        .cols = header.columns,
++        .rows = header.rows,
++        .styles = header.style_capacity,
++        .hyperlink_bytes = header.hyperlink_capacity_bytes,
++        .grapheme_bytes = header.grapheme_capacity_bytes,
++        .string_bytes = header.string_capacity_bytes,
++    }).total_size;
++    if (bytes > max_page_bytes) return error.SnapshotTooLarge;
++
++    // Small pages are still given a standard one.
++    return @max(bytes, pagepkg.Page.layout(pagepkg.std_capacity).total_size);
++}
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 1fc3d19..ffeadea 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -116,6 +116,15 @@ pub const StreamHandler = struct {
+         }
+     }
+ 
++    /// Drop input that was only partly received, along with the parser's.
++    pub fn resetUnfinished(self: *StreamHandler) void {
++        self.apc.deinit();
++        self.apc = .{};
++        self.dcs.deinit();
++        self.dcs = .{};
++        self.kittyClipboardWriteAbort();
++    }
++
+     /// This queues a render operation with the renderer thread. The render
+     /// isn't guaranteed to happen immediately but it will happen as soon as
+     /// practical.

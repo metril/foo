@@ -1,0 +1,353 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index a6292f7..edef921 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -6552,6 +6552,9 @@ fn kittyClipboardStatus(
+     terminator: terminal.osc.Terminator,
+     status: terminal.kitty.clipboard.Status,
+ ) error{ OutOfMemory, WriteFailed }!void {
++    // A write is carried out here, but the remote side answers the program.
++    if (self.io.backend == .host_managed) return;
++
+     var aw: std.Io.Writer.Allocating = .init(self.alloc);
+     defer aw.deinit();
+     try (terminal.kitty.clipboard.Response{
+@@ -6708,6 +6711,26 @@ test "queueIo frees allocated writes in readonly mode" {
+     } }, .unlocked);
+ }
+ 
++test "suppress replies: kitty clipboard status is silent when host-managed" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    const surface = try alloc.create(Surface);
++    defer alloc.destroy(surface);
++    surface.alloc = alloc;
++    surface.readonly = false;
++    surface.io.mailbox = try termio.Mailbox.initSPSC(alloc);
++    defer surface.io.mailbox.deinit(alloc);
++
++    for ([_]bool{ false, true }) |host_managed| {
++        surface.io.backend = if (host_managed) .{ .host_managed = undefined } else .{ .exec = undefined };
++        try surface.kittyClipboardStatus(.write, "", .st, .DONE);
++        const msg = surface.io.mailbox.spsc.queue.pop(global.io());
++        defer if (msg) |m| m.deinit();
++        try testing.expectEqual(!host_managed, msg != null);
++    }
++}
++
+ test "Mouse.click_state holds every button" {
+     var mouse: Mouse = .{};
+     inline for (@typeInfo(input.MouseButton).@"enum".field_values) |value| {
+diff --git a/src/apprt/none.zig b/src/apprt/none.zig
+index 0483d82..8e4b009 100644
+--- a/src/apprt/none.zig
++++ b/src/apprt/none.zig
+@@ -6,6 +6,9 @@ const apprt = @import("../apprt.zig");
+ pub const resourcesDir = internal_os.resourcesDir;
+ 
+ pub const App = struct {
++    /// There is no app loop. Needed to test code that pushes app messages.
++    pub fn wakeup(_: *const App) void {}
++
+     /// Always return false as there is no apprt to communicate with.
+     pub fn performIpc(
+         _: Allocator,
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 4d2ea70..04635b3 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -325,6 +325,7 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
+         .clipboard_write_limit = opts.config.clipboard_write_limit,
+         .enquiry_response = opts.config.enquiry_response,
+         .xt_checksum_report = opts.config.xt_checksum_report,
++        .host_managed = backend == .host_managed,
+     };
+ 
+     const thread_enter_state = try ThreadEnterState.create(
+@@ -553,7 +554,9 @@ pub fn resize(
+         );
+ 
+         // If we have size reporting enabled we need to send a report.
+-        if (self.terminal.modes.get(.in_band_size_reports)) {
++        if (self.backend != .host_managed and
++            self.terminal.modes.get(.in_band_size_reports))
++        {
+             try self.sizeReportLocked(td, .mode_2048);
+         }
+     }
+@@ -871,3 +874,42 @@ pub const ThreadData = struct {
+ pub fn getProcessInfo(self: *Termio, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
+     return self.backend.getProcessInfo(info);
+ }
++
++test "suppress replies: resize with mode 2048 sends nothing when host-managed" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    const Host = struct {
++        fn write(ud: ?*anyopaque, _: [*]const u8, len: usize) callconv(.c) void {
++            const total: *usize = @ptrCast(@alignCast(ud.?));
++            total.* += len;
++        }
++    };
++    var written: usize = 0;
++
++    var mutex: std.Io.Mutex = .init;
++    var renderer_mailbox = try renderer.Thread.Mailbox.create(alloc);
++    defer renderer_mailbox.destroy(alloc);
++    var wakeup = try xev.Async.init();
++    defer wakeup.deinit();
++
++    var renderer_state: renderer.State = .{ .mutex = &mutex, .terminal = undefined };
++    var io: Termio = undefined;
++    io.alloc = alloc;
++    io.backend = .{ .host_managed = .init(try .initC(&written, Host.write, null)) };
++    io.terminal = try .init(testing.io, alloc, .{ .cols = 80, .rows = 24 });
++    defer io.terminal.deinit(alloc);
++    io.terminal.modes.set(.in_band_size_reports, true);
++    io.renderer_state = &renderer_state;
++    io.renderer_mailbox = renderer_mailbox;
++    io.renderer_wakeup = wakeup;
++
++    var td: ThreadData = undefined;
++    try io.resize(&td, .{
++        .screen = .{ .width = 1000, .height = 600 },
++        .cell = .{ .width = 10, .height = 20 },
++        .padding = .{},
++    });
++    try testing.expectEqual(100, io.terminal.cols);
++    try testing.expectEqual(0, written);
++}
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 0f1ee50..1fc3d19 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -10,6 +10,7 @@ const configpkg = @import("../config.zig");
+ const internal_os = @import("../os/main.zig");
+ const renderer = @import("../renderer.zig");
+ const termio = @import("../termio.zig");
++const App = @import("../App.zig");
+ const terminal = @import("../terminal/main.zig");
+ const terminfo = @import("../terminfo/main.zig");
+ const posix = std.posix;
+@@ -59,6 +60,10 @@ pub const StreamHandler = struct {
+     /// and XTCHECKSUM may change how it's calculated.
+     xt_checksum_report: bool,
+ 
++    /// The embedder owns IO and something else (the remote side) answers the
++    /// program's queries, so we must not.
++    host_managed: bool = false,
++
+     //---------------------------------------------------------------
+     // Internal state
+ 
+@@ -139,6 +144,13 @@ pub const StreamHandler = struct {
+         self: *StreamHandler,
+         msg: apprt.surface.Message,
+     ) void {
++        // The surface answers these to the program, so they are replies too.
++        if (self.host_managed) switch (msg) {
++            .clipboard_read, .report_title => return,
++            .kitty_clipboard_read => |req| return req.destroy(),
++            else => {},
++        };
++
+         // See messageWriter which has similar logic and explains why
+         // we may have to do this.
+         if (self.surface_mailbox.push(msg, .{ .instant = {} }) == 0) {
+@@ -149,6 +161,19 @@ pub const StreamHandler = struct {
+     }
+ 
+     inline fn messageWriter(self: *StreamHandler, msg: termio.Message) void {
++        // Everything queued here is created while parsing output, so these
++        // kinds are replies to the program.
++        if (self.host_managed) switch (msg) {
++            .write_small,
++            .write_stable,
++            .write_alloc,
++            .size_report,
++            .color_scheme_report,
++            .visibility_report,
++            => return msg.deinit(),
++            else => {},
++        };
++
+         self.termio_mailbox.send(msg, self.renderer_state.mutex);
+         self.termio_messaged = true;
+     }
+@@ -1983,6 +2008,7 @@ test "kitty clipboard write: oversized text replies EFBIG" {
+     handler.alloc = testing.allocator;
+     handler.termio_mailbox = &mailbox;
+     handler.renderer_state = &renderer_state;
++    handler.host_managed = false;
+     handler.clipboard_write = .allow;
+     handler.clipboard_write_limit = 4;
+     handler.kitty_clipboard_write = null;
+@@ -2023,3 +2049,166 @@ test "kitty clipboard write: oversized text replies EFBIG" {
+     // forwarded to the macOS clipboard path.
+     try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+ }
++
++/// Feed `input` to a fresh handler and count the messages it queued, by kind.
++fn testReplies(host_managed: bool, input: []const u8) !std.EnumArray(std.meta.Tag(termio.Message), usize) {
++    return testHandler(host_managed, input, null);
++}
++
++/// As testReplies. `surface_queue` receives anything sent to the surface;
++/// without one, the input must not send anything there.
++fn testHandler(
++    host_managed: bool,
++    input: []const u8,
++    surface_queue: ?*App.Mailbox.Queue,
++) !std.EnumArray(std.meta.Tag(termio.Message), usize) {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var t: terminal.Terminal = try .init(testing.io, alloc, .{ .cols = 80, .rows = 24 });
++    defer t.deinit(alloc);
++    // A color query is only answered for a color that is set.
++    t.colors.background.default = .{ .r = 0, .g = 0, .b = 0 };
++    var mailbox = try termio.Mailbox.initSPSC(alloc);
++    defer mailbox.deinit(alloc);
++    var mutex: std.Io.Mutex = .init;
++    mutex.lockUncancelable(global.io());
++    defer mutex.unlock(global.io());
++    var renderer_state: renderer.State = .{ .mutex = &mutex, .terminal = &t };
++    var size: renderer.Size = .{
++        .screen = .{ .width = 800, .height = 480 },
++        .cell = .{ .width = 10, .height = 20 },
++        .padding = .{},
++    };
++
++    var rt_app: apprt.App = .{};
++
++    // The renderer mailbox is left undefined: none of the inputs used here
++    // may reach it.
++    var stream: StreamHandler.Stream = .init(.{
++        .allocator = alloc,
++        .handler = .{
++            .alloc = alloc,
++            .size = &size,
++            .terminal = &t,
++            .termio_mailbox = &mailbox,
++            .surface_mailbox = if (surface_queue) |queue| .{
++                .surface = undefined,
++                .app = .{ .rt_app = &rt_app, .mailbox = queue },
++            } else undefined,
++            .renderer_state = &renderer_state,
++            .renderer_mailbox = undefined,
++            .renderer_wakeup = undefined,
++            .enquiry_response = "ghostty",
++            .osc_color_report_format = .@"16-bit",
++            .clipboard_write = .allow,
++            .clipboard_write_limit = 1024,
++            .xt_checksum_report = false,
++            .host_managed = host_managed,
++        },
++    });
++    defer stream.deinit();
++    stream.nextSlice(input);
++
++    var counts: std.EnumArray(std.meta.Tag(termio.Message), usize) = .initFill(0);
++    while (mailbox.spsc.queue.pop(global.io())) |msg| {
++        defer msg.deinit();
++        counts.getPtr(msg).* += 1;
++    }
++    return counts;
++}
++
++fn testReplyCount(counts: std.EnumArray(std.meta.Tag(termio.Message), usize)) usize {
++    var total: usize = 0;
++    for ([_]std.meta.Tag(termio.Message){
++        .write_small,
++        .write_stable,
++        .write_alloc,
++        .size_report,
++        .color_scheme_report,
++        .visibility_report,
++    }) |tag| total += counts.get(tag);
++    return total;
++}
++
++test "suppress replies: queries are silent when host-managed, answered on exec" {
++    const queries = [_][]const u8{
++        "\x1b[c",          "\x1b[>c",
++        "\x1b[5n",         "\x1b[6n",
++        "\x1b[14t",        "\x1b[16t",
++        "\x1b[18t",        "\x1b[?2048h",
++        "\x1b[?2033h",     "\x1b[?996n",
++        "\x1b[?998n",      "\x1bP+q544e\x1b\\",
++        "\x1bP$qm\x1b\\",  "\x05",
++        "\x1b]11;?\x1b\\", "\x1b]4;1;?\x07",
++        "\x1b[?u",         "\x1b[>q",
++        "\x1b[?2026$p",
++    };
++    for (queries) |query| {
++        errdefer std.debug.print("query: {f}\n", .{std.ascii.hexEscape(query, .lower)});
++        try std.testing.expect(testReplyCount(try testReplies(false, query)) > 0);
++        try std.testing.expectEqual(0, testReplyCount(try testReplies(true, query)));
++    }
++}
++
++test "suppress replies: other messages still pass when host-managed" {
++    const counts = try testReplies(true, "\x1b[?2026h\x1b[20h");
++    try std.testing.expectEqual(1, counts.get(.start_synchronized_output));
++    try std.testing.expectEqual(1, counts.get(.linefeed_mode));
++}
++
++/// How many surface messages of the given kind `input` produces.
++fn testSurfaceCount(
++    host_managed: bool,
++    input: []const u8,
++    tag: std.meta.Tag(apprt.surface.Message),
++) !usize {
++    const queue = try App.Mailbox.Queue.create(std.testing.allocator);
++    defer queue.destroy(std.testing.allocator);
++    _ = try testHandler(host_managed, input, queue);
++
++    var count: usize = 0;
++    while (queue.pop(global.io())) |msg| {
++        const message = msg.surface_message.message;
++        if (message == tag) count += 1;
++        switch (message) {
++            .kitty_clipboard_read => |req| req.destroy(),
++            .kitty_clipboard_write => |req| req.destroy(),
++            else => {},
++        }
++    }
++    return count;
++}
++
++const test_clipboard_mime = "dGV4dC9wbGFpbg==";
++
++fn testSurfaceQuery(input: []const u8, tag: std.meta.Tag(apprt.surface.Message)) !void {
++    try std.testing.expectEqual(1, try testSurfaceCount(false, input, tag));
++    try std.testing.expectEqual(0, try testSurfaceCount(true, input, tag));
++}
++
++test "suppress replies: OSC 52 clipboard read never reaches a host-managed surface" {
++    try testSurfaceQuery("\x1b]52;c;?\x1b\\", .clipboard_read);
++}
++
++test "suppress replies: OSC 5522 clipboard read never reaches a host-managed surface" {
++    try testSurfaceQuery(
++        "\x1b]5522;type=read;" ++ test_clipboard_mime ++ "\x1b\\",
++        .kitty_clipboard_read,
++    );
++}
++
++test "suppress replies: CSI 21 t never reaches a host-managed surface" {
++    try testSurfaceQuery("\x1b[21t", .report_title);
++}
++
++test "suppress replies: clipboard writes still reach a host-managed surface" {
++    try std.testing.expectEqual(1, try testSurfaceCount(true, "\x1b]52;c;aGk=\x1b\\", .clipboard_write));
++    try std.testing.expectEqual(1, try testSurfaceCount(
++        true,
++        "\x1b]5522;type=write\x1b\\" ++
++            "\x1b]5522;type=wdata:mime=" ++ test_clipboard_mime ++ ";aGk=\x1b\\" ++
++            "\x1b]5522;type=wdata\x1b\\",
++        .kitty_clipboard_write,
++    ));
++}

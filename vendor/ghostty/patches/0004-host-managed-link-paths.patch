@@ -1,0 +1,49 @@
+diff --git a/src/Surface.zig b/src/Surface.zig
+index edef921..7231c48 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -2206,6 +2206,10 @@ fn resolvePathForOpening(
+     self: *Surface,
+     path: []const u8,
+ ) Allocator.Error!?[]const u8 {
++    // A host-managed terminal's paths are on the remote side, so the local
++    // disk says nothing about them. The app gets the text as written.
++    if (self.io.backend == .host_managed) return null;
++
+     if (!std.fs.path.isAbsolute(path)) {
+         const terminal_pwd = self.io.terminal.getPwd() orelse {
+             return null;
+@@ -6731,6 +6735,33 @@ test "suppress replies: kitty clipboard status is silent when host-managed" {
+     }
+ }
+ 
++test "host link paths: host-managed output is never resolved on the local disk" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var tmp = testing.tmpDir(.{});
++    defer tmp.cleanup();
++    try tmp.dir.writeFile(testing.io, .{ .sub_path = "file", .data = "" });
++    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", alloc);
++    defer alloc.free(dir);
++
++    const surface = try alloc.create(Surface);
++    defer alloc.destroy(surface);
++    surface.alloc = alloc;
++    surface.io.terminal = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 10, .rows = 2 });
++    defer surface.io.terminal.deinit(alloc);
++    try surface.io.terminal.setPwd(dir);
++
++    // The path exists, so it resolves for a local program.
++    surface.io.backend = .{ .exec = undefined };
++    const local = (try surface.resolvePathForOpening("file")).?;
++    defer alloc.free(local);
++    try testing.expect(std.mem.endsWith(u8, local, "file"));
++
++    surface.io.backend = .{ .host_managed = undefined };
++    try testing.expectEqual(null, try surface.resolvePathForOpening("file"));
++}
++
+ test "Mouse.click_state holds every button" {
+     var mouse: Mouse = .{};
+     inline for (@typeInfo(input.MouseButton).@"enum".field_values) |value| {

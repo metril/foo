@@ -1,0 +1,718 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 9a12b9c..ed05bbc 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -505,6 +505,23 @@ typedef enum {
+   GHOSTTY_SURFACE_CONTEXT_SPLIT = 2,
+ } ghostty_surface_context_e;
+ 
++typedef enum {
++  GHOSTTY_SURFACE_IO_BACKEND_EXEC = 0,
++  GHOSTTY_SURFACE_IO_BACKEND_HOST_MANAGED = 1,
++} ghostty_surface_io_backend_e;
++
++// Host-managed IO. Both callbacks run on Ghostty's IO thread, must not block,
++// and must not call back into the surface. The data is only valid during the
++// call.
++typedef void (*ghostty_surface_receive_buffer_cb)(void* userdata,
++                                                  const uint8_t* data,
++                                                  size_t len);
++typedef void (*ghostty_surface_receive_resize_cb)(void* userdata,
++                                                  uint16_t cols,
++                                                  uint16_t rows,
++                                                  uint32_t width_px,
++                                                  uint32_t height_px);
++
+ typedef struct {
+   ghostty_platform_e platform_tag;
+   ghostty_platform_u platform;
+@@ -518,6 +535,10 @@ typedef struct {
+   const char* initial_input;
+   bool wait_after_command;
+   ghostty_surface_context_e context;
++  ghostty_surface_io_backend_e backend;
++  void* receive_userdata;
++  ghostty_surface_receive_buffer_cb receive_buffer;  // required if host-managed
++  ghostty_surface_receive_resize_cb receive_resize;
+ } ghostty_surface_config_s;
+ 
+ typedef struct {
+@@ -1184,6 +1205,14 @@ GHOSTTY_API ghostty_surface_config_s ghostty_surface_inherited_config(ghostty_su
+ GHOSTTY_API void ghostty_surface_update_config(ghostty_surface_t, ghostty_config_t);
+ GHOSTTY_API bool ghostty_surface_needs_confirm_quit(ghostty_surface_t);
+ GHOSTTY_API bool ghostty_surface_process_exited(ghostty_surface_t);
++// Host-managed surfaces only. Call both from one serial background queue,
++// never the main thread, and drain it before freeing the surface.
++GHOSTTY_API void ghostty_surface_write_buffer(ghostty_surface_t,
++                                              const uint8_t*,
++                                              uintptr_t);
++GHOSTTY_API void ghostty_surface_process_exit(ghostty_surface_t,
++                                              uint32_t exit_code,
++                                              uint64_t runtime_ms);
+ GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+ GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 369bb23..a6292f7 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -662,43 +662,53 @@ pub fn init(
+     // This separate block ({}) is important because our errdefers must
+     // be scoped here to be valid.
+     {
+-        // Exec.init takes ownership of the env even if it fails, so the
+-        // errdefer for it must not reach past the call.
+-        const env = termio_env: {
+-            var env = rt_surface.defaultTermioEnv() catch |err| env: {
+-                // If an error occurs, we don't want to block surface startup.
+-                log.warn("error getting env map for surface err={}", .{err});
+-                break :env global.environMap() catch std.process.Environ.Map.init(alloc);
+-            };
+-            errdefer env.deinit();
++        // Initialize our IO backend
++        var backend: termio.Backend = backend: {
++            if (comptime @hasDecl(apprt.runtime.Surface, "hostManagedConfig")) {
++                if (try rt_surface.hostManagedConfig()) |host| {
++                    break :backend .{ .host_managed = .init(host) };
++                }
++            }
+ 
+-            // don't leak GHOSTTY_LOG to any subprocesses
+-            _ = env.orderedRemove("GHOSTTY_LOG");
++            // Exec.init takes ownership of the env even if it fails, so the
++            // errdefer for it must not reach past the call.
++            const env = termio_env: {
++                var env = rt_surface.defaultTermioEnv() catch |err| env: {
++                    // If an error occurs, we don't want to block surface startup.
++                    log.warn("error getting env map for surface err={}", .{err});
++                    break :env global.environMap() catch std.process.Environ.Map.init(alloc);
++                };
++                errdefer env.deinit();
+ 
+-            var buf: [18]u8 = undefined;
+-            try env.put(
+-                "GHOSTTY_SURFACE_ID",
+-                std.mem.print(&buf, "0x{x:0>16}", .{self.id}) catch unreachable,
+-            );
++                // don't leak GHOSTTY_LOG to any subprocesses
++                _ = env.orderedRemove("GHOSTTY_LOG");
+ 
+-            break :termio_env env;
+-        };
++                var buf: [18]u8 = undefined;
++                try env.put(
++                    "GHOSTTY_SURFACE_ID",
++                    std.mem.print(&buf, "0x{x:0>16}", .{self.id}) catch unreachable,
++                );
+ 
+-        // Initialize our IO backend
+-        var io_exec = try termio.Exec.init(alloc, .{
+-            .command = command,
+-            .env = env,
+-            .env_override = config.env,
+-            .shell_integration = config.@"shell-integration",
+-            .shell_integration_features = config.@"shell-integration-features",
+-            .cursor_blink = config.@"cursor-style-blink",
+-            .working_directory = if (config.@"working-directory") |wd| wd.value() else null,
+-            .resources_dir = global.resourcesDir().host(),
+-            .term = config.term,
+-            .rt_pre_exec_info = .init(config),
+-            .rt_post_fork_info = .init(config),
+-        });
+-        errdefer io_exec.deinit();
++                break :termio_env env;
++            };
++
++            const io_exec = try termio.Exec.init(alloc, .{
++                .command = command,
++                .env = env,
++                .env_override = config.env,
++                .shell_integration = config.@"shell-integration",
++                .shell_integration_features = config.@"shell-integration-features",
++                .cursor_blink = config.@"cursor-style-blink",
++                .working_directory = if (config.@"working-directory") |wd| wd.value() else null,
++                .resources_dir = global.resourcesDir().host(),
++                .term = config.term,
++                .rt_pre_exec_info = .init(config),
++                .rt_post_fork_info = .init(config),
++            });
++
++            break :backend .{ .exec = io_exec };
++        };
++        errdefer backend.deinit();
+ 
+         // Initialize our IO mailbox
+         var io_mailbox = try termio.Mailbox.initSPSC(alloc);
+@@ -712,7 +722,7 @@ pub fn init(
+             .size = size,
+             .full_config = config,
+             .config = io_config,
+-            .backend = .{ .exec = io_exec },
++            .backend = backend,
+             .mailbox = io_mailbox,
+             .renderer_state = &self.renderer_state,
+             .renderer_wakeup = render_thread.wakeup,
+@@ -1300,7 +1310,10 @@ fn childExited(self: *Surface, info: apprt.surface.Message.ChildExited) void {
+ 
+     // If our runtime was below some threshold then we assume that this
+     // was an abnormal exit and we show an error message.
+-    if (info.runtime_ms <= self.config.abnormal_command_exit_runtime_ms) runtime: {
++    // A host-managed surface launched nothing, so it can't have failed to.
++    if (self.io.backend == .exec and
++        info.runtime_ms <= self.config.abnormal_command_exit_runtime_ms)
++    runtime: {
+         // On macOS, our exit code detection doesn't work, possibly
+         // because of our `login` wrapper. More investigation required.
+         if (comptime !builtin.target.os.tag.isDarwin()) {
+@@ -1386,6 +1399,7 @@ fn childExitedAbnormally(
+     // Build up our command for the error message
+     const command = try std.mem.join(alloc, " ", switch (self.io.backend) {
+         .exec => |*exec| exec.subprocess.args,
++        .host_managed => unreachable,
+     });
+     const runtime_str = try alloc.print("{d} ms", .{info.runtime_ms});
+ 
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+index 697f0a7..34b88ec 100644
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -19,6 +19,7 @@ const terminal = @import("../terminal/main.zig");
+ const CoreApp = @import("../App.zig");
+ const CoreInspector = @import("../inspector/main.zig").Inspector;
+ const CoreSurface = @import("../Surface.zig");
++const termio = @import("../termio.zig");
+ const configpkg = @import("../config.zig");
+ const Config = configpkg.Config;
+ const String = @import("../main_c.zig").String;
+@@ -448,6 +449,9 @@ pub const Surface = struct {
+     app: *App,
+     platform: Platform,
+     userdata: ?*anyopaque = null,
++    /// Set only for surfaces whose IO is owned by the embedder. Only read
++    /// while the core surface initializes.
++    host_io: ?HostIO = null,
+     core_surface: CoreSurface,
+     content_scale: apprt.ContentScale,
+     size: apprt.SurfaceSize,
+@@ -458,6 +462,15 @@ pub const Surface = struct {
+     /// that getTitle works without the implementer needing to save it.
+     title: ?[:0]const u8 = null,
+ 
++    /// Matches ghostty_surface_io_backend_e.
++    pub const IoBackend = enum(c_int) { exec = 0, host_managed = 1 };
++
++    const HostIO = struct {
++        userdata: ?*anyopaque,
++        receive_buffer: ?termio.HostManaged.Config.Write,
++        receive_resize: ?termio.HostManaged.Config.Resize,
++    };
++
+     /// Surface initialization options.
+     pub const Options = extern struct {
+         /// The platform that this surface is being initialized for and
+@@ -499,6 +512,18 @@ pub const Surface = struct {
+ 
+         /// Context for the new surface
+         context: apprt.surface.NewSurfaceContext = .window,
++
++        /// The IO backend. The fields below apply to host_managed only.
++        backend: IoBackend = .exec,
++
++        /// Userdata passed to the receive callbacks.
++        receive_userdata: ?*anyopaque = null,
++
++        /// Receives bytes to send to the program. Required.
++        receive_buffer: ?termio.HostManaged.Config.Write = null,
++
++        /// Receives the terminal size whenever it changes.
++        receive_resize: ?termio.HostManaged.Config.Resize = null,
+     };
+ 
+     pub fn init(self: *Surface, app: *App, opts: Options) !void {
+@@ -506,6 +531,14 @@ pub const Surface = struct {
+             .app = app,
+             .platform = try .init(opts.platform_tag, opts.platform),
+             .userdata = opts.userdata,
++            .host_io = switch (opts.backend) {
++                .exec => null,
++                .host_managed => .{
++                    .userdata = opts.receive_userdata,
++                    .receive_buffer = opts.receive_buffer,
++                    .receive_resize = opts.receive_resize,
++                },
++            },
+             .core_surface = undefined,
+             .content_scale = .{
+                 .x = @floatCast(opts.scale_factor),
+@@ -671,6 +704,12 @@ pub const Surface = struct {
+         return &self.core_surface;
+     }
+ 
++    /// Null for the exec backend.
++    pub fn hostManagedConfig(self: *const Surface) !?termio.HostManaged.Config {
++        const host = self.host_io orelse return null;
++        return try .initC(host.userdata, host.receive_buffer, host.receive_resize);
++    }
++
+     pub fn rtApp(self: *const Surface) *App {
+         return self.app;
+     }
+@@ -1899,6 +1938,30 @@ pub const CAPI = struct {
+         return surface.core_surface.child_exited;
+     }
+ 
++    /// Feed program output to a host-managed surface.
++    export fn ghostty_surface_write_buffer(
++        surface: *Surface,
++        ptr: ?[*]const u8,
++        len: usize,
++    ) void {
++        const data = ptr orelse return;
++        surface.core_surface.io.processHostOutput(data[0..len]);
++    }
++
++    /// Report that the program behind a host-managed surface exited.
++    export fn ghostty_surface_process_exit(
++        surface: *Surface,
++        exit_code: u32,
++        runtime_ms: u64,
++    ) void {
++        _ = surface.core_surface.io.surface_mailbox.push(.{
++            .child_exited = .{
++                .exit_code = exit_code,
++                .runtime_ms = runtime_ms,
++            },
++        }, .{ .forever = {} });
++    }
++
+     /// Returns true if the surface has a selection.
+     export fn ghostty_surface_has_selection(surface: *Surface) bool {
+         return surface.core_surface.hasSelection();
+diff --git a/src/termio.zig b/src/termio.zig
+index b168851..6931fcb 100644
+--- a/src/termio.zig
++++ b/src/termio.zig
+@@ -23,6 +23,7 @@ const message = @import("termio/message.zig");
+ pub const backend = @import("termio/backend.zig");
+ pub const mailbox = @import("termio/mailbox.zig");
+ pub const Exec = @import("termio/Exec.zig");
++pub const HostManaged = @import("termio/HostManaged.zig");
+ pub const Options = @import("termio/Options.zig");
+ pub const Termio = @import("termio/Termio.zig");
+ pub const Thread = @import("termio/Thread.zig");
+diff --git a/src/termio/HostManaged.zig b/src/termio/HostManaged.zig
+new file mode 100644
+index 0000000..c087186
+--- /dev/null
++++ b/src/termio/HostManaged.zig
+@@ -0,0 +1,272 @@
++//! A backend for surfaces whose bytes are owned by the embedder. There is no
++//! pty or subprocess: output is fed in through the surface API, and input and
++//! size changes are handed back through callbacks.
++//!
++//! Portions derived from libghostty-spm (MIT).
++const HostManaged = @This();
++
++const std = @import("std");
++const Allocator = std.mem.Allocator;
++const renderer = @import("../renderer.zig");
++const terminal = @import("../terminal/main.zig");
++const termio = @import("../termio.zig");
++
++config: Config,
++grid_size: renderer.GridSize = .{},
++screen_size: renderer.ScreenSize = .{ .width = 0, .height = 0 },
++
++/// The size last handed to the resize callback.
++notified: ?Size = null,
++
++const Size = struct { cols: u16, rows: u16, width: u32, height: u32 };
++
++pub const Config = struct {
++    pub const Write = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) void;
++    pub const Resize = *const fn (?*anyopaque, u16, u16, u32, u32) callconv(.c) void;
++
++    userdata: ?*anyopaque = null,
++    write: Write,
++    resize: ?Resize = null,
++
++    /// Build a config from the nullable values of the C surface config.
++    pub fn initC(
++        userdata: ?*anyopaque,
++        write: ?Write,
++        resize_cb: ?Resize,
++    ) error{HostManagedWriteRequired}!Config {
++        return .{
++            .userdata = userdata,
++            .write = write orelse return error.HostManagedWriteRequired,
++            .resize = resize_cb,
++        };
++    }
++};
++
++/// Linefeed mode expands into a stack buffer of this size.
++const linefeed_buf_size = 1024;
++
++pub fn init(config: Config) HostManaged {
++    return .{ .config = config };
++}
++
++pub fn deinit(self: *HostManaged) void {
++    _ = self;
++}
++
++pub fn initTerminal(self: *HostManaged, t: *terminal.Terminal) void {
++    self.grid_size = .{ .columns = t.cols, .rows = t.rows };
++    self.screen_size = .{ .width = t.width_px, .height = t.height_px };
++}
++
++pub fn threadEnter(
++    self: *HostManaged,
++    alloc: Allocator,
++    io: *termio.Termio,
++    td: *termio.Termio.ThreadData,
++) !void {
++    _ = alloc;
++    _ = io;
++    td.backend = .{ .host_managed = .{} };
++    self.notifyResize();
++}
++
++pub fn threadExit(self: *HostManaged, td: *termio.Termio.ThreadData) void {
++    _ = self;
++    _ = td;
++}
++
++pub fn focusGained(
++    self: *HostManaged,
++    td: *termio.Termio.ThreadData,
++    focused: bool,
++) !void {
++    _ = self;
++    _ = td;
++    _ = focused;
++}
++
++pub fn resize(
++    self: *HostManaged,
++    grid_size: renderer.GridSize,
++    screen_size: renderer.ScreenSize,
++) !void {
++    self.grid_size = grid_size;
++    self.screen_size = screen_size;
++    self.notifyResize();
++}
++
++pub fn queueWrite(
++    self: *HostManaged,
++    alloc: Allocator,
++    td: *termio.Termio.ThreadData,
++    data: []const u8,
++    linefeed: bool,
++) !void {
++    _ = alloc;
++    _ = td;
++    if (data.len == 0) return;
++    if (!linefeed) return self.send(data);
++
++    // Linefeed mode: CR is sent as CR LF, as Exec does.
++    var buf: [linefeed_buf_size]u8 = undefined;
++    var len: usize = 0;
++    for (data) |ch| {
++        // Keep room for a CR LF pair.
++        if (len > buf.len - 2) {
++            self.send(buf[0..len]);
++            len = 0;
++        }
++        buf[len] = ch;
++        len += 1;
++        if (ch == '\r') {
++            buf[len] = '\n';
++            len += 1;
++        }
++    }
++    self.send(buf[0..len]);
++}
++
++fn send(self: *const HostManaged, data: []const u8) void {
++    self.config.write(self.config.userdata, data.ptr, data.len);
++}
++
++pub fn childExitedAbnormally(
++    self: *HostManaged,
++    gpa: Allocator,
++    t: *terminal.Terminal,
++    exit_code: u32,
++    runtime_ms: u64,
++) !void {
++    _ = self;
++    _ = gpa;
++    _ = t;
++    _ = exit_code;
++    _ = runtime_ms;
++}
++
++fn notifyResize(self: *HostManaged) void {
++    const cb = self.config.resize orelse return;
++    const size: Size = .{
++        .cols = self.grid_size.columns,
++        .rows = self.grid_size.rows,
++        .width = self.screen_size.width,
++        .height = self.screen_size.height,
++    };
++    if (self.notified) |last| if (std.meta.eql(last, size)) return;
++    self.notified = size;
++    cb(self.config.userdata, size.cols, size.rows, size.width, size.height);
++}
++
++pub const ThreadData = struct {
++    pub fn deinit(self: *ThreadData, alloc: Allocator) void {
++        _ = self;
++        _ = alloc;
++    }
++};
++
++/// Records what the callbacks receive.
++const TestHost = struct {
++    bytes: std.ArrayList(u8) = .empty,
++    writes: usize = 0,
++    last_ptr: ?[*]const u8 = null,
++    resizes: usize = 0,
++    size: Size = .{ .cols = 0, .rows = 0, .width = 0, .height = 0 },
++
++    fn write(ud: ?*anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void {
++        const self: *TestHost = @ptrCast(@alignCast(ud.?));
++        self.writes += 1;
++        self.last_ptr = ptr;
++        self.bytes.appendSlice(std.testing.allocator, ptr[0..len]) catch unreachable;
++    }
++
++    fn resized(ud: ?*anyopaque, cols: u16, rows: u16, width: u32, height: u32) callconv(.c) void {
++        const self: *TestHost = @ptrCast(@alignCast(ud.?));
++        self.resizes += 1;
++        self.size = .{ .cols = cols, .rows = rows, .width = width, .height = height };
++    }
++
++    fn backend(self: *TestHost) !HostManaged {
++        return .init(try .initC(self, write, resized));
++    }
++
++    fn deinit(self: *TestHost) void {
++        self.bytes.deinit(std.testing.allocator);
++    }
++};
++
++test "HostManaged: queueWrite delivers exact bytes with the userdata pointer" {
++    const testing = std.testing;
++    var host: TestHost = .{};
++    defer host.deinit();
++    var hm = try host.backend();
++
++    const data = "ls\r\x00\x1b[A";
++    try hm.queueWrite(testing.allocator, undefined, data, false);
++    try testing.expectEqualStrings(data, host.bytes.items);
++    try testing.expectEqual(1, host.writes);
++    // Handed through without a copy.
++    try testing.expectEqual(@as([*]const u8, data), host.last_ptr.?);
++}
++
++test "HostManaged: resize reports columns, rows and pixels" {
++    const testing = std.testing;
++    var host: TestHost = .{};
++    defer host.deinit();
++    var hm = try host.backend();
++
++    try hm.resize(.{ .columns = 80, .rows = 24 }, .{ .width = 800, .height = 480 });
++    try testing.expectEqual(1, host.resizes);
++    try testing.expectEqual(Size{ .cols = 80, .rows = 24, .width = 800, .height = 480 }, host.size);
++
++    // An unchanged size is not reported again.
++    try hm.resize(.{ .columns = 80, .rows = 24 }, .{ .width = 800, .height = 480 });
++    try testing.expectEqual(1, host.resizes);
++
++    try hm.resize(.{ .columns = 100, .rows = 24 }, .{ .width = 1000, .height = 480 });
++    try testing.expectEqual(2, host.resizes);
++    try testing.expectEqual(100, host.size.cols);
++}
++
++test "HostManaged: empty writes do not call back" {
++    var host: TestHost = .{};
++    defer host.deinit();
++    var hm = try host.backend();
++
++    try hm.queueWrite(std.testing.allocator, undefined, "", false);
++    try hm.queueWrite(std.testing.allocator, undefined, "", true);
++    try std.testing.expectEqual(0, host.writes);
++}
++
++test "HostManaged: linefeed converts CR to CRLF like Exec" {
++    const testing = std.testing;
++    var host: TestHost = .{};
++    defer host.deinit();
++    var hm = try host.backend();
++
++    try hm.queueWrite(testing.allocator, undefined, "a\rb\n\r\r", true);
++    try testing.expectEqualStrings("a\r\nb\n\r\n\r\n", host.bytes.items);
++
++    // Longer than one internal buffer, with every CR alignment.
++    host.bytes.clearRetainingCapacity();
++    var input: std.ArrayList(u8) = .empty;
++    defer input.deinit(testing.allocator);
++    var expected: std.ArrayList(u8) = .empty;
++    defer expected.deinit(testing.allocator);
++    for (0..linefeed_buf_size) |_| {
++        try input.appendSlice(testing.allocator, "x\r\r");
++        try expected.appendSlice(testing.allocator, "x\r\n\r\n");
++    }
++    for (0..linefeed_buf_size) |_| {
++        try input.append(testing.allocator, '\r');
++        try expected.appendSlice(testing.allocator, "\r\n");
++    }
++    try hm.queueWrite(testing.allocator, undefined, input.items, true);
++    try testing.expectEqualStrings(expected.items, host.bytes.items);
++}
++
++test "HostManaged: a write callback is required" {
++    try std.testing.expectError(
++        error.HostManagedWriteRequired,
++        Config.initC(null, null, null),
++    );
++}
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index 49bd6e0..4d2ea70 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -710,6 +710,20 @@ pub fn processOutput(self: *Termio, buf: []const u8) void {
+     self.processOutputLocked(buf);
+ }
+ 
++/// Process output of any size supplied by an embedder. The renderer lock is
++/// taken per slice and handed to the renderer between slices, as the exec
++/// read thread does between batches.
++pub fn processHostOutput(self: *Termio, buf: []const u8) void {
++    const slice_max = 64 * 1024;
++    var rest = buf;
++    while (rest.len > 0) {
++        const n = @min(rest.len, slice_max);
++        self.processOutput(rest[0..n]);
++        self.renderer_state.yieldToDemand(global.io());
++        rest = rest[n..];
++    }
++}
++
+ /// Process output from readdata but the lock is already held.
+ fn processOutputLocked(self: *Termio, buf: []const u8) void {
+     // Schedule a render. We can call this first because we have the lock.
+diff --git a/src/termio/backend.zig b/src/termio/backend.zig
+index c29009a..ee70609 100644
+--- a/src/termio/backend.zig
++++ b/src/termio/backend.zig
+@@ -11,28 +11,34 @@ const ProcessInfo = @import("../pty.zig").ProcessInfo;
+ const WRITE_REQ_PREALLOC = std.math.pow(usize, 2, 5);
+ 
+ /// The kinds of backends.
+-pub const Kind = enum { exec };
++pub const Kind = enum { exec, host_managed };
+ 
+ /// Configuration for the various backend types.
+ pub const Config = union(Kind) {
+     /// Exec uses posix exec to run a command with a pty.
+     exec: termio.Exec.Config,
++
++    /// IO is owned by the embedder, see HostManaged.
++    host_managed: termio.HostManaged.Config,
+ };
+ 
+ /// Backend implementations. A backend is responsible for owning the pty
+ /// behavior and providing read/write capabilities.
+ pub const Backend = union(Kind) {
+     exec: termio.Exec,
++    host_managed: termio.HostManaged,
+ 
+     pub fn deinit(self: *Backend) void {
+         switch (self.*) {
+             .exec => |*exec| exec.deinit(),
++            .host_managed => |*host| host.deinit(),
+         }
+     }
+ 
+     pub fn initTerminal(self: *Backend, t: *terminal.Terminal) void {
+         switch (self.*) {
+             .exec => |*exec| exec.initTerminal(t),
++            .host_managed => |*host| host.initTerminal(t),
+         }
+     }
+ 
+@@ -44,12 +50,14 @@ pub const Backend = union(Kind) {
+     ) !void {
+         switch (self.*) {
+             .exec => |*exec| try exec.threadEnter(alloc, io, td),
++            .host_managed => |*host| try host.threadEnter(alloc, io, td),
+         }
+     }
+ 
+     pub fn threadExit(self: *Backend, td: *termio.Termio.ThreadData) void {
+         switch (self.*) {
+             .exec => |*exec| exec.threadExit(td),
++            .host_managed => |*host| host.threadExit(td),
+         }
+     }
+ 
+@@ -60,6 +68,7 @@ pub const Backend = union(Kind) {
+     ) !void {
+         switch (self.*) {
+             .exec => |*exec| try exec.focusGained(td, focused),
++            .host_managed => |*host| try host.focusGained(td, focused),
+         }
+     }
+ 
+@@ -70,6 +79,7 @@ pub const Backend = union(Kind) {
+     ) !void {
+         switch (self.*) {
+             .exec => |*exec| try exec.resize(grid_size, screen_size),
++            .host_managed => |*host| try host.resize(grid_size, screen_size),
+         }
+     }
+ 
+@@ -82,6 +92,7 @@ pub const Backend = union(Kind) {
+     ) !void {
+         switch (self.*) {
+             .exec => |*exec| try exec.queueWrite(alloc, td, data, linefeed),
++            .host_managed => |*host| try host.queueWrite(alloc, td, data, linefeed),
+         }
+     }
+ 
+@@ -99,6 +110,12 @@ pub const Backend = union(Kind) {
+                 exit_code,
+                 runtime_ms,
+             ),
++            .host_managed => |*host| try host.childExitedAbnormally(
++                gpa,
++                t,
++                exit_code,
++                runtime_ms,
++            ),
+         }
+     }
+ 
+@@ -108,6 +125,7 @@ pub const Backend = union(Kind) {
+     pub fn getProcessInfo(self: *Backend, comptime info: ProcessInfo) ?ProcessInfo.Type(info) {
+         return switch (self.*) {
+             .exec => |*exec| exec.getProcessInfo(info),
++            .host_managed => null,
+         };
+     }
+ };
+@@ -115,10 +133,12 @@ pub const Backend = union(Kind) {
+ /// Termio thread data. See termio.ThreadData for docs.
+ pub const ThreadData = union(Kind) {
+     exec: termio.Exec.ThreadData,
++    host_managed: termio.HostManaged.ThreadData,
+ 
+     pub fn deinit(self: *ThreadData, alloc: Allocator) void {
+         switch (self.*) {
+             .exec => |*exec| exec.deinit(alloc),
++            .host_managed => |*host| host.deinit(alloc),
+         }
+     }
+ 
