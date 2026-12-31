@@ -13,3 +13,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[workspace.dependencies]
+libc = "0.2"
+rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "stdio", "termios"] }
+libtest-mimic = "0.8"
