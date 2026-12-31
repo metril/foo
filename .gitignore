@@ -1,0 +1,10 @@
+/build/
+/vendor/ghostty/src/
+.zig-cache/
+zig-out/
+target/
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcframework/
+.DS_Store

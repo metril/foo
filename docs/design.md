@@ -1,0 +1,132 @@
+# Foo: native macOS terminal + persistent Linux server
+
+## Context
+You want your own terminal app to replace Rex: native on macOS, GPU-rendered, with long-running sessions on Linux and first-class tmux control mode. Rex has the right idea on extensibility, but I found no per-host permissions, it builds in Tailscale, and it autostarts a local server. Foo fixes those three.
+
+**Success:** you use Foo daily instead of Rex from an Intel Mac on macOS 26, against x86-64 Linux hosts.
+
+**Anti-goals:** built-in Tailscale, an app that starts a local server by itself, AI features, accounts, telemetry, network calls to anything but your hosts.
+
+## Decisions
+| Yours | |
+|---|---|
+| Platforms | Intel Mac, macOS 26; Linux x86-64 server |
+| Backends | Foo server owns sessions; tmux is an equal backend |
+| Host permissions | Ask by category on first use: once / always for this host / never |
+| Extensibility | CLI + config file; every action has an API. No Lua or plugins now |
+| Closing a tab | Running programs detach and stay listed; idle shells close |
+| Server language | Rust |
+| Distribution | Public repo, no Apple Developer account |
+| VS Code | Open Foo sessions as VS Code terminals, shared with the Mac app |
+| Password managers | 1Password first, behind a composable provider interface: fill passwords and use SSH keys |
+| Name | Foo (`foo` command) |
+
+| My calls (correct any) | Why |
+|---|---|
+| GitHub macOS runners, not xtool | xtool's Mac support is beta, arm64-only and unsigned; Apple's licence appears to bar its SDK on Linux |
+| Patched, pinned libghostty | Stock surfaces cannot display a remote stream |
+| System `ssh`, one private shared connection per host | Uses your existing config, keys and jump hosts; no open ports; never reuses your own SSH master |
+| SwiftUI for sidebar/settings, AppKit for terminal and splits | Native look with precise keyboard and focus control |
+| MIT licence; TOML config; protobuf protocol | Compatible with Ghostty; readable; versionable from Rust and Swift |
+| Plain local tabs are ordinary child shells | They end with the app. Local persistence needs `foo server start` |
+
+## Architecture
+```
+Mac: Foo.app ── ssh ──> host: foo connect ─ unix socket ─ foo server ─ foo hold (one per pane, owns PTY)
+        └────── ssh ──> host: tmux -CC attach
+VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
+```
+- **`foo hold`**: tiny process owning one PTY and a bounded output buffer. Shells survive a server crash or upgrade. Each runs in its own transient systemd user scope, because a service restart would otherwise kill it; without linger it daemonises outside the user manager.
+- **`foo server`**: sessions, layouts, screen state (libghostty-vt), history on disk, events. Checkpoints each screen with its sequence number, so a restart recovers even if a holder's buffer overflowed. A full buffer drops the oldest output and never blocks the program. Unix socket only, same-user peer check.
+- **`foo connect`**: stdio bridge run over SSH. Version handshake first, then multiplexed panes with per-pane flow control.
+- **Reconnect:** replay missed bytes by sequence number; if the buffer was exceeded, send a libghostty-vt snapshot, which covers both screens, modes and unfinished input. A patch exposes snapshot import to the app; replaying generated terminal output is the fallback if that fails in milestone 0. Server and Mac build from the same Ghostty commit.
+- **Terminal queries:** exactly one side replies, the Foo server or tmux. Mac surfaces and `foo attach` never do, or programs would receive duplicate answers.
+- **Several clients:** the last active client sets the size. Read-only attach is supported by the protocol.
+- **`Backend` protocol (Swift):** Foo server, tmux and local shell implement the same session/tab/pane/event interface, so UI code never checks which it is.
+- **tmux backend:** own control-mode parser in Swift. Uses `pause-after` flow control, `refresh-client -C` for size, `-B` subscriptions for status, and a force-detach that always works. One control client per open session; other sessions are polled with `list-panes -a`, keeping within sshd's default limit of 10 channels per connection. Minimum tmux 3.2.
+- **Files and forwarding** use SFTP and `ssh -O forward` on the shared connection, so they also work on tmux-only hosts.
+- **VS Code extension (TypeScript):** runs on the host under Remote-SSH. It adds a Foo terminal profile and an attach/create picker, both running `foo attach`. Closing the terminal detaches. VS Code draws these panes itself, so they do not use libghostty.
+
+## Scrollback, mouse and copying
+- **Scrollback:** 100,000 lines per pane by default, set with `scrollback_lines` globally or per host (0 turns it off). The Foo server keeps it on disk, with a total cap per host (default 5 GB, configurable) that drops the oldest history of closed panes first, then of open ones.
+- **Loading:** attaching sends the screen and the latest 10,000 lines. Scrolling past that loads more. Ghostty snapshots carry history newest-first so a decoder can prepend it; rebuilding the pane's view is the fallback. Search runs on the server over the full history.
+- **tmux panes:** older history comes from tmux and is bounded by its own `history-limit` (2,000 lines by default, set in `tmux.conf`, new panes only). Foo shows that limit and never changes it. While attached, Foo keeps new output up to its own limit.
+- **Mouse:** click to focus panes, tabs and sidebar items; drag dividers; drag, double-click and triple-click to select; Option-drag for a rectangle; Cmd-click links; right-click menu. Selection stays inside one pane and wrapped lines copy as one line.
+- **Programs that use the mouse** (vim, htop) receive clicks and scrolling; hold Shift to select text instead. On attach, Foo restores each pane's mouse mode, read from tmux's `mouse_*` flags on tmux hosts.
+- **Copying:** Cmd-C, plus optional copy-on-select (off by default). Your own copying never prompts. A remote program setting the clipboard goes through that host's clipboard permission.
+- **Full-screen programs** have no scrollback of their own, as in any terminal.
+
+## Permissions
+One policy engine in the Mac app; every host-initiated request passes through it. Things you do yourself (pressing Copy, dragging a file) do not prompt.
+
+| Group | Categories |
+|---|---|
+| Data | clipboard read, clipboard write, send files to Mac, read files from Mac |
+| Network | open links, port forwarding, SSH agent forwarding |
+| Attention | notifications, focus/raise window |
+| Automation | control app layout, type into other panes, reach other hosts |
+
+- Order: host rule in Foo's config, global rule in Foo's config, `ssh_config` (forwarding only), saved answer, then ask.
+- `~/.config/foo/config.toml` is yours and never rewritten; saved answers live in an app-managed file. Settings shows both, per host, with the source of each rule.
+- Prompts are rate-limited, name the host and pane, and default to deny.
+- **`ssh_config` is respected.** `ForwardAgent`, `LocalForward`, `RemoteForward`, `DynamicForward` and `ForwardX11` count as your approval. Foo reads the effective values with `ssh -G`, shows them in the host's settings as "from ssh_config", and overrides them only where you set an explicit Foo rule. If agent forwarding is on, settings note that a `Host *` entry would apply it to every host.
+- Port forwards from `ssh_config` are opened once, by the master connection; later sessions on it set `ClearAllForwardings=yes` so they are not requested again. Forwards approved in Foo are added with `-F none -S <socket>`. Changing agent forwarding reconnects the host.
+- Until prompts exist (milestone 2), every category is denied except what `ssh_config` already allows.
+- Escape sequences are never control messages. OSC 52, links and notifications become policy requests; titles and OSC 7 paths are sanitised before display or saving.
+
+## Password managers
+- **Provider interface:** a provider is a small program on the Mac that speaks a documented JSON protocol over stdin/stdout and declares what it supports: `unlock`, `search`, `get`, `ssh-agent`. The picker, host bindings and settings only use that interface, so adding Bitwarden or KeePassXC means adding a provider, not changing the app. Several can be enabled at once, with a default per host. Hosts can never install or select one.
+- **1Password provider:** wraps the `op` CLI, since I found no official Swift or Rust SDK. The app runs it as a child with its own PTY, never from a background daemon. User reports say 1Password's CLI fails in Rex because macOS blocks its windowless server from 1Password's data.
+- **Filling:** a shortcut opens a picker showing the destination host and pane; items bound to that host come first. Foo types the value into that one pane, never a broadcast group, and does not press Return. It never fills by itself, because a remote program can fake a prompt. It warns when the pane is known to be echoing input.
+- **Secret handling:** values stay in memory only while filling. They never reach the clipboard, command arguments, logs, saved state or the public API.
+- **SSH keys:** each host can name a provider's SSH agent, passed to `ssh` as `IdentityAgent`. An `IdentityAgent` already in your `ssh_config` works from milestone 1.
+- **Agent forwarding** is separate from using a key to connect. It follows `ssh_config`, is otherwise off, and can be set per host in Foo. Settings warn that one 1Password approval can cover any of your processes on that host. When enabled, shells get a stable agent socket path that survives reconnects.
+
+## Repository
+```
+proto/                    protocol definitions
+server/crates/            foo-proto, foo-vt (libghostty-vt bindings), foo-hold, foo-server, foo-cli
+mac/FooCore/              Swift package, no UI: protocol, tmux parser, policy, config (builds on Linux)
+mac/providers/            password manager providers (1password first) + protocol tests
+vscode/                   VS Code extension
+mac/Foo/                  app; project generated by XcodeGen from project.yml
+vendor/ghostty/           pinned revision + patches/ (remote IO, reply suppression, snapshot import)
+.github/workflows/        ci.yml, ghosttykit.yml (cached build), release.yml
+docs/                     design, protocol, permissions
+```
+
+## Milestones
+Each gets its own detailed plan and ends with a build you can install.
+
+0. **Feasibility gate.** On `macos-26-intel`, build patched GhosttyKit and a window that shows fed bytes and returns keystrokes and resizes. Prove that a full-screen program's screen restores from a snapshot made on Linux and that query replies can be suppressed. You run it on your Mac. *Stop and revisit rendering if any of this fails or typing lags Ghostty.*
+1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, auto-reconnect, configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes the policy core, which denies everything except forwarding set in `ssh_config`.
+2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, config, permission prompts and settings, CLI with `--json`.
+3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
+4. **VS Code.** `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
+5. **Files and network.** Copy both ways, open links, port forwarding, image paste/drag with the remote path typed for you.
+6. **1Password.** Provider interface, 1Password provider, fill picker with host bindings, per-host SSH agent choice.
+7. **Restore and agents.** Layout, folder and scrollback after reboot; approved commands rerun. Agent hooks report working/waiting/done; approved agents resume their conversation. Broadcast input.
+8. **Daily-use release.** Explicit local server on the Mac, performance and security pass, docs, v0.1.
+
+**Unscheduled ideas:** secrets for remote commands (hosts request only secrets listed on the Mac, each approved there; no permanent approval), more password managers, iPhone client, hotkey window, floating panes, host browser pane, predictive typing; in VS Code, a session tree, opening files from Foo, and sending text from the editor. `FooCore` stays free of Mac-only code; nothing else is built for these.
+
+## Details that are easy to get wrong
+- **Agent status on tmux hosts:** the hook sets a tmux pane option that the app subscribes to, so no Foo install is needed. Updates arrive at most once a second. Hooks never change an agent's own permission settings.
+- **History on disk** can contain secrets: owner-only files, size cap, per-host off switch.
+- **Reruns:** only commands you approved, stored as argument lists, never taken from terminal output.
+- **After reboot or logout,** the server starts only if you enabled its systemd user service (with linger) during install.
+- **Ghostty pin:** start from v1.4.0, which covers every 2026-10-27 advisory.
+- **Signing:** a fixed self-signed certificate in GitHub secrets, so macOS should remember permissions across updates (unverified). First launch of a browser download needs Open Anyway.
+
+## Verification
+- **Local, on Linux:** `cargo nextest run`; `swift test` for FooCore in the Swift container. Every test gets its own socket, state directory and `tmux -L` server.
+- **Integration:** real SSH to a container; kill the link mid-output and compare screens; kill and `systemctl --user restart` the server and confirm shells live; log out with and without linger; restart the container and confirm restore; old client against new server.
+- **Scrollback and mouse:** fill a pane past its limit, reattach, load older lines and search them; attach to an already running vim and htop on both backends and confirm clicks, scrolling and Shift-select; copy wrapped and wide-character text.
+- **tmux:** recorded transcripts plus live tests on tmux 3.6 and 3.2; flood output, resize, force-detach.
+- **VS Code:** extension tests on Linux; reload the window and confirm the same session returns; attach from the Mac at the same time.
+- **Password managers:** a fake provider covers the picker, bindings, lock, cancel and timeout in CI; a canary secret must not appear in logs, state files, process arguments or API output. Real 1Password is checked on your Mac, including whether macOS keeps its data-access grant after an update with self-signing.
+- **SSH config:** agent and port forwards from `ssh_config` work and open only once with several sessions; an explicit Foo deny overrides each one.
+- **Security:** fuzz the protocol and tmux parsers; replay hostile escape sequences and assert that nothing reaches the Mac without a policy decision.
+- **Mac CI:** build, unit and UI tests on `macos-26-intel` with screenshots as artifacts. Whether Metal and UI tests run there is unverified, and milestone 0 answers it. Retry hung jobs, since that runner has an open report of them.
+- **CI shape:** matrix shards with one aggregator check named `ci`.
+- **On your Mac, each milestone:** a short checklist covering typing feel against Ghostty, reconnect after sleep, permission prompts and, from milestone 6, 1Password.
