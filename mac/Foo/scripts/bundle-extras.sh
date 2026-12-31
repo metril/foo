@@ -16,6 +16,8 @@ cp "$checkouts/zstd/LICENSE" "$licenses/zstd-LICENSE"
 if [ -f build/dist/foo ]; then
   mkdir -p "$app/Contents/Resources/server"
   cp build/dist/foo "$app/Contents/Resources/server/foo"
+  # The binary is not shipped without the licences of what it links.
+  cp -R build/dist/server-licenses "$licenses/server-crates"
 fi
 codesign --force --sign - "$app/Contents/MacOS/foo-askpass"
 codesign --force --sign - "$app"

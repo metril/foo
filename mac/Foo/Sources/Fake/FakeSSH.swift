@@ -20,6 +20,7 @@ enum FakeSSH {
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment[directoryVariable] ?? "/nonexistent")
         let scenario = read(directory, "scenario") ?? "normal"
         if arguments.first == "-G" {
+            if scenario == "slowresolve" { while true { _ = pause() } }
             out("user tester\nhostname fake\nport 22\n")
             exit(0)
         }
@@ -61,6 +62,10 @@ enum FakeSSH {
             guard let helper = environment["SSH_ASKPASS"], answer(helper) == password + "\n" else {
                 fail("tester@fake: Permission denied (publickey,password).", 255)
             }
+        }
+        if scenario == "changedkey" {
+            // As with `StrictHostKeyChecking no`: it warns and carries on.
+            FileHandle.standardError.write(Data("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n".utf8))
         }
         let prefix = "ControlPath="
         guard let path = arguments.first(where: { $0.hasPrefix(prefix) })?.dropFirst(prefix.count) else { exit(2) }

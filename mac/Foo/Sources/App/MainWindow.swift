@@ -63,6 +63,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
     private var recent = RecentHosts(UserDefaults.standard.stringArray(forKey: recentKey) ?? [])
     private var host = ""
     private var state = Connection.State.disconnected(.notConnected)
+    /// Host key warnings not yet dismissed.
+    private var warnings: [(host: String, text: String)] = []
+    private let warningLabel = NSTextField(wrappingLabelWithString: "")
+    private let warningBar = NSStackView()
     private var surface: TerminalSurfaceView?
     private var binding: PaneBinding?
     private var historyLines: UInt32 = 0
@@ -142,8 +146,24 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         let bar = NSStackView(views: [hostField, connectButton, statusLabel, panesButton, autoReconnect])
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
 
+        warningLabel.textColor = .systemRed
+        warningLabel.font = .monospacedSystemFont(ofSize: 11, weight: .semibold)
+        warningLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let dismiss = NSButton(title: "Dismiss", target: self, action: #selector(dismissWarning))
+        warningBar.setViews([warningLabel, dismiss], in: .leading)
+        warningBar.alignment = .top
+        warningBar.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        warningBar.isHidden = true
+        // A hidden warning takes no room.
+        let header = NSStackView(views: [bar, warningBar])
+        header.orientation = .vertical
+        header.spacing = 0
+        for view in [bar, warningBar] {
+            view.widthAnchor.constraint(equalTo: header.widthAnchor).isActive = true
+        }
+
         let content = window.contentView!
-        for view in [bar, container] {
+        for view in [header, container] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
             view.leadingAnchor.constraint(equalTo: content.leadingAnchor).isActive = true
@@ -156,13 +176,24 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         dim.isHidden = true
         container.addSubview(dim)
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: content.topAnchor),
-            container.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            header.topAnchor.constraint(equalTo: content.topAnchor),
+            container.topAnchor.constraint(equalTo: header.bottomAnchor),
             container.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             placeholder.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             placeholder.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
         content.layoutSubtreeIfNeeded()
+    }
+
+    private func showWarning() {
+        warningBar.isHidden = warnings.isEmpty
+        guard let warning = warnings.first else { return }
+        warningLabel.stringValue = "ssh warned about the host key of \(warning.host):\n\(warning.text)"
+    }
+
+    @objc private func dismissWarning() {
+        if !warnings.isEmpty { warnings.removeFirst() }
+        showWarning()
     }
 
     // MARK: Actions
@@ -174,6 +205,15 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
     @objc private func connect() {
         let destination = hostField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !destination.isEmpty else { return NSSound.beep() }
+        // Asked for from the field: it is done with, so the pane may take focus.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.hostField.currentEditor() != nil else { return }
+            self.window.makeFirstResponder(nil)
+        }
+        connect(to: destination)
+    }
+
+    private func connect(to destination: String) {
         if destination != host {
             closePane(detach: false)
             host = destination
@@ -265,6 +305,11 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
             prompts.ask(host: from, request) { [weak self] in self?.disconnect() }
         case .promptGone(let id):
             prompts.dismiss(id)
+        case .hostKeyWarning(let from, let text):
+            warnings.removeAll { $0.host == from }
+            warnings.append((from, text))
+            showWarning()
+            announce("ssh warned about the host key of \(from)")
         }
     }
 
@@ -303,7 +348,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
             mayOffer = false
             dim.isHidden = true
             if let surface {
-                window.makeFirstResponder(surface)
+                focus(surface)
                 if binding == nil { choosePane() }
             } else {
                 choosePane()
@@ -319,7 +364,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
             if !reason.details.isEmpty { text += "\n\n" + reason.details }
             if surface != nil {
                 showDim(text + "\n\nPress Return to reconnect.")
-                window.makeFirstResponder(surface)
+                focus(surface)
             } else {
                 placeholder.stringValue = reason.summary
             }
@@ -435,7 +480,8 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         view.accessibilityName = "Terminal on \(host)"
         view.onReturn = { [weak self] in
             guard let self, case .disconnected = self.state else { return false }
-            self.connect()
+            // To the pane's own host, whatever the field says by now.
+            self.connect(to: self.host)
             return true
         }
         view.onFocus = { [weak self] in
@@ -458,7 +504,14 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
                                                  UInt($0.count))
             }
         }
-        window.makeFirstResponder(view)
+        focus(view)
+    }
+
+    /// Never while a host name is being typed or a sheet is open: the keys would
+    /// reach the remote shell.
+    private func focus(_ surface: TerminalSurfaceView) {
+        guard window.attachedSheet == nil, hostField.currentEditor() == nil else { return }
+        window.makeFirstResponder(surface)
     }
 
     private func closePane(detach: Bool) {
@@ -507,6 +560,9 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
 
     /// Calls `completion` once the surface is freed and no `ssh` is left.
     func shutdown(completion: @escaping () -> Void) {
+        prompts.dismissAll()
+        picker.close()
+        window.sheets.forEach { window.endSheet($0) }
         closePane(detach: true)
         var remaining = 2
         let done = {

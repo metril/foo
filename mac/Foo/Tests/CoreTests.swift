@@ -37,6 +37,24 @@ final class PresentationTests: XCTestCase {
         XCTAssertTrue(Connection.DisconnectReason.notInstalled(stderr: "").keepsMaster)
     }
 
+    func testHostKeyWarning() {
+        XCTAssertNil(hostKeyWarning(in: "Warning: Permanently added 'box' to the list of known hosts.\n"))
+        let text = "@@@\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n@@@\nIT IS POSSIBLE\u{1b}[0m\n"
+        XCTAssertEqual(hostKeyWarning(in: text), "@@@\n@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n@@@\nIT IS POSSIBLE[0m")
+        XCTAssertNotNil(hostKeyWarning(in: "@ WARNING: POSSIBLE DNS SPOOFING DETECTED! @"))
+    }
+
+    /// One running copy owns the sockets in its directory.
+    func testOnlyOneCopyLocksTheControlDirectory() throws {
+        let directory = try XCTUnwrap(ControlDirectory.prepare(name: "foo-lock-\(UUID().uuidString.prefix(8))"))
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        var first = ControlDirectory.lock(directory)
+        XCTAssertNotNil(first)
+        XCTAssertNil(ControlDirectory.lock(directory))
+        first = nil
+        XCTAssertNotNil(ControlDirectory.lock(directory))
+    }
+
     func testServerOffer() {
         let offer = ServerOffer(host: "box", path: ".local/bin/foo")
         XCTAssertTrue(offer.installText.contains("~/.local/bin/foo on box"))

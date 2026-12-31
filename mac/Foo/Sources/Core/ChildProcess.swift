@@ -16,6 +16,8 @@ final class ChildProcess: @unchecked Sendable {
     private static let drainDeadline = 1.0
 
     var onOutput: ((Data) -> Void)?
+    /// Standard error as it arrives, with all that is kept of it so far.
+    var onErrors: ((Data) -> Void)?
     /// Once, after the last output. A signal is reported as 128 plus its number.
     var onExit: ((Int32, String) -> Void)?
 
@@ -151,6 +153,7 @@ final class ChildProcess: @unchecked Sendable {
     private func keepError(_ data: Data) {
         errorText.append(data)
         if errorText.count > Self.errorLimit { errorText = Data(errorText.suffix(Self.errorLimit)) }
+        onErrors?(errorText)
     }
 
     private func flushInput() {
@@ -232,6 +235,7 @@ final class ChildProcess: @unchecked Sendable {
         let report = onExit
         onExit = nil
         onOutput = nil
+        onErrors = nil
         process.terminationHandler = nil
         report?(status, String(decoding: errorText, as: UTF8.self))
     }

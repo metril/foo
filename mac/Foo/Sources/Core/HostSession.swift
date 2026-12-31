@@ -33,9 +33,42 @@ enum HostSessionEvent: Sendable {
     /// What applies to this host, until the user says otherwise.
     case autoReconnect(Bool)
     case paneEvent(Foo_V1_Event)
+    /// To be shown until the user dismisses it.
+    case hostKeyWarning(host: String, String)
     case message(String)
     case prompt(host: String, AskPassRequest)
     case promptGone(id: Int)
+}
+
+/// Ends the `ssh` masters that a copy which crashed or was killed left running,
+/// with their forwards, and removes their sockets. Only for the holder of the
+/// directory's lock, before it connects anywhere. Blocks for a moment.
+enum LeftoverConnections {
+    static func end(directory: String, ssh: SSHProgram) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+        // A control socket is named by 16 hex digits; `ssh` adds a suffix
+        // while it sets one up.
+        let sockets = names.filter { $0.prefix(16).count == 16 && $0.prefix(16).allSatisfy(\.isHexDigit) }
+        let group = DispatchGroup()
+        var running: [Process] = []
+        for name in sockets where name.count == 16 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: ssh.path)
+            // The host is not used: the socket says which master.
+            process.arguments = ssh.prefix + ["-F", "none", "-S", directory + "/" + name, "-O", "exit", "--", "foo"]
+            process.environment = ProcessInfo.processInfo.environment.merging(ssh.environment) { $1 }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            group.enter()
+            process.terminationHandler = { _ in group.leave() }
+            if (try? process.run()) != nil { running.append(process) } else { group.leave() }
+        }
+        if group.wait(timeout: .now() + 3) == .timedOut {
+            for process in running where process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
+        }
+        for name in sockets + names.filter({ $0.hasPrefix("ask-") }) { _ = unlink(directory + "/" + name) }
+    }
 }
 
 /// One host: the shared `ssh` connection, the client running over it and the
@@ -58,6 +91,7 @@ final class HostSession: @unchecked Sendable {
         var ready = false
         var token: String?
         var banner = Data()
+        var hostKeyWarning: String?
         init(_ process: ChildProcess) { self.process = process }
     }
 
@@ -82,6 +116,8 @@ final class HostSession: @unchecked Sendable {
     /// The transport waiting for the master, and whether it may prompt.
     private var waiting: (transport: Int, interactive: Bool)?
     private var client: (transport: Int, process: ChildProcess)?
+    /// The `ssh -G` that is running.
+    private var resolving: ChildProcess?
     private var others: [ObjectIdentifier: ChildProcess] = [:]
     private var masterErrors = ""
     private var timer: DispatchSourceTimer?
@@ -99,7 +135,16 @@ final class HostSession: @unchecked Sendable {
     // MARK: Requests, from any thread
 
     func connect(host: String) { queue.async { self.open(host) } }
-    func disconnect() { queue.async { self.handle(.disconnect) } }
+    func disconnect() {
+        queue.async {
+            // Before there is a connection to tell.
+            if self.cancelResolving() {
+                self.emit(.state(host: self.host, .disconnected(.userRequested)))
+            } else {
+                self.handle(.disconnect)
+            }
+        }
+    }
     func wake() { queue.async { self.pathChanged(.wake) } }
     func networkChanged() { queue.async { self.pathChanged(.networkChanged) } }
 
@@ -178,7 +223,7 @@ final class HostSession: @unchecked Sendable {
     /// Disconnects and calls `completion` once no `ssh` of ours is running.
     func shutdown(completion: @escaping @Sendable () -> Void) {
         queue.async {
-            self.generation += 1
+            _ = self.cancelResolving()
             // Before disconnecting, which starts `-O exit`.
             self.others.values.forEach { $0.terminate() }
             self.handle(.disconnect)
@@ -216,7 +261,7 @@ final class HostSession: @unchecked Sendable {
             if case .disconnected = connection.state { handle(.connect) }
             return
         }
-        generation += 1
+        _ = cancelResolving()
         let generation = generation
         handle(.disconnect)
         // A choice made for another host does not carry over.
@@ -240,6 +285,7 @@ final class HostSession: @unchecked Sendable {
                 guard let self, let process else { return }
                 self.forget(process)
                 guard generation == self.generation else { return }
+                self.resolving = nil
                 guard status == 0 else {
                     self.emit(.state(host: destination,
                                      .disconnected(.transport(status: status, stderr: errors))))
@@ -249,11 +295,22 @@ final class HostSession: @unchecked Sendable {
             }
             others[ObjectIdentifier(process)] = process
             try process.start()
+            resolving = process
         } catch {
             host = ""
             emit(.state(host: destination, .disconnected(.notConnected)))
             emit(.message(Self.describe(error)))
         }
+    }
+
+    /// Stops `ssh -G`, and ignores what it says. False if none was running.
+    private func cancelResolving() -> Bool {
+        generation += 1
+        guard let resolving else { return false }
+        self.resolving = nil
+        resolving.terminate()
+        queue.asyncAfter(deadline: .now() + Self.exitDeadline) { [weak resolving] in resolving?.forceKill() }
+        return true
     }
 
     private func resolved(_ ssh: SSHConfig) {
@@ -456,6 +513,7 @@ final class HostSession: @unchecked Sendable {
 
     private func startMaster(interactive: Bool) {
         guard let command, let forwarding else { return }
+        let host = host
         do {
             // A socket left behind, perhaps with a master still on it after a
             // crash: end that one before ssh will listen again.
@@ -466,7 +524,6 @@ final class HostSession: @unchecked Sendable {
             let arguments = try command.master(host: host, interactive: interactive, forwarding: forwarding)
             var token: String?
             if interactive, let askPass {
-                let host = host
                 token = askPass.grant(
                     ask: { [weak self] request in self?.emit(.prompt(host: host, request)) },
                     gone: { [weak self] id in self?.emit(.promptGone(id: id)) })
@@ -482,6 +539,14 @@ final class HostSession: @unchecked Sendable {
                 master.banner = Data()
                 self.masterErrors = ""
                 self.startWaiting()
+            }
+            // Whether or not it then connects: `ssh_config` may let it.
+            process.onErrors = { [weak self, weak master] errors in
+                guard let self, let master,
+                      let warning = hostKeyWarning(in: String(decoding: errors, as: UTF8.self)),
+                      warning != master.hostKeyWarning else { return }
+                master.hostKeyWarning = warning
+                self.emit(.hostKeyWarning(host: host, warning))
             }
             process.onExit = { [weak self, weak master] status, errors in
                 guard let self, let master else { return }

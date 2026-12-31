@@ -16,6 +16,7 @@ final class PanePicker {
             create: { [weak self] in self?.close(); create() },
             cancel: { [weak self] in self?.close() })
         let sheet = NSWindow(contentViewController: NSHostingController(rootView: view))
+        sheet.preventsApplicationTerminationWhenModal = false
         self.sheet = sheet
         window.beginSheet(sheet)
     }

@@ -11,6 +11,7 @@ final class FooApp: NSObject, NSApplicationDelegate {
     private var path: String?
     private var signalSources: [DispatchSourceSignal] = []
     private var quitting = false
+    private var directoryLock: ControlDirectory.Lock?
 
     /// As in Ghostty's AppDelegate: on macOS 26 the AutoFill heuristics can badly
     /// slow typing in a terminal, and press-and-hold blocks key repeat. These are
@@ -40,6 +41,15 @@ final class FooApp: NSObject, NSApplicationDelegate {
         guard let directory = ControlDirectory.prepare() else {
             fail("Foo could not make a private directory for its connections.")
         }
+        // One copy at a time: it owns every socket in the directory.
+        guard let lock = ControlDirectory.lock(directory) else {
+            NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+                .first { $0 != .current }?.activate()
+            fail("Foo is already running.")
+        }
+        directoryLock = lock
+        // What a crash or a force quit left logged in.
+        LeftoverConnections.end(directory: directory, ssh: SSHProgram())
         guard let controller = MainWindowController(runtime: runtime, controlDirectory: directory) else {
             fail("This build of Foo is incomplete.")
         }

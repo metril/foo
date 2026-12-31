@@ -57,7 +57,8 @@ private final class Log: @unchecked Sendable {
 struct SessionScenarios {
     static let names = [
         "ssh_banner_attach", "ssh_snapshot", "ssh_output", "ssh_resize", "ssh_disconnect_resume",
-        "ssh_screen_text", "askpass_roundtrip", "missing_server", "version_mismatch", "no_orphan_ssh",
+        "ssh_screen_text", "askpass_roundtrip", "missing_server", "version_mismatch", "cancel_resolve", "changed_host_key", "leftover_master",
+        "no_orphan_ssh",
     ]
 
     /// The program that runs `FakeSSH` when given `FakeSSH.flag`.
@@ -120,8 +121,10 @@ struct SessionScenarios {
             return
         }
         defer { try? FileManager.default.removeItem(atPath: control) }
+        // Before any session makes sockets of its own.
+        leftoverMaster(control)
         let parts = [normal(control), screenText(control), askPass(control), missingServer(control),
-                     versionMismatch(control)]
+                     versionMismatch(control), cancelResolve(control), changedHostKey(control)]
         let stopped = parts.allSatisfy { $0 }
         // Every master removes its socket as it goes.
         let left = ((try? FileManager.default.contentsOfDirectory(atPath: control)) ?? [])
@@ -222,6 +225,67 @@ struct SessionScenarios {
         let ready = log.wait(isReady)
         record("missing_server", missing && installed == nil && started == nil && ready,
                "missing: \(missing), install: \(installed ?? "ok"), start: \(started ?? "ok"), ready: \(ready)")
+        return finish(session)
+    }
+
+    /// A master whose app is gone without `-O exit`.
+    private func leftoverMaster(_ control: String) {
+        let socket = control + "/0123456789abcdef"
+        let stale = control + "/ask-0"
+        _ = FileManager.default.createFile(atPath: stale, contents: nil)
+        let process = Process()
+        let input = Pipe(), output = Pipe()
+        let gone = DispatchSemaphore(value: 0)
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = [FakeSSH.flag, "-N", "-M", "-o", "ControlPath=" + socket, "--", "fake"]
+        process.environment = [FakeSSH.directoryVariable: scratch.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.terminationHandler = { _ in gone.signal() }
+        guard (try? process.run()) != nil, !output.fileHandleForReading.availableData.isEmpty else {
+            return record("leftover_master", false, "could not start")
+        }
+        LeftoverConnections.end(
+            directory: control, ssh: SSHProgram(path: executable, prefix: [FakeSSH.flag]))
+        let ended = gone.wait(timeout: .now() + 3) == .success
+        let removed = !FileManager.default.fileExists(atPath: socket) && !FileManager.default.fileExists(atPath: stale)
+        if !ended { process.terminate() }
+        record("leftover_master", ended && removed, "ended: \(ended), sockets removed: \(removed)")
+        _ = input
+    }
+
+    private func cancelResolve(_ control: String) -> Bool {
+        let log = Log()
+        guard let session = session("slowresolve", log, control) else {
+            record("cancel_resolve", false, "could not start")
+            return false
+        }
+        session.connect(host: "fake")
+        let connecting = log.wait { isState($0) { $0 == .connecting } }
+        session.disconnect()
+        let cancelled = log.wait(timeout: 5) { event in disconnected(event) { $0 == .userRequested } }
+        let stopped = finish(session)
+        record("cancel_resolve", connecting && cancelled && stopped, "cancelled: \(cancelled), stopped: \(stopped)")
+        return stopped
+    }
+
+    private func changedHostKey(_ control: String) -> Bool {
+        let log = Log()
+        guard let session = session("changedkey", log, control) else {
+            record("changed_host_key", false, "could not start")
+            return false
+        }
+        session.connect(host: "fake")
+        // Accepted, and warned about all the same. In either order.
+        var connected = false, warned = false
+        _ = log.wait {
+            if isState($0, { $0 == .ready }) { connected = true }
+            if case .hostKeyWarning(let host, let text) = $0 {
+                warned = host == "fake" && text.contains("HAS CHANGED")
+            }
+            return connected && warned
+        }
+        record("changed_host_key", connected && warned, log.description)
         return finish(session)
     }
 

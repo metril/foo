@@ -270,15 +270,18 @@ final class SSHCommandTests: XCTestCase {
         let set = options(arguments)
         for option in [
             "ControlPersist=no", "ServerAliveInterval=5", "ServerAliveCountMax=2", "LogLevel=INFO",
-            "ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "RemoteCommand=none", "ConnectTimeout=10",
+            "ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "RemoteCommand=none",
             "PermitLocalCommand=yes", "LocalCommand=echo FOO-MASTER",
         ] {
             XCTAssertTrue(set.contains(option), option)
         }
         XCTAssertTrue(set.contains("ControlPath=\(try command.controlPath(host: "box"))"))
         XCTAssertFalse(set.contains("BatchMode=yes"))
-        XCTAssertTrue(
-            options(try command.master(host: "box", interactive: false, forwarding: none)).contains("BatchMode=yes"))
+        let automatic = options(try command.master(host: "box", interactive: false, forwarding: none))
+        XCTAssertTrue(automatic.contains("BatchMode=yes"))
+        // It would count the time the user takes to answer a jump host.
+        XCTAssertFalse(set.contains("ConnectTimeout=10"))
+        XCTAssertTrue(automatic.contains("ConnectTimeout=10"))
     }
 
     func testClientArgumentsNeverLogInOrForwardPorts() throws {

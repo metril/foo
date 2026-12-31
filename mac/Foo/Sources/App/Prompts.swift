@@ -43,7 +43,7 @@ final class Prompts {
         }
         let id = request.id
         open[id] = alert
-        alert.beginSheetModal(for: window) { [weak self] response in
+        begin(alert) { [weak self] response in
             guard let self else { return }
             self.open[id] = nil
             if self.withdrawn.remove(id) != nil { return }
@@ -65,6 +65,14 @@ final class Prompts {
         window.endSheet(alert.window, returnCode: .cancel)
     }
 
+    /// No sheet may hold up quitting.
+    private func begin(_ alert: NSAlert, completion: (@MainActor (NSApplication.ModalResponse) -> Void)? = nil) {
+        alert.window.preventsApplicationTerminationWhenModal = false
+        alert.beginSheetModal(for: window) { response in
+            MainActor.assumeIsolated { completion?(response) }
+        }
+    }
+
     func dismissAll() {
         Array(open.keys).forEach(dismiss)
     }
@@ -75,7 +83,7 @@ final class Prompts {
         alert.messageText = title
         alert.informativeText = displayText(text)
         alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
+        begin(alert)
     }
 
     func confirm(_ title: String, _ text: String, button: String, action: @escaping @MainActor () -> Void) {
@@ -84,8 +92,8 @@ final class Prompts {
         alert.informativeText = text
         alert.addButton(withTitle: button)
         alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { response in
-            if response == .alertFirstButtonReturn { MainActor.assumeIsolated { action() } }
+        begin(alert) { response in
+            if response == .alertFirstButtonReturn { action() }
         }
     }
 
@@ -103,7 +111,7 @@ final class Prompts {
         alert.accessoryView = scroll
         alert.addButton(withTitle: "Copy")
         alert.addButton(withTitle: "Close")
-        alert.beginSheetModal(for: window) { response in
+        begin(alert) { response in
             guard response == .alertFirstButtonReturn else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(results, forType: .string)

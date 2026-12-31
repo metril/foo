@@ -50,6 +50,11 @@ jobs:
           persist-credentials: false
       # Runs in the pinned Swift container, with every cache under build/.
       - run: mac/FooCore/scripts/swift.sh swift test --parallel --cache-path /src/build/swiftpm-cache
+      - name: CI script tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pytest pytest-xdist
+          "$RUNNER_TEMP/venv/bin/pytest" -q -n auto -p no:cacheprovider .github/scripts
 
   # Needs no GhosttyKit, so it does not wait for it.
   mac-test:

@@ -34,6 +34,19 @@ func displayText(_ text: String, limit: Int = 4000, newlines: Bool = true) -> St
     return String(result)
 }
 
+/// What `ssh` said about a host key that is not the known one, or nil. With
+/// `StrictHostKeyChecking no` it says so and carries on.
+func hostKeyWarning(in errors: String) -> String? {
+    let lines = errors.split(separator: "\n", omittingEmptySubsequences: false)
+    guard let found = lines.firstIndex(where: { line in
+        line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || line.contains("POSSIBLE DNS SPOOFING DETECTED")
+    }) else { return nil }
+    // With the row of `@` above it.
+    let start = found > 0 && lines[found - 1].hasPrefix("@") ? found - 1 : found
+    return displayText(lines[start...].joined(separator: "\n"), limit: 4000)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 /// How to ask the user what `ssh` is asking.
 enum PromptKind: Equatable {
     /// A password, passphrase or code, typed hidden.
@@ -111,6 +124,25 @@ enum ControlDirectory {
         if confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count) > 0 { return String(cString: buffer) }
         #endif
         return "/tmp"
+    }
+
+    /// Held while the app runs, so that another copy leaves its sockets alone.
+    final class Lock {
+        private let descriptor: Int32
+        fileprivate init(_ descriptor: Int32) { self.descriptor = descriptor }
+        deinit { close(descriptor) }
+    }
+
+    /// Nil when another copy holds it. The kernel drops it when this one dies,
+    /// and no child inherits it.
+    static func lock(_ directory: String) -> Lock? {
+        let descriptor = open(directory + "/lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return nil }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            return nil
+        }
+        return Lock(descriptor)
     }
 
     /// Creates `base`/`name` for this user only, or returns nil if what is

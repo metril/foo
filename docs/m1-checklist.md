@@ -38,3 +38,11 @@
 
 ## Record
 - [ ] A day of real work, including sleep and a network change. Note anything wrong.
+
+## Failure cases
+
+- [ ] A jump host that asks for a password: answer after more than 10 seconds; it still connects. **Cancel** stops the attempt at any point.
+- [ ] Disconnected pane: type another name in the host field, click the pane, press Return. It reconnects to the pane's own host. A reconnect does not take focus from the field or a sheet.
+- [ ] Force quit while connected, then launch: `pgrep -fl "ssh -N -M"` shows no old connection. A second copy (`open -n`) says Foo is already running.
+- [ ] With `StrictHostKeyChecking no` and a changed host key: the warning stays in the window until **Dismiss**.
+- [ ] Quit with a password sheet or the pane list open: the app quits and no `ssh` is left.
