@@ -47,6 +47,21 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 - **Files** travel over the Foo protocol on Foo hosts and over SFTP elsewhere. **Forwarding** uses `ssh -O forward` on the shared connection, so both also work on tmux-only hosts.
 - **VS Code extension (TypeScript):** runs on the host under Remote-SSH. It adds a Foo terminal profile and an attach/create picker, both running `foo attach`. Closing the terminal detaches. VS Code draws these panes itself, so they do not use libghostty.
 
+## Windows, tabs and panes
+Sessions, tabs and splits belong to the host. Windows belong to the Mac and only decide where a tab is shown.
+- **Undock:** drag a tab out, or use Move to New Window. The old window closes the gap at once and never keeps a placeholder. Dragging a pane out turns it into its own tab in a new window, and its neighbours fill the space.
+- **The link stays:** an undocked tab keeps its place in the sidebar under its session, with a window marker. Selecting it brings its window forward. A tab is shown in one window at a time.
+- **Dock again:** drag it back, or use Return to Main Window, which restores its tab position, or its split if the neighbour still exists. Closing an undocked window docks its tabs; closing a tab follows the normal close rule.
+- **A window can hold several tabs,** from different sessions and hosts. Window positions, displays and undocked tabs come back when the app restarts; a missing display moves them to an available one.
+- **tmux:** undocking a tab is local to the Mac. Undocking a pane uses `break-pane` and docking uses `join-pane`, which other tmux clients also see, so the first use on a host explains this.
+
+## Agents in the sidebar
+- **Tree:** session > tab > pane > agent > subagents, to any depth, each with its name or task, type, state (working, waiting, done, failed) and elapsed time.
+- **Roll-up:** a collapsed row shows its children's counts and the most urgent state, waiting first, so nothing that needs you is hidden. Finished subagents collapse into a count and clear when the parent finishes.
+- **Navigation:** selecting an agent goes to its pane. Subagents running inside the parent's pane lead there; ones with their own pane lead to that pane and stay nested under their parent, even across tabs, windows and sessions on a host. A shortcut jumps to the next agent waiting.
+- **Source:** agent hooks report start, state and stop with an ID and a parent ID, never guesses from screen text. Panes and agents started from inside an agent inherit its ID through the environment, which links them without support from the tool. When a tool does not report a parent, the subagent is listed under the pane's main agent.
+- **Open interface:** `foo agent start|update|stop --id ID [--parent ID]` lets any tool report. On tmux hosts the same data goes through pane options.
+
 ## Attaching from an SSH tab
 Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that session natively, over the connection you already have.
 - **Commands:** `foo` or `foo new [NAME]` starts the server if needed, creates a session and attaches. `foo attach [NAME]` attaches to an existing one, with a picker if there are several. Typing one of these is the explicit request to start a server; connecting never is.
@@ -158,12 +173,12 @@ Each gets its own detailed plan and ends with a build you can install.
 
 0. **Feasibility gate.** On `macos-26-intel`, build patched GhosttyKit and a window that shows fed bytes and returns keystrokes and resizes. Prove that a full-screen program's screen restores from a snapshot made on Linux and that query replies can be suppressed. You run it on your Mac. *Stop and revisit rendering if any of this fails or typing lags Ghostty.*
 1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, reconnect with resume (automatic retry optional, off by default), configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
-2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
+2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, undocking tabs and panes into windows and back, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
 3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
 4. **Editors.** Openers with the VS Code, Cursor and Zed presets, `foo open`, and Cmd-click on file paths, including plain names. For Foo sessions inside VS Code: `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
 5. **Files and network.** Copy both ways by drop, menu and `foo` commands, open links, port forwarding, image paste/drag with the remote path typed for you.
 6. **1Password.** Provider interface, 1Password provider, fill picker with host bindings, per-host SSH agent choice.
-7. **Restore and agents.** Layout and folder after reboot, plus scrollback where disk history is on; approved commands rerun. Agent hooks report working/waiting/done; approved agents resume their conversation. Broadcast input.
+7. **Restore and agents.** Layout and folder after reboot, plus scrollback where disk history is on; approved commands rerun. Agent and subagent tree from hooks; approved agents resume their conversation. Broadcast input.
 8. **Daily-use release.** Explicit local server on the Mac, performance and security pass, docs, v0.1.
 
 **Unscheduled ideas:** secrets for remote commands (hosts request only secrets listed on the Mac, each approved there; no permanent approval), more password managers, iPhone client, hotkey window, floating panes, host browser pane, predictive typing; in VS Code, a session tree and sending text from the editor. `FooCore` stays free of Mac-only code; nothing else is built for these.
@@ -179,6 +194,8 @@ Each gets its own detailed plan and ends with a build you can install.
 ## Verification
 - **Local, on Linux:** `cargo nextest run`; `swift test` for FooCore in the Swift container. Every test gets its own socket, state directory and `tmux -L` server.
 - **Integration:** real SSH to a container; kill the link mid-output and compare screens; kill and `systemctl --user restart` the server and confirm shells live; log out with and without linger; restart the container and confirm restore; old client against new server.
+- **Windows:** undock and dock tabs and panes on both backends; no gap or placeholder is left; positions survive restart and a removed display; closing windows never ends a program.
+- **Agents:** nested subagents three deep, parallel ones, parents that exit first, missed stop events, and agents started in other panes.
 - **SSH-tab attach:** through a jump host, nested `ssh`, `sudo` and a container; `~` sequences in the data; request text printed by `cat` or a hostile program sends nothing executable to the shell; denial and timeout leave a usable prompt.
 - **Files:** hostile names (`../`, absolute, control characters, clashing case), link escapes, resume after a drop, changed source, full disk, 10,000 small files; keystroke latency during a large copy stays within budget.
 - **Openers:** paths with spaces, quotes, `$`, leading dashes and non-ASCII characters arrive intact and run nothing; folder detection on all three connection types; an unknown opener or missing app gives a clear error. Cmd-click: `src/a.rs:4:2`, `main.rs:42`, diff prefixes, wrapped paths, `example.com:80`, and a path that exists only on the Mac.
