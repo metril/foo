@@ -1,0 +1,768 @@
+//! The C ABI of `include/ghostty/vt/`, and every `unsafe` in this crate.
+//!
+//! Invariants the blocks rely on:
+//! - `Raw` owns `term` and `sink`; both live until `Drop`, which frees the
+//!   terminal first.
+//! - The library only runs callbacks inside `vt_write` and `resize`, on the
+//!   calling thread. Callbacks get the `Sink`, never the terminal, so they
+//!   cannot re-enter it, and no Rust reference to the sink is held across
+//!   those calls.
+//! - Every callback body runs under `catch_unwind`, so no panic reaches C.
+
+#![deny(clippy::undocumented_unsafe_blocks)]
+
+use std::ffi::{c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::{self, NonNull};
+
+use crate::trim::Trim;
+use crate::{
+    Clipboard, Colors, Error, Event, Limits, MAX_PENDING_EVENTS, MAX_PENDING_REPLY_BYTES,
+    PromptKind, sanitize,
+};
+
+type Handle = *mut c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Str {
+    ptr: *const u8,
+    len: usize,
+}
+
+#[repr(C)]
+struct Writer {
+    write: extern "C" fn(*mut c_void, *const u8, usize) -> bool,
+    userdata: *mut c_void,
+}
+
+#[repr(C)]
+struct SizeReport {
+    rows: u16,
+    columns: u16,
+    cell_width: u32,
+    cell_height: u32,
+}
+
+#[repr(C)]
+struct DeviceAttributes {
+    conformance_level: u16,
+    features: [u16; 64],
+    num_features: usize,
+    device_type: u16,
+    firmware_version: u16,
+    rom_cartridge: u16,
+    unit_id: u32,
+}
+
+#[repr(C)]
+struct ClipboardContent {
+    mime: Str,
+    data: Str,
+}
+
+/// Leading fields of `GhosttyClipboardWrite`; the rest is never read.
+#[repr(C)]
+struct ClipboardWrite {
+    size: usize,
+    location: c_int,
+    contents: *const ClipboardContent,
+    contents_len: usize,
+}
+
+#[repr(C)]
+struct Notification {
+    size: usize,
+    title: Str,
+    body: Str,
+}
+
+/// Leading fields of `GhosttyTerminalSemanticPrompt`.
+#[repr(C)]
+struct SemanticPrompt {
+    size: usize,
+    kind: c_int,
+    prompt_kind: c_int,
+    has_exit_code: bool,
+    exit_code: i32,
+}
+
+#[repr(C)]
+struct ScreenExtra {
+    size: usize,
+    cursor: bool,
+    style: bool,
+    hyperlink: bool,
+    protection: bool,
+    kitty_keyboard: bool,
+    charsets: bool,
+}
+
+#[repr(C)]
+struct TerminalExtra {
+    size: usize,
+    palette: bool,
+    modes: bool,
+    scrolling_region: bool,
+    tabstops: bool,
+    pwd: bool,
+    keyboard: bool,
+    screen: ScreenExtra,
+}
+
+#[repr(C)]
+struct FormatOptions {
+    size: usize,
+    emit: c_int,
+    unwrap: bool,
+    trim: bool,
+    extra: TerminalExtra,
+    selection: *const c_void,
+}
+
+#[repr(C)]
+struct MemoryUsage {
+    size: usize,
+    compression_supported: bool,
+    /// Six counters for the primary screen, then six for the alternate:
+    /// pages, virtual, resident, compressed pages, compressed, image bytes.
+    counters: [u64; 12],
+}
+
+unsafe extern "C" {
+    fn ghostty_terminal_new(a: *const c_void, t: *mut Handle, cols: u16, rows: u16) -> c_int;
+    fn ghostty_terminal_free(t: Handle);
+    fn ghostty_terminal_set(t: Handle, option: c_int, value: *const c_void) -> c_int;
+    fn ghostty_terminal_get(t: Handle, data: c_int, out: *mut c_void) -> c_int;
+    fn ghostty_terminal_vt_write(t: Handle, data: *const u8, len: usize);
+    fn ghostty_terminal_resize(t: Handle, cols: u16, rows: u16, cw: u32, ch: u32) -> c_int;
+    fn ghostty_terminal_compress(t: Handle, mode: c_int, result: *mut c_int) -> c_int;
+    fn ghostty_snapshot_encode(t: Handle, writer: Writer) -> c_int;
+    fn ghostty_snapshot_decoder_new_buf(
+        a: *const c_void,
+        decoder: *mut Handle,
+        ptr: *const u8,
+        len: usize,
+    ) -> c_int;
+    fn ghostty_snapshot_decoder_set(d: Handle, option: c_int, value: *const c_void) -> c_int;
+    fn ghostty_snapshot_decoder_decode(d: Handle, t: *mut Handle) -> c_int;
+    fn ghostty_snapshot_decoder_free(d: Handle);
+    fn ghostty_formatter_terminal_new(
+        a: *const c_void,
+        f: *mut Handle,
+        t: Handle,
+        options: FormatOptions,
+    ) -> c_int;
+    fn ghostty_formatter_format_alloc(
+        f: Handle,
+        a: *const c_void,
+        ptr: *mut *mut u8,
+        len: *mut usize,
+    ) -> c_int;
+    fn ghostty_formatter_free(f: Handle);
+    fn ghostty_free(a: *const c_void, ptr: *mut u8, len: usize);
+}
+
+mod opt {
+    use std::ffi::c_int;
+    pub const USERDATA: c_int = 0;
+    pub const WRITE_PTY: c_int = 1;
+    pub const BELL: c_int = 2;
+    pub const TITLE_CHANGED: c_int = 5;
+    pub const SIZE: c_int = 6;
+    pub const COLOR_SCHEME: c_int = 7;
+    pub const DEVICE_ATTRIBUTES: c_int = 8;
+    pub const COLOR_FOREGROUND: c_int = 11;
+    pub const COLOR_BACKGROUND: c_int = 12;
+    pub const COLOR_CURSOR: c_int = 13;
+    pub const KITTY_IMAGE_STORAGE_LIMIT: c_int = 15;
+    pub const KITTY_IMAGE_MEDIUM_FILE: c_int = 16;
+    pub const KITTY_IMAGE_MEDIUM_TEMP_FILE: c_int = 17;
+    pub const KITTY_IMAGE_MEDIUM_SHARED_MEM: c_int = 18;
+    pub const APC_MAX_BYTES: c_int = 19;
+    pub const APC_MAX_BYTES_KITTY: c_int = 20;
+    pub const GLYPH_PROTOCOL: c_int = 24;
+    pub const PWD_CHANGED: c_int = 25;
+    pub const CLIPBOARD_WRITE: c_int = 26;
+    pub const SCROLLBACK_MAX_BYTES: c_int = 27;
+    pub const SCROLLBACK_MAX_LINES: c_int = 28;
+    pub const DESKTOP_NOTIFICATION: c_int = 29;
+    pub const CONTINUATION_MAX_BYTES: c_int = 31;
+    pub const TITLE_REPORT: c_int = 32;
+    pub const TERMINFO_NAME: c_int = 37;
+    pub const CLIPBOARD_WRITE_MAX_BYTES: c_int = 39;
+    pub const SEMANTIC_PROMPT: c_int = 42;
+}
+
+mod data {
+    use std::ffi::c_int;
+    pub const COLS: c_int = 1;
+    pub const ROWS: c_int = 2;
+    pub const CURSOR_X: c_int = 3;
+    pub const CURSOR_Y: c_int = 4;
+    pub const ACTIVE_SCREEN: c_int = 6;
+    pub const TITLE: c_int = 12;
+    pub const PWD: c_int = 13;
+    pub const SCROLLBACK_ROWS: c_int = 15;
+    pub const MEMORY_USAGE: c_int = 42;
+}
+
+/// What the callbacks fill in.
+pub struct Sink {
+    pub replies: Vec<u8>,
+    pub events: Vec<Event>,
+    pub clipboard_bytes: usize,
+    limits: Limits,
+    size: (u16, u16),
+    cell_px: (u32, u32),
+    dark: bool,
+    bell: bool,
+    title: bool,
+    pwd: bool,
+}
+
+impl Sink {
+    fn push(&mut self, event: Event) {
+        if self.events.len() < MAX_PENDING_EVENTS {
+            self.events.push(event);
+        }
+    }
+}
+
+pub struct Raw {
+    term: NonNull<c_void>,
+    sink: NonNull<Sink>,
+}
+
+// SAFETY: the terminal and sink are owned by one `Raw` and tied to no thread:
+// the library keeps no thread-local state per terminal and allocates with the
+// thread-safe C allocator. `Raw` stays `!Sync` through its pointers.
+unsafe impl Send for Raw {}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        // SAFETY: both were created by us and are freed exactly once, the
+        // terminal first so nothing can still refer to the sink.
+        unsafe {
+            ghostty_terminal_free(self.term.as_ptr());
+            drop(Box::from_raw(self.sink.as_ptr()));
+        }
+    }
+}
+
+fn check(code: c_int) -> Result<(), Error> {
+    match code {
+        0 => Ok(()),
+        -1 => Err(Error::OutOfMemory),
+        -2 => Err(Error::InvalidValue),
+        other => Err(Error::Library(other)),
+    }
+}
+
+impl Raw {
+    pub fn new(cols: u16, rows: u16, limits: Limits) -> Result<Self, Error> {
+        let mut term = ptr::null_mut();
+        // SAFETY: `term` is a valid out pointer; NULL selects the allocator.
+        check(unsafe { ghostty_terminal_new(ptr::null(), &mut term, cols, rows) })?;
+        Self::adopt(term, limits)
+    }
+
+    pub fn restore(snapshot: &[u8], limits: Limits) -> Result<Self, Error> {
+        let mut decoder = ptr::null_mut();
+        // SAFETY: `snapshot` outlives the decoder, which is freed below.
+        check(unsafe {
+            ghostty_snapshot_decoder_new_buf(
+                ptr::null(),
+                &mut decoder,
+                snapshot.as_ptr(),
+                snapshot.len(),
+            )
+        })?;
+        let yes = true;
+        let options: [(c_int, *const c_void); 4] = [
+            (0, ptr::from_ref(&limits.continuation_bytes).cast()),
+            (1, ptr::from_ref(&yes).cast()),
+            (2, ptr::from_ref(&yes).cast()),
+            (3, ptr::from_ref(&limits.image_bytes).cast()),
+        ];
+        let mut term = ptr::null_mut();
+        // SAFETY: each value has the type its option documents and lives
+        // through the call; `term` is a valid out pointer.
+        let result = unsafe {
+            options
+                .iter()
+                .try_for_each(|&(o, v)| check(ghostty_snapshot_decoder_set(decoder, o, v)))
+                .and_then(|()| check(ghostty_snapshot_decoder_decode(decoder, &mut term)))
+        };
+        // SAFETY: the decoder is not used again.
+        unsafe { ghostty_snapshot_decoder_free(decoder) };
+        result?;
+        Self::adopt(term, limits)
+    }
+
+    /// Take ownership of a new terminal and apply every setting to it.
+    fn adopt(term: Handle, limits: Limits) -> Result<Self, Error> {
+        let term = NonNull::new(term).ok_or(Error::OutOfMemory)?;
+        let sink = Box::new(Sink {
+            replies: Vec::new(),
+            events: Vec::new(),
+            clipboard_bytes: 0,
+            limits,
+            size: (0, 0),
+            cell_px: (8, 16),
+            dark: true,
+            bell: false,
+            title: false,
+            pwd: false,
+        });
+        let mut raw = Self {
+            term,
+            // Boxes are never null.
+            sink: NonNull::from(Box::leak(sink)),
+        };
+        raw.sink_mut().size = raw.size();
+
+        let sink = raw.sink.as_ptr().cast_const().cast::<c_void>();
+        raw.set_pointer(opt::USERDATA, sink)?;
+        // Function options take the function pointer itself as the value.
+        type WritePty = extern "C" fn(Handle, *mut Sink, *const u8, usize);
+        type Notify = extern "C" fn(Handle, *mut Sink);
+        type Size = extern "C" fn(Handle, *mut Sink, *mut SizeReport) -> bool;
+        type Scheme = extern "C" fn(Handle, *mut Sink, *mut c_int) -> bool;
+        type Attributes = extern "C" fn(Handle, *mut Sink, *mut DeviceAttributes) -> bool;
+        type Clip = extern "C" fn(Handle, *mut Sink, *const ClipboardWrite);
+        type Desktop = extern "C" fn(Handle, *mut Sink, *const Notification);
+        type Prompt = extern "C" fn(Handle, *mut Sink, *const SemanticPrompt);
+        for (option, function) in [
+            (opt::WRITE_PTY, on_write_pty as WritePty as *const c_void),
+            (opt::BELL, on_bell as Notify as *const c_void),
+            (opt::TITLE_CHANGED, on_title as Notify as *const c_void),
+            (opt::PWD_CHANGED, on_pwd as Notify as *const c_void),
+            (opt::SIZE, on_size as Size as *const c_void),
+            (
+                opt::COLOR_SCHEME,
+                on_color_scheme as Scheme as *const c_void,
+            ),
+            (
+                opt::DEVICE_ATTRIBUTES,
+                on_device_attributes as Attributes as *const c_void,
+            ),
+            (opt::CLIPBOARD_WRITE, on_clipboard as Clip as *const c_void),
+            (
+                opt::DESKTOP_NOTIFICATION,
+                on_notification as Desktop as *const c_void,
+            ),
+            (opt::SEMANTIC_PROMPT, on_prompt as Prompt as *const c_void),
+        ] {
+            raw.set_pointer(option, function)?;
+        }
+        // No clipboard-read or enquiry callback: the library then answers
+        // neither. Output must never name host files or shared memory.
+        raw.set(opt::KITTY_IMAGE_STORAGE_LIMIT, &limits.image_bytes)?;
+        raw.set(opt::KITTY_IMAGE_MEDIUM_FILE, &false)?;
+        raw.set_pointer(opt::KITTY_IMAGE_MEDIUM_TEMP_FILE, ptr::null())?;
+        raw.set(opt::KITTY_IMAGE_MEDIUM_SHARED_MEM, &false)?;
+        raw.set(opt::TITLE_REPORT, &false)?;
+        raw.set(opt::GLYPH_PROTOCOL, &false)?;
+        raw.set(opt::APC_MAX_BYTES, &limits.apc_bytes)?;
+        raw.set(opt::APC_MAX_BYTES_KITTY, &limits.apc_bytes)?;
+        raw.set(opt::CLIPBOARD_WRITE_MAX_BYTES, &limits.clipboard_bytes)?;
+        raw.set(opt::CONTINUATION_MAX_BYTES, &limits.continuation_bytes)?;
+        // A zero line limit alone still keeps a page; zero bytes keeps none.
+        let bytes = if limits.scrollback_lines == 0 {
+            0
+        } else {
+            limits.scrollback_bytes
+        };
+        raw.set(opt::SCROLLBACK_MAX_BYTES, &bytes)?;
+        raw.set(opt::SCROLLBACK_MAX_LINES, &limits.scrollback_lines)?;
+        raw.set_colors(Colors::default());
+        raw.set_terminfo_name("xterm-ghostty")?;
+        Ok(raw)
+    }
+
+    fn set<T>(&mut self, option: c_int, value: &T) -> Result<(), Error> {
+        self.set_pointer(option, ptr::from_ref(value).cast())
+    }
+
+    fn set_pointer(&mut self, option: c_int, value: *const c_void) -> Result<(), Error> {
+        // SAFETY: callers pass the type `terminal.h` documents for `option`;
+        // the library copies values and keeps only the userdata and function
+        // pointers, which outlive the terminal.
+        check(unsafe { ghostty_terminal_set(self.term.as_ptr(), option, value) })
+    }
+
+    /// Read one value; `T` must be the output type of `kind`.
+    fn get<T: Default>(&self, kind: c_int) -> T {
+        let mut out = T::default();
+        // SAFETY: `out` has the type documented for `kind` (see callers).
+        let code = unsafe {
+            ghostty_terminal_get(self.term.as_ptr(), kind, ptr::from_mut(&mut out).cast())
+        };
+        if code == 0 { out } else { T::default() }
+    }
+
+    fn string(&self, kind: c_int) -> String {
+        let mut out = Str {
+            ptr: ptr::null(),
+            len: 0,
+        };
+        // SAFETY: title and pwd are `GhosttyString`, borrowed until the next
+        // write; it is copied before returning, and `&self` blocks writes.
+        unsafe {
+            let code =
+                ghostty_terminal_get(self.term.as_ptr(), kind, ptr::from_mut(&mut out).cast());
+            let bytes = if code == 0 {
+                slice(out.ptr, out.len)
+            } else {
+                &[]
+            };
+            sanitize(bytes, self.sink.as_ref().limits.title_bytes)
+        }
+    }
+
+    pub fn sink_mut(&mut self) -> &mut Sink {
+        // SAFETY: `&mut self` means no call into the library, hence no
+        // callback, is running.
+        unsafe { self.sink.as_mut() }
+    }
+
+    pub fn write(&mut self, data: &[u8]) {
+        // SAFETY: `data` is valid for its length for the whole call.
+        unsafe { ghostty_terminal_vt_write(self.term.as_ptr(), data.as_ptr(), data.len()) };
+        self.collect();
+    }
+
+    /// Turn the flags set by callbacks into events, outside any callback.
+    fn collect(&mut self) {
+        let sink = self.sink_mut();
+        let title = std::mem::take(&mut sink.title);
+        let pwd = std::mem::take(&mut sink.pwd);
+        sink.bell = false;
+        // Only the latest is kept, even past the queue limit.
+        if title {
+            let title = self.title();
+            let events = &mut self.sink_mut().events;
+            events.retain(|e| !matches!(e, Event::Title(_)));
+            events.push(Event::Title(title));
+        }
+        if pwd {
+            let pwd = self.pwd();
+            let events = &mut self.sink_mut().events;
+            events.retain(|e| !matches!(e, Event::Pwd(_)));
+            events.push(Event::Pwd(pwd));
+        }
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_px: (u32, u32)) -> Result<(), Error> {
+        let sink = self.sink_mut();
+        let old = (sink.size, sink.cell_px);
+        (sink.size, sink.cell_px) = ((cols, rows), cell_px);
+        // SAFETY: the handle is live; callbacks may run and only see the sink.
+        let result = check(unsafe {
+            ghostty_terminal_resize(self.term.as_ptr(), cols, rows, cell_px.0, cell_px.1)
+        });
+        if result.is_err() {
+            let sink = self.sink_mut();
+            (sink.size, sink.cell_px) = old;
+        }
+        self.collect();
+        result
+    }
+
+    pub fn snapshot(&mut self, history_lines: usize) -> Result<Vec<u8>, Error> {
+        let mut trim = Trim::new(history_lines);
+        let writer = Writer {
+            write: on_snapshot,
+            userdata: ptr::from_mut(&mut trim).cast(),
+        };
+        // SAFETY: `trim` outlives this synchronous call and is not touched
+        // while it runs; the writer does not use the terminal.
+        check(unsafe { ghostty_snapshot_encode(self.term.as_ptr(), writer) })?;
+        trim.finish().ok_or(Error::InvalidValue)
+    }
+
+    pub fn format(&mut self, vt: bool) -> Result<Vec<u8>, Error> {
+        let options = FormatOptions {
+            size: size_of::<FormatOptions>(),
+            emit: c_int::from(vt),
+            unwrap: false,
+            trim: true,
+            extra: TerminalExtra {
+                size: size_of::<TerminalExtra>(),
+                palette: vt,
+                modes: vt,
+                scrolling_region: vt,
+                tabstops: vt,
+                pwd: vt,
+                keyboard: vt,
+                screen: ScreenExtra {
+                    size: size_of::<ScreenExtra>(),
+                    cursor: vt,
+                    style: vt,
+                    hyperlink: vt,
+                    protection: vt,
+                    kitty_keyboard: vt,
+                    charsets: vt,
+                },
+            },
+            selection: ptr::null(),
+        };
+        let mut formatter = ptr::null_mut();
+        // SAFETY: the formatter borrows the terminal and is freed before
+        // `&mut self` ends.
+        check(unsafe {
+            ghostty_formatter_terminal_new(ptr::null(), &mut formatter, self.term.as_ptr(), options)
+        })?;
+        let (mut out, mut len) = (ptr::null_mut(), 0);
+        // SAFETY: on success `out` holds `len` bytes from the default
+        // allocator, copied and then freed with it.
+        unsafe {
+            let code = ghostty_formatter_format_alloc(formatter, ptr::null(), &mut out, &mut len);
+            ghostty_formatter_free(formatter);
+            check(code)?;
+            let copy = slice(out, len).to_vec();
+            ghostty_free(ptr::null(), out, len);
+            Ok(copy)
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.string(data::TITLE)
+    }
+
+    pub fn pwd(&self) -> String {
+        self.string(data::PWD)
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.get(data::COLS), self.get(data::ROWS))
+    }
+
+    pub fn cursor(&self) -> (u16, u16) {
+        (self.get(data::CURSOR_X), self.get(data::CURSOR_Y))
+    }
+
+    pub fn alternate_screen(&self) -> bool {
+        self.get::<c_int>(data::ACTIVE_SCREEN) == 1
+    }
+
+    pub fn scrollback_rows(&self) -> usize {
+        self.get(data::SCROLLBACK_ROWS)
+    }
+
+    pub fn set_colors(&mut self, colors: Colors) {
+        self.sink_mut().dark = colors.dark;
+        for (option, rgb) in [
+            (opt::COLOR_FOREGROUND, colors.foreground),
+            (opt::COLOR_BACKGROUND, colors.background),
+            (opt::COLOR_CURSOR, colors.cursor),
+        ] {
+            // `[u8; 3]` matches `GhosttyColorRgb`. Cannot fail for these.
+            let _ = self.set(option, &rgb);
+        }
+    }
+
+    pub fn set_terminfo_name(&mut self, name: &str) -> Result<(), Error> {
+        let name = Str {
+            ptr: name.as_ptr(),
+            len: name.len(),
+        };
+        self.set(opt::TERMINFO_NAME, &name)
+    }
+
+    pub fn compress(&mut self) -> bool {
+        let mut result = 0;
+        // SAFETY: the handle is live and `result` is a valid out pointer.
+        // 0 is the incremental mode, 1 the "pending" result.
+        let code = unsafe { ghostty_terminal_compress(self.term.as_ptr(), 0, &mut result) };
+        code == 0 && result == 1
+    }
+
+    pub fn memory_bytes(&self) -> u64 {
+        let mut usage = MemoryUsage {
+            size: size_of::<MemoryUsage>(),
+            compression_supported: false,
+            counters: [0; 12],
+        };
+        // SAFETY: the sized struct matches `GhosttyTerminalMemoryUsage`.
+        let code = unsafe {
+            ghostty_terminal_get(
+                self.term.as_ptr(),
+                data::MEMORY_USAGE,
+                ptr::from_mut(&mut usage).cast(),
+            )
+        };
+        if code != 0 {
+            return 0;
+        }
+        let c = usage.counters;
+        // Resident pages, compressed data and images of both screens.
+        [2, 4, 5, 8, 10, 11].iter().map(|&i| c[i]).sum()
+    }
+}
+
+/// A borrowed C string; empty ones may have a null pointer.
+///
+/// # Safety
+/// A non-null `ptr` must be valid for `len` bytes for `'a`.
+unsafe fn slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's promise.
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
+}
+
+/// Run a callback body with the sink, keeping panics on this side.
+fn with_sink(sink: *mut Sink, body: impl FnOnce(&mut Sink)) -> bool {
+    // SAFETY: the userdata is our live sink, and nothing else refers to it
+    // while the library is running callbacks.
+    let Some(sink) = (unsafe { sink.as_mut() }) else {
+        return false;
+    };
+    catch_unwind(AssertUnwindSafe(|| body(sink))).is_ok()
+}
+
+extern "C" fn on_write_pty(_: Handle, sink: *mut Sink, data: *const u8, len: usize) {
+    with_sink(sink, |s| {
+        // SAFETY: the library lends `len` bytes for this callback.
+        let data = unsafe { slice(data, len) };
+        if s.replies.len() + data.len() <= MAX_PENDING_REPLY_BYTES {
+            s.replies.extend_from_slice(data);
+        }
+    });
+}
+
+extern "C" fn on_bell(_: Handle, sink: *mut Sink) {
+    // One event per write, however many bells it holds.
+    with_sink(sink, |s| {
+        if !std::mem::replace(&mut s.bell, true) {
+            s.push(Event::Bell);
+        }
+    });
+}
+
+extern "C" fn on_title(_: Handle, sink: *mut Sink) {
+    with_sink(sink, |s| s.title = true);
+}
+
+extern "C" fn on_pwd(_: Handle, sink: *mut Sink) {
+    with_sink(sink, |s| s.pwd = true);
+}
+
+extern "C" fn on_size(_: Handle, sink: *mut Sink, out: *mut SizeReport) -> bool {
+    with_sink(sink, |s| {
+        let report = SizeReport {
+            rows: s.size.1,
+            columns: s.size.0,
+            cell_width: s.cell_px.0,
+            cell_height: s.cell_px.1,
+        };
+        // SAFETY: `out` is the library's struct to fill.
+        unsafe { out.write(report) };
+    })
+}
+
+extern "C" fn on_color_scheme(_: Handle, sink: *mut Sink, out: *mut c_int) -> bool {
+    // SAFETY: `out` is the library's value to fill; 0 is light, 1 dark.
+    with_sink(sink, |s| unsafe { out.write(c_int::from(s.dark)) })
+}
+
+extern "C" fn on_device_attributes(_: Handle, sink: *mut Sink, out: *mut DeviceAttributes) -> bool {
+    with_sink(sink, |_| {
+        // VT220 with ANSI colour, as Ghostty answers.
+        let mut features = [0; 64];
+        features[0] = 22;
+        let attributes = DeviceAttributes {
+            conformance_level: 62,
+            features,
+            num_features: 1,
+            device_type: 1,
+            firmware_version: 10,
+            rom_cartridge: 0,
+            unit_id: 0,
+        };
+        // SAFETY: `out` is the library's struct to fill.
+        unsafe { out.write(attributes) };
+    })
+}
+
+extern "C" fn on_clipboard(_: Handle, sink: *mut Sink, write: *const ClipboardWrite) {
+    // No reply is made, so the library treats the write as denied: it is only
+    // ever an event.
+    with_sink(sink, |s| {
+        // SAFETY: the request, its array and strings are lent for this call.
+        unsafe {
+            let write = &*write;
+            let contents = if write.contents_len == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(write.contents, write.contents_len)
+            };
+            let size = contents
+                .iter()
+                .fold(0usize, |n, c| n.saturating_add(c.mime.len + c.data.len));
+            if s.events.len() >= MAX_PENDING_EVENTS
+                || size > s.limits.clipboard_bytes.saturating_sub(s.clipboard_bytes)
+            {
+                return;
+            }
+            s.clipboard_bytes += size;
+            let contents = contents
+                .iter()
+                .map(|c| {
+                    let mime = sanitize(slice(c.mime.ptr, c.mime.len), 256);
+                    (mime, slice(c.data.ptr, c.data.len).to_vec())
+                })
+                .collect();
+            let location = match write.location {
+                1 => Clipboard::Selection,
+                2 => Clipboard::Primary,
+                _ => Clipboard::Standard,
+            };
+            s.push(Event::ClipboardWrite { location, contents });
+        }
+    });
+}
+
+extern "C" fn on_notification(_: Handle, sink: *mut Sink, note: *const Notification) {
+    with_sink(sink, |s| {
+        let max = s.limits.title_bytes;
+        // SAFETY: the struct and its strings are lent for this call.
+        let (title, body) = unsafe {
+            let n = &*note;
+            (
+                sanitize(slice(n.title.ptr, n.title.len), max),
+                sanitize(slice(n.body.ptr, n.body.len), max),
+            )
+        };
+        s.push(Event::Notification { title, body });
+    });
+}
+
+extern "C" fn on_prompt(_: Handle, sink: *mut Sink, prompt: *const SemanticPrompt) {
+    with_sink(sink, |s| {
+        // SAFETY: the struct is lent for this call.
+        let p = unsafe { &*prompt };
+        let kind = match p.kind {
+            1 => PromptKind::PromptStart,
+            2 => PromptKind::InputStart,
+            3 => PromptKind::OutputStart,
+            4 => PromptKind::CommandEnd,
+            _ => return,
+        };
+        let exit_code = p.has_exit_code.then_some(p.exit_code);
+        s.push(Event::Prompt { kind, exit_code });
+    });
+}
+
+extern "C" fn on_snapshot(trim: *mut c_void, data: *const u8, len: usize) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the userdata is the `Trim` borrowed by `snapshot`, and the
+        // library lends `len` bytes for this call.
+        unsafe { (*trim.cast::<Trim>()).push(slice(data, len)) };
+    }))
+    .is_ok()
+}

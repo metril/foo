@@ -1,0 +1,268 @@
+//! A safe wrapper around libghostty-vt: feed it a program's output, read the
+//! replies the program is owed and the events the host must decide on.
+//!
+//! Nothing calls back into the caller. Replies and events pile up, bounded,
+//! until drained.
+
+#![deny(unsafe_code)]
+
+#[allow(unsafe_code)]
+mod ffi;
+mod trim;
+
+use std::fmt;
+
+/// Largest width or height accepted, so a client cannot ask for gigabytes.
+pub const MAX_DIMENSION: u16 = 4096;
+/// Replies kept until drained; later ones are dropped.
+pub const MAX_PENDING_REPLY_BYTES: usize = 256 * 1024;
+/// Events kept until drained; later ones are dropped.
+pub const MAX_PENDING_EVENTS: usize = 256;
+
+/// Bounds on what one terminal keeps.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Lines of history. The library prunes whole pages (several hundred
+    /// lines), so it keeps up to a page fewer or more. 0 turns history off.
+    pub scrollback_lines: usize,
+    /// Bytes of history, also pruned by page. First limit reached wins.
+    pub scrollback_bytes: usize,
+    /// Kitty image storage per screen. 0 turns images off.
+    pub image_bytes: u64,
+    /// Longest title, working directory, notification title or body. The
+    /// library itself cuts titles at 1 KiB and ignores sequences over 2 KiB.
+    pub title_bytes: usize,
+    /// Clipboard data held in undrained events.
+    pub clipboard_bytes: usize,
+    /// Longest APC sequence (image transfers) buffered.
+    pub apc_bytes: usize,
+    /// Longest unfinished sequence a snapshot can carry.
+    pub continuation_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            scrollback_lines: 100_000,
+            scrollback_bytes: 256 << 20,
+            image_bytes: 32 << 20,
+            title_bytes: 1024,
+            clipboard_bytes: 1 << 20,
+            apc_bytes: 4 << 20,
+            continuation_bytes: 1 << 20,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    OutOfMemory,
+    /// A bad argument, a corrupt snapshot, or an unfinished sequence longer
+    /// than `Limits::continuation_bytes`.
+    InvalidValue,
+    /// Any other library result code.
+    Library(i32),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfMemory => f.write_str("terminal: out of memory"),
+            Self::InvalidValue => f.write_str("terminal: invalid value"),
+            Self::Library(code) => write!(f, "terminal: library error {code}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clipboard {
+    Standard,
+    Selection,
+    Primary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    PromptStart,
+    InputStart,
+    OutputStart,
+    CommandEnd,
+}
+
+/// Something the program asked of the host. Nothing here has been applied.
+/// `Title` and `Pwd` come once, last, with the latest value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The title changed; control characters are already removed.
+    Title(String),
+    /// The reported working directory (usually a `file://` URL) changed.
+    Pwd(String),
+    Bell,
+    /// MIME type and data of each representation. Empty means clear.
+    ClipboardWrite {
+        location: Clipboard,
+        contents: Vec<(String, Vec<u8>)>,
+    },
+    Notification {
+        title: String,
+        body: String,
+    },
+    Prompt {
+        kind: PromptKind,
+        exit_code: Option<i32>,
+    },
+}
+
+/// Colours reported to programs that ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Colors {
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub cursor: [u8; 3],
+    pub dark: bool,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            foreground: [0xff; 3],
+            background: [0x28, 0x2c, 0x34],
+            cursor: [0xff; 3],
+            dark: true,
+        }
+    }
+}
+
+/// One terminal screen with its history. `Send`, not `Sync`: the library does
+/// no locking, and even reads may unpack compressed history.
+pub struct Terminal {
+    raw: ffi::Raw,
+}
+
+impl Terminal {
+    pub fn new(cols: u16, rows: u16, limits: Limits) -> Result<Self, Error> {
+        check_size(cols, rows)?;
+        Ok(Self {
+            raw: ffi::Raw::new(cols, rows, limits)?,
+        })
+    }
+
+    /// Restore a snapshot made by [`Terminal::snapshot`] with the same
+    /// library version.
+    pub fn from_snapshot(snapshot: &[u8], limits: Limits) -> Result<Self, Error> {
+        Ok(Self {
+            raw: ffi::Raw::restore(snapshot, limits)?,
+        })
+    }
+
+    /// Feed program output. Never fails: bad input is ignored.
+    pub fn write(&mut self, data: &[u8]) {
+        self.raw.write(data);
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_px: (u32, u32)) -> Result<(), Error> {
+        check_size(cols, rows)?;
+        self.raw.resize(cols, rows, cell_px)
+    }
+
+    /// The screen, modes, unfinished input and at least the newest
+    /// `history_lines` of history (whole pages, so often somewhat more).
+    pub fn snapshot(&mut self, history_lines: usize) -> Result<Vec<u8>, Error> {
+        self.raw.snapshot(history_lines)
+    }
+
+    /// Append the pending replies for the PTY to `out`.
+    pub fn drain_replies(&mut self, out: &mut Vec<u8>) {
+        let replies = &mut self.raw.sink_mut().replies;
+        out.extend_from_slice(replies);
+        replies.clear();
+    }
+
+    pub fn drain_events(&mut self) -> std::vec::Drain<'_, Event> {
+        let sink = self.raw.sink_mut();
+        sink.clipboard_bytes = 0;
+        sink.events.drain(..)
+    }
+
+    /// Without control characters, at most `Limits::title_bytes`.
+    pub fn title(&self) -> String {
+        self.raw.title()
+    }
+
+    pub fn pwd(&self) -> String {
+        self.raw.pwd()
+    }
+
+    pub fn set_colors(&mut self, colors: Colors) {
+        self.raw.set_colors(colors);
+    }
+
+    /// The name answered to XTGETTCAP "TN". Names over 128 bytes are refused.
+    pub fn set_terminfo_name(&mut self, name: &str) -> Result<(), Error> {
+        self.raw.set_terminfo_name(name)
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        self.raw.size()
+    }
+
+    /// Column and row, from 0.
+    pub fn cursor(&self) -> (u16, u16) {
+        self.raw.cursor()
+    }
+
+    pub fn alternate_screen(&self) -> bool {
+        self.raw.alternate_screen()
+    }
+
+    pub fn scrollback_rows(&self) -> usize {
+        self.raw.scrollback_rows()
+    }
+
+    /// History and screen as plain text, trailing blanks trimmed.
+    pub fn text(&mut self) -> Result<Vec<u8>, Error> {
+        self.raw.format(false)
+    }
+
+    /// The same with styles, cursor and modes as escape sequences.
+    pub fn vt_text(&mut self) -> Result<Vec<u8>, Error> {
+        self.raw.format(true)
+    }
+
+    /// Do one bounded step of history compression, for idle time. True while
+    /// more remains.
+    pub fn compress(&mut self) -> bool {
+        self.raw.compress()
+    }
+
+    /// Bytes of memory held by screens, history and images.
+    pub fn memory_bytes(&self) -> u64 {
+        self.raw.memory_bytes()
+    }
+}
+
+fn check_size(cols: u16, rows: u16) -> Result<(), Error> {
+    let ok = 1..=MAX_DIMENSION;
+    if ok.contains(&cols) && ok.contains(&rows) {
+        Ok(())
+    } else {
+        Err(Error::InvalidValue)
+    }
+}
+
+/// Drop control characters and cut at a character boundary.
+fn sanitize(bytes: &[u8], max: usize) -> String {
+    let bytes = &bytes[..bytes.len().min(max.saturating_add(4))];
+    let mut out = String::new();
+    for c in String::from_utf8_lossy(bytes).chars() {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        if !c.is_control() {
+            out.push(c);
+        }
+    }
+    out
+}
