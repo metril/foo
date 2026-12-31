@@ -1,5 +1,6 @@
 import Cocoa
 import CoreImage
+import FooCore
 import GhosttyKit
 import Metal
 

@@ -245,7 +245,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
     @objc func newPane() {
         guard state == .ready else { return }
         // The size on screen now; attaching sends the pane's own.
-        let grid = surface?.gridSize ?? (80, 24)
+        let grid = surface?.gridSize ?? (columns: 80, rows: 24)
         session.create(cols: UInt32(max(grid.columns, 2)), rows: UInt32(max(grid.rows, 2)))
     }
 
