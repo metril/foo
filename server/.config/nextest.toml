@@ -1,0 +1,4 @@
+# Measures how a link is shared, so nothing else may compete for the CPU.
+[[profile.default.overrides]]
+filter = 'test(the_focused_pane_comes_first_on_a_slow_link)'
+threads-required = "num-test-threads"

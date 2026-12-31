@@ -42,7 +42,10 @@ fn a_killed_server_loses_nothing_of_a_printing_program() {
     assert_eq!(seen, expected.as_bytes());
     // And the screen was rebuilt from the start.
     let mut fresh = fx.connect();
-    fresh.attach(pane);
+    fresh.attach_with(pb::Attach {
+        history_lines: 10_000,
+        ..attach(pane)
+    });
     let text = screen_text(&fresh.panes[&pane]).unwrap();
     assert!(text.contains("\n500\n") && text.contains("\n3000"));
 }
