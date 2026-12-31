@@ -32,8 +32,8 @@
 | 0x04 SNAPSHOT | to client | pane | Ghostty snapshot bytes, ended by an empty frame |
 
 - Bit 0x80 on the type means the payload is one zstd frame. Used for payloads over 512 bytes when it saves at least 10%, and never when `Hello.compression` is false. Decompressed size is at most 4 MiB.
-- Messages: `Hello{min_version,max_version,client_id,compression,ghostty_commit}` / `HelloReply{version,server_version,ghostty_commit}`; `List`, `Create{name,cwd,argv,cols,rows}`, `Attach{pane,cols,rows,width_px,height_px,have_seq,read_only,history_lines}` / `Attached{start_seq,mode: REPLAY|SNAPSHOT,cols,rows}`, `Detach`, `Resize`, `Focus`, `Kill`, `Ack{pane,seq}`, `Event{created|exited|title|cwd|renamed|resized}`, `PolicyRequest{pane,category,detail}`, `Error{code,message}`. Requests carry an `id` that the reply repeats; one without its own reply gets `Done`, and `id` 0 asks for none. `proto/foo.proto` is authoritative.
-- Flow control: at most 1 MiB of unacknowledged output per pane. The client acknowledges every 256 KiB consumed, or when idle. When a client falls behind by more than 1 MiB, the server drops its backlog and sends a snapshot once it catches up.
+- Messages: `Hello{min_version,max_version,client_id,compression,ghostty_commit}` / `HelloReply{version,server_version,ghostty_commit}`; `List`, `Create{name,cwd,argv,cols,rows}`, `Attach{pane,cols,rows,width_px,height_px,have_seq,read_only,history_lines}` / `Attached{pane,start_seq,mode: REPLAY|SNAPSHOT,cols,rows}`, `Detach`, `Resize`, `Focus`, `Kill`, `Ack{pane,seq}`, `Event{created|exited|title|cwd|renamed|resized}`, `PolicyRequest{pane,category,detail}`, `Error{code,message}`. Requests carry an `id` that the reply repeats; one without its own reply gets `Done`, and `id` 0 asks for none. `proto/foo.proto` is authoritative.
+- Flow control: at most 1 MiB of unacknowledged output per pane. The client acknowledges every 256 KiB consumed, or when idle. When a client falls behind by more than 1 MiB, the server drops its backlog and, once it catches up, sends `Attached` with id 0 followed by a snapshot.
 - No overlapping version, or a different Ghostty commit: `REPLAY` still works, snapshots are refused with a clear error naming both versions.
 
 ## Review Focus
@@ -69,7 +69,8 @@
 - [ ] Sessions, tabs and panes with stable IDs; adopts running holders at start; checkpoints a pane's snapshot to the runtime directory after every 2 MiB of its output, never on a timer: the holder's 4 MiB ring replays the rest. Encoding 100,000 lines takes 22-97 ms, so it must not delay other panes.
 - [ ] Attach picks replay when `have_seq` is in the ring and the gap is smaller than the snapshot, otherwise a snapshot with the last 10,000 lines.
 - [ ] `scrollback_lines` (default 100,000) and the 512 MiB host total, using Ghostty's own history compression, which the server has to run itself (`Terminal::compress`) once a pane goes quiet. Disk history is milestone 7.
-- [ ] Survives the runtime directory being removed at logout on hosts without linger: holders and server recreate their sockets or exit cleanly, and `foo server status` explains it.
+- [ ] Runtime directory: `FOO_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/foo` when the user has linger, else `/tmp/foo-UID` (0700, owner checked, never a symlink), because logout deletes the former without linger. `foo server status` shows which, and warns when logind is set to kill user processes.
+- [ ] Holder use: `spawn` runs in `spawn_blocking`; `foo hold` is dispatched before the async runtime starts; `Kill` uses the holder's own terminate message.
 - [ ] Scheduling: input and control first, then focused-pane output, then the rest. Output goes out at once when idle and is combined for at most 4 ms under load.
 - [ ] Resize smoothing as in the design. Several clients: last active sets the size.
 - [ ] Clipboard, link and notification events become `PolicyRequest` to the active client only; no reply means deny.

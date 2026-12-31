@@ -109,6 +109,9 @@ message Attached {
   // The pane's size, which another client may have set.
   uint32 cols = 3;
   uint32 rows = 4;
+  // Also sent with id 0 when the server drops a backlog and restarts the pane
+  // from a snapshot.
+  uint32 pane = 5;
 }
 
 message Detach {
