@@ -5,7 +5,7 @@
 # FOO_DOCKER_ARGS limit the load.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-base=${FOO_RUST_IMAGE:-rust:1.92-alpine3.21}
+base=${FOO_RUST_IMAGE:-rust:1.100-alpine3.23}
 image=foo-rust-musl
 lib=${FOO_VT_LIB_DIR:-$("$root/scripts/libghostty-vt.sh" x86_64-unknown-linux-musl)}
 lib=$(cd "$lib" && pwd)
@@ -25,8 +25,13 @@ docker run --rm ${FOO_DOCKER_ARGS:-} \
     -e HOME=/tmp -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target \
     -e FOO_VT_LIB_DIR=/vt \
     -w /src/server "$image" \
-    cargo build --release --locked -p foo-cli -j "$jobs"
+    sh -c 'cargo build --release --locked -p foo-cli -j "$1" &&
+        cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /target/' sh "$jobs"
 
+# Licences of what the toolchain links in; crates are collected separately.
+mkdir -p "$root/build/dist/server-licenses"
+cp "$root/build/server-musl/COPYRIGHT-library.html" "$root/build/dist/server-licenses/rust-std-COPYRIGHT.html"
+cp "$root/server/licenses/musl-COPYRIGHT" "$root/build/dist/server-licenses/"
 install -m 755 "$root/build/server-musl/release/foo" "$root/build/dist/foo"
 echo "$root/build/dist/foo"
 echo "size: $(stat -c %s "$root/build/dist/foo") bytes"

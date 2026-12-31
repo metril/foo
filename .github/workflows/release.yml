@@ -59,7 +59,8 @@ jobs:
           app=build/DerivedData/Build/Products/Release/Foo.app
           test -f "$app/Contents/Resources/server/foo"
           ditto -c -k --keepParent "$app" "build/Foo-$GITHUB_REF_NAME-x86_64.zip"
-          tar -czf build/foo-server-licenses.tar.gz -C build/dist server-licenses
+          # The app's folder also has Ghostty's, which the server links too.
+          tar -czf build/foo-server-licenses.tar.gz -C "$app/Contents/Resources" Licenses
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
