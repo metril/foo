@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags: ['m0-*']
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  ghosttykit:
+    uses: ./.github/workflows/ghosttykit.yml
+
+  release:
+    needs: ghosttykit
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-spike
+      - name: Sign ad hoc and zip
+        run: |
+          app=build/DerivedData/Build/Products/Release/Spike.app
+          cp LICENSE vendor/ghostty/NOTICE.md "$app/Contents/Resources/"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" "build/Spike-$GITHUB_REF_NAME-x86_64.zip"
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" "build/Spike-$GITHUB_REF_NAME-x86_64.zip"
+          --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "$GITHUB_REF_NAME"
+          --notes "Feasibility build for Intel Macs on macOS 26. Ad-hoc signed; see docs/m0-checklist.md."

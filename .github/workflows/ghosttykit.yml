@@ -1,0 +1,68 @@
+name: GhosttyKit
+
+# Builds the patched GhosttyKit.xcframework and uploads it as "ghosttykit".
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # The newest Xcode on the Intel image. Xcode 27, which upstream CI uses, only
+  # runs on Apple silicon.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  ZIG_VERSION: 0.17.0
+  ZIG_SHA256: 4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: xcode
+        run: echo "version=$(xcodebuild -version | tr -s ' \n' '-')" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ghosttykit.tar
+          key: ghosttykit-x86_64-zig${{ env.ZIG_VERSION }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('vendor/ghostty/PIN', 'vendor/ghostty/patches/**', 'scripts/ghostty-src.sh', '.github/workflows/ghosttykit.yml') }}
+      - name: Install Zig
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o zig.tar.xz \
+            "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-macos-$ZIG_VERSION.tar.xz"
+          echo "$ZIG_SHA256  zig.tar.xz" | shasum -a 256 -c -
+          mkdir zig
+          tar -xf zig.tar.xz -C zig --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Ensure the Metal compiler
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Fetch and patch Ghostty
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ghostty-src.sh
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: vendor/ghostty/src
+        # i18n is off because it needs gettext, and nothing here is translated.
+        run: >-
+          zig build -Demit-xcframework=true -Dxcframework-target=native
+          -Demit-macos-app=false -Dapp-runtime=none -Doptimize=ReleaseFast
+          -Dsentry=false -Di18n=false
+      - name: Package
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build/ghosttykit
+          cp -R vendor/ghostty/src/macos/GhosttyKit.xcframework build/ghosttykit/
+          cp vendor/ghostty/src/include/ghostty.h build/ghosttykit/
+          tar -cf build/ghosttykit.tar -C build/ghosttykit GhosttyKit.xcframework ghostty.h
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghosttykit
+          path: build/ghosttykit.tar
+          if-no-files-found: error
+          retention-days: 7
