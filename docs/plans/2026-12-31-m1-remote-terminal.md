@@ -66,6 +66,15 @@
 - [ ] 4 MiB ring by sequence number. Without a server it keeps reading the PTY, overwriting the oldest bytes, so the program never blocks. With a server it waits for it at most 1 s before overwriting.
 - [ ] Tests: `systemctl --user restart` of a parent unit and `kill -9` of the server leave the program running; reconnect from any sequence number gives exact bytes or `first_seq`; exit status survives a reconnect; idle CPU is zero.
 
+### Task 3b: Screen process and library hardening
+**Files:** `server/crates/foo-screen/`, `vendor/ghostty/patches/`, `server/crates/foo-vt/`.
+- [ ] `run()` for `foo screen`, and an async `Screen` handle: `write(seq, Bytes)`, `resize`, `snapshot(history) -> Snapshot|ScreenText`, `checkpoint`, a stream of replies and events, `applied_seq`. Private socketpair, bounded messages, dies with the server.
+- [ ] Limits per process: address space, 2 s of CPU per 64 KiB of output, core dumps off, and no file, network or exec access after start (seccomp or Landlock where the kernel has them).
+- [ ] Recovery as in the design, with no reply sent twice after a replay.
+- [ ] Library patches: a full page drops the link or style instead of aborting; long links, image placements and unfinished image transfers are bounded. The Mac app needs these too, since it runs the same code in-process.
+- [ ] The server library is built with safety checks on once the patches allow it.
+- [ ] Pane sizes are limited to what the Mac's snapshot import accepts.
+
 ### Task 4: Server
 **Files:** `server/crates/foo-server/`.
 - [ ] Sessions, tabs and panes with stable IDs; adopts running holders at start; checkpoints a pane's snapshot to the runtime directory after every 2 MiB of its output, never on a timer: the holder's 4 MiB ring replays the rest. Encoding 100,000 lines takes 22-97 ms, so it must not delay other panes.
@@ -106,7 +115,7 @@
 - [ ] CI runs suites as parallel shards behind the `ci` check, and publishes an `m1-*` prerelease with app and server.
 
 ## Order
-Tasks 1, 2 and 3 are independent. Then 4 with 6, then 5 with 7, then 8. Opus reviews after each group.
+Tasks 1, 2 and 3 are independent. Then 3b, then 4 with 6, then 5 with 7, then 8. Opus reviews after each group.
 
 ## Exit criteria
 CI green within budgets. On the Mac: a day of real work over SSH, surviving sleep and a network change, with typing as good as milestone 0 and resize flicker no worse than Ghostty.
