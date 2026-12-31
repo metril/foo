@@ -15,7 +15,7 @@ if [ ! -x "$tools/bin/protoc" ]; then
 fi
 "$here/scripts/swift.sh" sh -c "
   set -eu
-  swift build -j 4 --cache-path /src/build/swiftpm-cache --product protoc-gen-swift
+  swift build -j ${JOBS:-4} --cache-path /src/build/swiftpm-cache --product protoc-gen-swift
   /src/build/protoc-$version/bin/protoc \
     --plugin=protoc-gen-swift=\$(swift build --show-bin-path)/protoc-gen-swift \
     --swift_opt=Visibility=Public -I /src/proto \

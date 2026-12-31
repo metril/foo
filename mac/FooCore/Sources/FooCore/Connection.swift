@@ -47,6 +47,8 @@ public final class Connection {
         case versionMismatch(client: UInt32, serverVersion: String)
         case protocolError(String)
         case helloTimeout
+        /// An automatic attempt got no `FOO1` in time.
+        case connectTimeout
         /// Anything else, with SSH's own message.
         case transport(status: Int32, stderr: String)
     }
@@ -86,7 +88,7 @@ public final class Connection {
         case input(pane: UInt32, Data)
         /// The terminal has processed output up to `position`.
         case consumed(pane: UInt32, OutputPosition)
-        case policyReply(id: UInt32, allow: Bool)
+        case policyReply(id: PolicyRequestID, allow: Bool)
     }
 
     public enum Effect: Equatable, Sendable {
@@ -103,6 +105,22 @@ public final class Connection {
         case list, create, kill, attach, other
     }
 
+    /// Names one question on one transport, since the server's ids start over.
+    public struct PolicyRequestID: Hashable, Sendable {
+        public var transport: Int
+        public var id: UInt32
+    }
+
+    /// How an attached pane is brought up to date.
+    public enum AttachMode: Equatable, Sendable {
+        /// Output continues from a position.
+        case replay
+        /// `snapshot` chunks are a Ghostty snapshot to import.
+        case snapshot
+        /// `snapshot` chunks are terminal output to write to a reset terminal.
+        case screenText
+    }
+
     public enum Change: Equatable, Sendable {
         case state(State)
         case panes([Foo_V1_PaneInfo])
@@ -110,14 +128,14 @@ public final class Connection {
         /// In order with the output around it.
         case event(Foo_V1_Event)
         /// When `reset` is true, clear the pane's terminal before what follows.
-        case attached(pane: UInt32, snapshot: Bool, size: PaneSize, reset: Bool)
+        case attached(pane: UInt32, mode: AttachMode, size: PaneSize, reset: Bool)
         case output(pane: UInt32, Data, end: OutputPosition)
-        case snapshot(pane: UInt32, Data)
+        case snapshot(pane: UInt32, Data, mode: AttachMode)
         case snapshotEnd(pane: UInt32, OutputPosition)
-        case policyRequest(id: UInt32, pane: UInt32, category: String, detail: String)
+        case policyRequest(id: PolicyRequestID, pane: UInt32, category: String, detail: String)
+        /// The request can no longer be answered; drop its prompt.
+        case policyWithdrawn(id: PolicyRequestID)
         case requestFailed(Request, pane: UInt32?, code: String, message: String)
-        /// The builds differ, so only replay works.
-        case snapshotsUnavailable(clientCommit: String, serverCommit: String)
     }
 
     public struct Configuration: Sendable {
@@ -144,6 +162,9 @@ public final class Connection {
     static let preamble = Array("FOO1\n".utf8)
     static let bannerLimit = 64 << 10
     static let helloTimeout = 10.0
+    static let connectTimeout = 30.0
+    /// Ready this long, a link counts as stable and the backoff starts over.
+    static let stableAfter = 30.0
     static let acknowledgeDelay = 0.5
     static let resizeInterval = 0.05
     static let firstRetryDelay = 0.5
@@ -157,7 +178,9 @@ public final class Connection {
         var size: PaneSize
         var readOnly: Bool
         var historyLines: UInt32
-        var attachID: UInt32 = 0
+        /// Attach requests not answered yet.
+        var attaching: Set<UInt32> = []
+        var mode = AttachMode.replay
         var resizedAt: Double?
         var resizePending = false
     }
@@ -191,6 +214,8 @@ public final class Connection {
 
     private var attempt = 0
     private var wasReady = false
+    private var readyAt: Double?
+    private var connectDeadline: Double?
     private var helloDeadline: Double?
     private var retryDeadline: Double?
     private var acknowledgeDeadline: Double?
@@ -242,10 +267,15 @@ public final class Connection {
             announcedDeadline = nil
             expire()
         case .wake, .networkChanged:
-            if retryDeadline != nil {
-                attempt = 0
-                start(interactive: false)
+            if retryDeadline == nil {
+                // An automatic attempt begun before the change may hang.
+                guard state == .connecting, !interactive, running else { return }
+                effects.append(.stopTransport(id: transport))
+                pending = [:]
+                helloDeadline = nil
             }
+            attempt = 0
+            start(interactive: false)
         case .setAutoReconnect(let on):
             configuration.autoReconnect = on
             if !on {
@@ -313,13 +343,18 @@ public final class Connection {
                 acknowledgeDeadline = now + Self.acknowledgeDelay
             }
         case .policyReply(let id, let allow):
-            if policyRequests.remove(id) != nil { control(.policyReply(.with { $0.allow = allow }), id: id) }
+            guard id.transport == transport, policyRequests.remove(id.id) != nil else { return }
+            control(.policyReply(.with { $0.allow = allow }), id: id.id)
         }
     }
 
     private func expire() {
         if let due = helloDeadline, now >= due {
             fail(.helloTimeout)
+            return
+        }
+        if let due = connectDeadline, now >= due {
+            fail(.connectTimeout)
             return
         }
         if let due = retryDeadline, now >= due {
@@ -338,7 +373,7 @@ public final class Connection {
     }
 
     private func nextDeadline() -> Double? {
-        var deadlines = [helloDeadline, retryDeadline, acknowledgeDeadline].compactMap { $0 }
+        var deadlines = [connectDeadline, helloDeadline, retryDeadline, acknowledgeDeadline].compactMap { $0 }
         for pane in panes.values where pane.resizePending {
             deadlines.append(pane.resizedAt! + Self.resizeInterval)
         }
@@ -356,6 +391,7 @@ public final class Connection {
         matched = 0
         bannerBytes = 0
         preambleSeen = false
+        connectDeadline = interactive ? nil : now + Self.connectTimeout
         effects.append(.startTransport(id: transport, interactive: interactive))
         enter(.connecting)
     }
@@ -386,13 +422,20 @@ public final class Connection {
             }
         }
         pending = [:]
+        for id in policyRequests.sorted() {
+            publish(.policyWithdrawn(id: PolicyRequestID(transport: transport, id: id)))
+        }
         policyRequests = []
+        if let since = readyAt, now - since >= Self.stableAfter { attempt = 0 }
+        readyAt = nil
+        connectDeadline = nil
         helloDeadline = nil
         retryDeadline = nil
         acknowledgeDeadline = nil
         for id in panes.keys {
             panes[id]!.stream.disconnected()
             panes[id]!.resizePending = false
+            panes[id]!.attaching = []
         }
         enter(.disconnected(reason))
         scheduleRetry(after: reason)
@@ -401,7 +444,7 @@ public final class Connection {
     private func scheduleRetry(after reason: DisconnectReason) {
         guard configuration.autoReconnect else { return }
         switch reason {
-        case .transport, .helloTimeout: break
+        case .transport, .helloTimeout, .connectTimeout: break
         // A server that was there is probably restarting.
         case .noServer where wasReady: break
         default: return
@@ -463,6 +506,7 @@ public final class Connection {
             }
             if complete {
                 preambleSeen = true
+                connectDeadline = nil
                 return data[index...]
             }
         }
@@ -503,7 +547,8 @@ public final class Connection {
             let id = frame.channel
             guard state == .ready, panes[id] != nil else { return }
             if let (done, position) = panes[id]!.stream.snapshot(frame.payload) {
-                publish(done ? .snapshotEnd(pane: id, position) : .snapshot(pane: id, frame.payload))
+                publish(done
+                    ? .snapshotEnd(pane: id, position) : .snapshot(pane: id, frame.payload, mode: panes[id]!.mode))
             }
         case .input:
             fail(.protocolError("unexpected_input"))
@@ -544,7 +589,8 @@ public final class Connection {
                 control(.policyReply(.with { $0.allow = false }), id: message.id)
             } else {
                 policyRequests.insert(message.id)
-                publish(.policyRequest(id: message.id, pane: ask.pane, category: ask.category, detail: ask.detail))
+                publish(.policyRequest(
+                    id: PolicyRequestID(transport: transport, id: message.id), pane: ask.pane, category: ask.category, detail: ask.detail))
             }
         case .error(let error):
             pending[message.id] = nil
@@ -557,7 +603,11 @@ public final class Connection {
             case .attach(let id):
                 (kind, pane) = (.attach, id)
                 // A pane that never attached is not retried.
-                if let entry = panes[id], entry.attachID == message.id, !entry.stream.isLive { panes[id] = nil }
+                if panes[id]?.attaching.remove(message.id) != nil, let entry = panes[id], entry.attaching.isEmpty,
+                    !entry.stream.isLive
+                {
+                    panes[id] = nil
+                }
             case .hello, nil: break
             }
             publish(.requestFailed(kind, pane: pane, code: error.code, message: error.message))
@@ -570,13 +620,9 @@ public final class Connection {
         }
         pending = [:]
         helloDeadline = nil
-        attempt = 0
         wasReady = true
+        readyAt = now
         enter(.ready)
-        if reply.ghosttyCommit != configuration.ghosttyCommit {
-            publish(.snapshotsUnavailable(
-                clientCommit: configuration.ghosttyCommit, serverCommit: reply.ghosttyCommit))
-        }
         for id in panes.keys.sorted() { attach(id, resume: true) }
         if let focused, panes[focused] != nil { control(.focus(.with { $0.pane = focused })) }
     }
@@ -584,18 +630,25 @@ public final class Connection {
     private func receive(_ attached: Foo_V1_Attached, id: UInt32) {
         guard var pane = panes[attached.pane] else { return }
         // Id 0 is the server restarting a pane that fell behind. Any other id
-        // must answer the latest request.
-        guard id == 0 ? pane.stream.isLive : id == pane.attachID else { return }
-        let snapshot: Bool
+        // answers one of our requests, and each of those replies counts: the
+        // server sends output after it.
+        if id == 0 {
+            guard pane.stream.isLive else { return }
+        } else if pane.attaching.remove(id) == nil {
+            return
+        }
+        let mode: AttachMode
         switch attached.mode {
-        case .replay: snapshot = false
-        case .snapshot: snapshot = true
+        case .replay: mode = .replay
+        case .snapshot: mode = .snapshot
+        case .screenText: mode = .screenText
         default: return fail(.protocolError("bad_attach_mode"))
         }
-        let reset = pane.stream.attached(startSeq: attached.startSeq, snapshot: snapshot)
+        let reset = pane.stream.attached(startSeq: attached.startSeq, snapshot: mode != .replay)
+        pane.mode = mode
         panes[attached.pane] = pane
         publish(.attached(
-            pane: attached.pane, snapshot: snapshot, size: PaneSize(cols: attached.cols, rows: attached.rows),
+            pane: attached.pane, mode: mode, size: PaneSize(cols: attached.cols, rows: attached.rows),
             reset: reset))
     }
 
@@ -603,7 +656,7 @@ public final class Connection {
 
     private func attach(_ id: UInt32, resume: Bool) {
         let request = nextID()
-        panes[id]!.attachID = request
+        panes[id]!.attaching.insert(request)
         panes[id]!.resizedAt = nil
         panes[id]!.resizePending = false
         pending[request] = .attach(pane: id)

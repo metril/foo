@@ -173,15 +173,6 @@ final class ConnectionTests: XCTestCase {
         XCTAssertNil(h.deadline)
     }
 
-    func testGhosttyMismatchStaysReadyAndNamesBoth() {
-        let h = Harness()
-        h.send(.connect)
-        h.bytes(Data("FOO1\n".utf8))
-        h.hello(commit: "def")
-        XCTAssertEqual(h.state, .ready)
-        XCTAssertTrue(h.changes.contains(.snapshotsUnavailable(clientCommit: "abc", serverCommit: "def")))
-    }
-
     func testHelloTimeout() {
         let h = Harness()
         h.send(.connect)
@@ -297,7 +288,7 @@ final class ConnectionTests: XCTestCase {
         h.frame(.output, 1, Data("world".utf8))
         screen += h.outputs.reduce(into: Data()) { $0 += $1.1 }
         XCTAssertEqual(screen, Data("hello world".utf8))
-        XCTAssertTrue(h.changes.contains(.attached(pane: 1, snapshot: false, size: PaneSize(cols: 80, rows: 24), reset: false)))
+        XCTAssertTrue(h.changes.contains(.attached(pane: 1, mode: .replay, size: PaneSize(cols: 80, rows: 24), reset: false)))
     }
 
     func testServerInitiatedSnapshot() {
@@ -313,8 +304,8 @@ final class ConnectionTests: XCTestCase {
         h.frame(.output, 1, Data("new".utf8))
         let changes = h.take()
         XCTAssertEqual(changes.count, 4)
-        XCTAssertEqual(changes[0], .attached(pane: 1, snapshot: true, size: PaneSize(cols: 80, rows: 24), reset: true))
-        guard case .snapshot(1, let data) = changes[1], case .snapshotEnd(1, let end) = changes[2],
+        XCTAssertEqual(changes[0], .attached(pane: 1, mode: .snapshot, size: PaneSize(cols: 80, rows: 24), reset: true))
+        guard case .snapshot(1, let data, .snapshot) = changes[1], case .snapshotEnd(1, let end) = changes[2],
             case .output(1, _, let after) = changes[3]
         else { return XCTFail("\(changes)") }
         XCTAssertEqual(data, Data("SNAP".utf8))
@@ -399,10 +390,11 @@ final class ConnectionTests: XCTestCase {
         let h = Harness()
         h.ready()
         h.server(.policyRequest(.with { $0.pane = 2; $0.category = "open_links"; $0.detail = "u" }), id: 41)
-        XCTAssertEqual(h.changes.last, .policyRequest(id: 41, pane: 2, category: "open_links", detail: "u"))
+        let id = Connection.PolicyRequestID(transport: 1, id: 41)
+        XCTAssertEqual(h.changes.last, .policyRequest(id: id, pane: 2, category: "open_links", detail: "u"))
         _ = h.messages()
-        h.send(.policyReply(id: 41, allow: true))
-        h.send(.policyReply(id: 41, allow: true))
+        h.send(.policyReply(id: id, allow: true))
+        h.send(.policyReply(id: id, allow: true))
         let replies = h.messages()
         XCTAssertEqual(replies.map(\.id), [41])
         XCTAssertTrue(replies[0].policyReply.allow)
@@ -454,6 +446,125 @@ final class ConnectionTests: XCTestCase {
         XCTAssertTrue(h.messages().isEmpty)
     }
 
+    // MARK: Review findings
+
+    func testEveryPendingAttachReplyIsApplied() {
+        let h = Harness()
+        h.ready()
+        h.attach(1)
+        h.frame(.output, 1, Data("abc".utf8))
+        h.send(.attach(pane: 1, size: PaneSize(cols: 80, rows: 24)))
+        h.send(.attach(pane: 1, size: PaneSize(cols: 90, rows: 24)))
+        let ids = h.messages().map(\.id)
+        h.frame(.output, 1, Data("de".utf8))
+        h.attached(1, seq: 3, id: ids[0])
+        h.frame(.output, 1, Data("de".utf8))
+        h.attached(1, seq: 3, id: ids[1])
+        h.frame(.output, 1, Data("de".utf8))
+        h.frame(.output, 1, Data("fg".utf8))
+        XCTAssertEqual(h.outputs.reduce(into: Data()) { $0 += $1.1 }, Data("abcdefg".utf8))
+    }
+
+    func testScreenTextRestartsThePane() {
+        let h = Harness()
+        h.send(.connect)
+        h.bytes(Data("FOO1\n".utf8))
+        h.hello(commit: "def")
+        h.send(.attach(pane: 1, size: PaneSize(cols: 80, rows: 24)))
+        let id = h.messages()[0].id
+        h.changes = []
+        h.server(.attached(.with { $0.pane = 1; $0.startSeq = 9; $0.mode = .screenText }), id: id)
+        h.frame(.snapshot, 1, Data("text".utf8))
+        h.frame(.snapshot, 1, Data())
+        h.frame(.output, 1, Data("x".utf8))
+        XCTAssertEqual(h.state, .ready)
+        XCTAssertEqual(
+            h.changes.first, .attached(pane: 1, mode: .screenText, size: PaneSize(cols: 0, rows: 0), reset: true))
+        XCTAssertEqual(h.changes.dropFirst().first, .snapshot(pane: 1, Data("text".utf8), mode: .screenText))
+        XCTAssertEqual(h.changes.count, 4, "\(h.changes)")
+        XCTAssertEqual(h.outputs.map(\.2.seq), [10])
+    }
+
+    func testBackoffKeepsGrowingWhileTheLinkDropsAfterHello() {
+        let h = Harness(autoReconnect: true)
+        h.ready()
+        var delays: [Double] = []
+        for _ in 0..<4 {
+            h.advance(1)
+            h.close()
+            delays.append(h.deadline! - h.now)
+            h.advance(delays.last!)
+            h.ready()
+        }
+        XCTAssertEqual(delays, [0.5, 1, 2, 4])
+        h.advance(30)
+        h.close()
+        XCTAssertEqual(h.deadline! - h.now, 0.5, "a stable link starts over")
+    }
+
+    func testAutomaticAttemptTimesOutBeforeThePreamble() {
+        let h = Harness(autoReconnect: true)
+        h.ready()
+        h.close()
+        h.advance(0.5)
+        XCTAssertTrue(h.running)
+        h.advance(29)
+        XCTAssertTrue(h.running)
+        let first = h.transport
+        h.advance(1)
+        XCTAssertNotEqual(h.state, .connecting)
+        XCTAssertFalse(h.running)
+        h.advance(30)
+        XCTAssertGreaterThan(h.transport, first)
+    }
+
+    func testInteractiveAttemptWaitsAndCanBeCancelled() {
+        let h = Harness(autoReconnect: true)
+        h.send(.connect)
+        h.advance(3600)
+        h.send(.wake)
+        h.send(.networkChanged)
+        XCTAssertEqual(h.transport, 1)
+        XCTAssertTrue(h.running)
+        h.send(.disconnect)
+        XCTAssertFalse(h.running)
+        XCTAssertNil(h.deadline)
+    }
+
+    func testWakeAndNetworkChangeRestartAnAutomaticAttempt() {
+        for event in [Connection.Event.wake, .networkChanged] {
+            let h = Harness(autoReconnect: true)
+            h.ready()
+            h.close()
+            h.advance(0.5)
+            let stuck = h.transport
+            h.send(event)
+            XCTAssertEqual(h.transport, stuck + 1)
+            XCTAssertTrue(h.running)
+            h.ready()
+            XCTAssertEqual(h.state, .ready)
+        }
+    }
+
+    func testAnOldApprovalCannotAnswerANewRequest() {
+        let h = Harness()
+        let ask = Foo_V1_PolicyRequest.with { $0.pane = 1; $0.category = "open_links" }
+        h.ready()
+        h.server(.policyRequest(ask), id: 1)
+        let old = h.changes.compactMap {
+            if case .policyRequest(let id, _, _, _) = $0 { return id }
+            return nil
+        }[0]
+        h.changes = []
+        h.send(.disconnect)
+        XCTAssertEqual(h.changes.first, .policyWithdrawn(id: old))
+        h.ready()
+        h.server(.policyRequest(ask), id: 1)
+        _ = h.messages()
+        h.send(.policyReply(id: old, allow: true))
+        XCTAssertTrue(h.messages().isEmpty)
+    }
+
     // MARK: Reconnect
 
     func testNoReconnectByDefault() {
@@ -480,8 +591,9 @@ final class ConnectionTests: XCTestCase {
         }
         XCTAssertEqual(delays, [0.5, 1, 2, 4, 8, 16, 30, 30, 30])
         h.ready()
+        h.advance(30)
         h.close()
-        XCTAssertEqual(h.deadline! - h.now, 0.5, "success starts over")
+        XCTAssertEqual(h.deadline! - h.now, 0.5, "a stable link starts over")
     }
 
     func testJitterShortensTheDelay() {
@@ -500,7 +612,7 @@ final class ConnectionTests: XCTestCase {
             h.send(event)
             XCTAssertTrue(h.running)
             XCTAssertFalse(h.interactive)
-            XCTAssertNil(h.deadline)
+            XCTAssertEqual(h.deadline, h.now + 30, "only the attempt's own timeout")
         }
     }
 

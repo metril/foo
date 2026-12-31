@@ -53,37 +53,99 @@ public struct SSHCommand: Sendable {
         return ["-G", "--", host]
     }
 
-    /// A session on Foo's own shared connection, running `remote` on the host.
+    /// Printed on the master's standard output once it has authenticated and
+    /// clients can use it.
+    public static let masterReady = "FOO-MASTER"
+
+    /// Foo's own shared connection to a host, which runs nothing. Keep it
+    /// running while the host is in use; it is the only process that logs in and
+    /// the only one that opens the forwards in `ssh_config`. Remove a socket
+    /// left at `controlPath` first, or ssh will not listen.
     ///
-    /// - Parameters:
-    ///   - interactive: false for automatic retries, which must never prompt.
-    ///   - reusesMaster: another session holds the connection, so forwards from
-    ///     `ssh_config` are already open.
-    ///   - agent: the decision for `agent_forwarding`.
-    ///   - ports: the decision for `port_forwarding`, which also covers X11.
-    public func session(
-        host: String, remote: [String] = [".local/bin/foo", "connect"], interactive: Bool = true,
-        reusesMaster: Bool = false, agent: PolicyDecision, ports: PolicyDecision
+    /// - Parameter interactive: false for automatic retries, which must never
+    ///   prompt.
+    public func master(host: String, interactive: Bool = true, forwarding: Forwarding) throws -> [String] {
+        var options = try common(host: host, forwarding: forwarding)
+        options += ["ControlPersist=no", "PermitLocalCommand=yes", "LocalCommand=echo \(Self.masterReady)"]
+        if !interactive { options.append("BatchMode=yes") }
+        if forwarding.ports.verdict != .allow { options.append("ClearAllForwardings=yes") }
+        return ["-N", "-M"] + options.flatMap { ["-o", $0] } + ["--", host]
+    }
+
+    /// Runs `remote` on the host over the master's connection.
+    public func client(
+        host: String, remote: [String] = [".local/bin/foo", "connect"], forwarding: Forwarding
     ) throws -> [String] {
         try Self.check(remote: remote)
+        return try client(host: host, forwarding: forwarding) + remote
+    }
+
+    /// Installs the server over the master's connection. Write `installHeader`
+    /// and then the binary to its standard input, and close it.
+    public func install(host: String, forwarding: Forwarding) throws -> [String] {
+        try client(host: host, forwarding: forwarding) + ["exec sh -c '\(Self.installScript)'"]
+    }
+
+    /// What precedes the binary. `target` is absolute, or relative to the home
+    /// directory. Both are read as data, never as part of the script.
+    public static func installHeader(sha256: String, target: String) throws -> Data {
+        guard sha256.utf8.count == 64, sha256.allSatisfy({ "0123456789abcdef".contains($0) }),
+            !target.isEmpty, !target.utf8.contains(where: { $0 == 0 || $0 == 10 })
+        else { throw SSHCommandError.invalidRemoteCommand(target) }
+        return Data("\(sha256)\n\(target)\n".utf8)
+    }
+
+    /// Constant, and free of quotes, backslashes, `!` and newlines, so that any
+    /// login shell passes it to `sh` unchanged.
+    static let installScript = [
+        "set -eu",
+        "IFS= read -r sum",
+        "IFS= read -r target",
+        "case $target in /*) ;; *) target=$HOME/$target ;; esac",
+        "dir=$(dirname -- \"$target\")",
+        "umask 077",
+        "mkdir -p -- \"$dir\"",
+        "tmp=$(mktemp \"$dir/.foo.XXXXXX\")",
+        "cleanup() { rm -f -- \"$tmp\"; }",
+        "trap cleanup EXIT",
+        "trap \"exit 1\" HUP INT TERM PIPE",
+        "chmod 700 \"$tmp\"",
+        "cat >\"$tmp\"",
+        "actual=$(sha256sum <\"$tmp\")",
+        "[ \"${actual%% *}\" = \"$sum\" ] || { echo \"foo: checksum mismatch, nothing installed\" >&2; exit 1; }",
+        "[ -d \"$target\" ] && { echo \"foo: the target is a directory\" >&2; exit 1; }",
+        "mv -f -- \"$tmp\" \"$target\"",
+        "trap - EXIT",
+    ].joined(separator: "; ")
+
+    private func client(host: String, forwarding: Forwarding) throws -> [String] {
+        var options = try common(host: host, forwarding: forwarding)
+        // Without the master, ssh would log in by itself; the failing proxy
+        // stops it.
+        options += [
+            "ControlMaster=no", "BatchMode=yes", "ProxyCommand=false", "PermitLocalCommand=no",
+            "ClearAllForwardings=yes",
+        ]
+        return ["-T"] + options.flatMap { ["-o", $0] } + ["--", host]
+    }
+
+    private func common(host: String, forwarding: Forwarding) throws -> [String] {
         var options = [
-            "ControlMaster=auto",
             "ControlPath=\(try controlPath(host: host))",
-            "ControlPersist=no",
             "ServerAliveInterval=5",
-            "ServerAliveCountMax=3",
+            "ServerAliveCountMax=2",
             "ConnectTimeout=10",
             "RemoteCommand=none",
+            // `ssh_config` could hide the messages that say why ssh failed.
+            "LogLevel=INFO",
         ]
-        if !interactive { options.append("BatchMode=yes") }
-        if agent.verdict != .allow {
+        if forwarding.agent.verdict != .allow {
             options.append("ForwardAgent=no")
-        } else if agent.source != .sshConfig {
+        } else if forwarding.agent.source != .sshConfig {
             options.append("ForwardAgent=yes")
         }
-        if ports.verdict != .allow { options.append("ForwardX11=no") }
-        if ports.verdict != .allow || reusesMaster { options.append("ClearAllForwardings=yes") }
-        return ["-T"] + options.flatMap { ["-o", $0] } + ["--", host] + remote
+        if forwarding.ports.verdict != .allow { options.append("ForwardX11=no") }
+        return options
     }
 
     /// Talks to Foo's running connection without reading `ssh_config`.

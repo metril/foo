@@ -8,13 +8,24 @@ public struct SavedAnswers: Equatable, Codable, Sendable {
 
     public init() {}
 
-    public func answer(for category: PermissionCategory, host: String) -> PermissionRule? {
-        hosts[host]?[category.rawValue].flatMap(PermissionRule.init(rawValue:))
+    /// `user@host` before `host`, ignoring case; among equals, deny wins.
+    public func answer(for category: PermissionCategory, host: HostID) -> PermissionRule? {
+        for name in host.names {
+            let answers = hosts.filter { $0.key.lowercased() == name }.values
+                .compactMap { $0[category.rawValue].flatMap(PermissionRule.init(rawValue:)) }
+            if let answer = PermissionRule.strictest(answers) { return answer }
+        }
+        return nil
     }
 
-    public mutating func set(_ answer: PermissionRule?, for category: PermissionCategory, host: String) {
-        hosts[host, default: [:]][category.rawValue] = answer?.rawValue
-        if hosts[host]?.isEmpty == true { hosts[host] = nil }
+    /// Stored for `user@host` when the user is known, else for the host.
+    public mutating func set(_ answer: PermissionRule?, for category: PermissionCategory, host: HostID) {
+        let name = host.names[0]
+        for key in Array(hosts.keys) where key.lowercased() == name {
+            hosts[key]![category.rawValue] = nil
+            if hosts[key]!.isEmpty { hosts[key] = nil }
+        }
+        if let answer { hosts[name, default: [:]][category.rawValue] = answer.rawValue }
     }
 
     /// Empty when the file does not exist; throws when it cannot be read.

@@ -68,21 +68,27 @@ final class PolicyEngineTests: XCTestCase {
             [hosts.asks.permissions]
             port_forwarding = "ask"
             """, saved: saved)
-        XCTAssertEqual(policy.decide(.clipboardWrite, host: "h", ssh: ssh), .init(.deny, .hostRule))
-        XCTAssertEqual(policy.decide(.clipboardWrite, host: "x", ssh: ssh), .init(.allow, .globalRule))
+        XCTAssertEqual(policy.decide(.clipboardWrite, host: "h"), .init(.deny, .hostRule))
+        XCTAssertEqual(policy.decide(.clipboardWrite, host: "x"), .init(.allow, .globalRule))
         XCTAssertEqual(policy.decide(.clipboardRead, host: "h"), .init(.deny, .globalRule))
-        XCTAssertEqual(policy.decide(.agentForwarding, host: "h", ssh: ssh), .init(.allow, .sshConfig))
         XCTAssertEqual(policy.decide(.agentForwarding, host: "h"), .init(.deny, .savedAnswer))
-        XCTAssertEqual(policy.decide(.portForwarding, host: "h", ssh: ssh), .init(.allow, .sshConfig))
-        XCTAssertEqual(policy.decide(.portForwarding, host: "asks", ssh: ssh), .init(.deny, .noPrompts))
-        XCTAssertEqual(policy.decide(.openLinks, host: "h", ssh: ssh), .init(.allow, .globalRule))
+        XCTAssertEqual(policy.forwarding(host: "h", ssh: ssh).agent, .init(.allow, .sshConfig))
+        XCTAssertEqual(policy.forwarding(host: "h", ssh: ssh).ports, .init(.allow, .sshConfig))
+        XCTAssertEqual(policy.forwarding(host: "h", ssh: SSHConfig(output: "")).agent, .init(.deny, .savedAnswer))
+        XCTAssertEqual(policy.forwarding(host: "asks", ssh: ssh).ports, .init(.deny, .noPrompts))
     }
 
     func testSSHConfigOnlyCoversForwarding() throws {
         let ssh = SSHConfig(output: "forwardagent yes\nforwardx11 yes\n")
         let policy = try engine("")
-        XCTAssertEqual(policy.decide(.clipboardRead, host: "h", ssh: ssh), .init(.deny, .noPrompts))
-        XCTAssertEqual(policy.decide(.portForwarding, host: "h", ssh: ssh), .init(.allow, .sshConfig))
+        XCTAssertEqual(policy.decide(.clipboardRead, host: "h"), .init(.deny, .noPrompts))
+        XCTAssertEqual(policy.forwarding(host: "h", ssh: ssh).ports, .init(.allow, .sshConfig))
+    }
+
+    func testForwardingUsesTheUserSSHResolves() throws {
+        let policy = try engine("[hosts.\"me@box\".permissions]\nagent_forwarding = \"deny\"")
+        let ssh = SSHConfig(output: "user me\nforwardagent yes\n")
+        XCTAssertEqual(policy.forwarding(host: "Box", ssh: ssh).agent, .init(.deny, .hostRule))
     }
 
     func testUnknownWireCategoryIsDenied() throws {
@@ -105,6 +111,54 @@ final class PolicyEngineTests: XCTestCase {
         XCTAssertNil(try SavedAnswers.load(file).answer(for: .notifications, host: "h"))
         try Data("junk".utf8).write(to: file)
         XCTAssertThrowsError(try SavedAnswers.load(file))
+    }
+}
+
+final class PolicyFindingTests: XCTestCase {
+    /// The wire entry point takes no `ssh_config` at all.
+    func testSSHConfigNeverApprovesAWireRequest() throws {
+        let policy = PolicyEngine(config: try Config.parse(""))
+        let ssh = SSHConfig(output: "forwardagent yes\nlocalforward 1 [a]:2\n")
+        XCTAssertEqual(policy.forwarding(host: "h", ssh: ssh).agent.verdict, .allow)
+        for name in ["port_forwarding", "agent_forwarding"] {
+            XCTAssertEqual(policy.decide(wireCategory: name, host: "h").verdict, .deny)
+        }
+    }
+
+    func testHostRulesIgnoreSpellingAndPreferTheUser() throws {
+        let policy = PolicyEngine(config: try Config.parse(
+            """
+            [permissions]
+            open_links = "allow"
+            clipboard_read = "allow"
+            [hosts.Box.permissions]
+            open_links = "deny"
+            clipboard_read = "deny"
+            [hosts."Me@BOX".permissions]
+            clipboard_read = "allow"
+            [hosts.two.permissions]
+            notifications = "allow"
+            [hosts.TWO.permissions]
+            notifications = "deny"
+            """))
+        XCTAssertEqual(policy.decide(.openLinks, host: "box").verdict, .deny)
+        XCTAssertEqual(policy.decide(.openLinks, host: "me@box").verdict, .deny)
+        XCTAssertEqual(policy.decide(.clipboardRead, host: "ME@box").verdict, .allow)
+        XCTAssertEqual(policy.decide(.clipboardRead, host: "you@box").verdict, .deny)
+        XCTAssertEqual(policy.decide(.notifications, host: "Two").verdict, .deny)
+    }
+
+    func testSavedAnswersIgnoreSpellingAndPreferTheUser() throws {
+        let file = try scratchDirectory().appendingPathComponent("a.json")
+        try Data(#"{"version":1,"hosts":{"Box":{"notifications":"allow"},"BOX":{"notifications":"deny"},"me@Box":{"open_links":"allow"},"box":{"open_links":"deny"}}}"#.utf8)
+            .write(to: file)
+        let saved = try SavedAnswers.load(file)
+        XCTAssertEqual(saved.answer(for: .notifications, host: "box"), .deny)
+        XCTAssertEqual(saved.answer(for: .openLinks, host: "Me@box"), .allow)
+        XCTAssertEqual(saved.answer(for: .openLinks, host: "you@box"), .deny)
+        var changed = saved
+        changed.set(.allow, for: .notifications, host: "bOx")
+        XCTAssertEqual(changed.answer(for: .notifications, host: "box"), .allow)
     }
 }
 
@@ -202,42 +256,55 @@ final class ConfigTests: XCTestCase {
 
 final class SSHCommandTests: XCTestCase {
     let command = try! SSHCommand(controlDirectory: "/var/folders/ab/0123456789012345678901234567/T/foo")
-    let deny = PolicyDecision(.deny, .noPrompts)
-    let fromSSH = PolicyDecision(.allow, .sshConfig)
+    let none = Forwarding(agent: .init(.deny, .noPrompts), ports: .init(.deny, .noPrompts))
+    let configured = Forwarding(agent: .init(.allow, .sshConfig), ports: .init(.allow, .sshConfig))
 
     func options(_ arguments: [String]) -> [String] {
         arguments.indices.dropLast().filter { arguments[$0] == "-o" }.map { arguments[$0 + 1] }
     }
 
-    func testSessionArguments() throws {
-        let arguments = try command.session(host: "box", agent: deny, ports: deny)
-        XCTAssertEqual(Array(arguments.suffix(4)), ["--", "box", ".local/bin/foo", "connect"])
-        XCTAssertEqual(arguments[0], "-T")
+    func testMasterArguments() throws {
+        let arguments = try command.master(host: "box", forwarding: none)
+        XCTAssertEqual(Array(arguments.prefix(2)), ["-N", "-M"])
+        XCTAssertEqual(Array(arguments.suffix(2)), ["--", "box"])
         let set = options(arguments)
         for option in [
-            "ControlMaster=auto", "ControlPersist=no", "ServerAliveInterval=5", "ServerAliveCountMax=3",
+            "ControlPersist=no", "ServerAliveInterval=5", "ServerAliveCountMax=2", "LogLevel=INFO",
             "ForwardAgent=no", "ForwardX11=no", "ClearAllForwardings=yes", "RemoteCommand=none", "ConnectTimeout=10",
+            "PermitLocalCommand=yes", "LocalCommand=echo FOO-MASTER",
         ] {
             XCTAssertTrue(set.contains(option), option)
         }
         XCTAssertTrue(set.contains("ControlPath=\(try command.controlPath(host: "box"))"))
         XCTAssertFalse(set.contains("BatchMode=yes"))
+        XCTAssertTrue(
+            options(try command.master(host: "box", interactive: false, forwarding: none)).contains("BatchMode=yes"))
     }
 
-    func testForwardingFollowsDecisions() throws {
-        let config = options(try command.session(host: "box", agent: fromSSH, ports: fromSSH))
-        XCTAssertFalse(config.contains { $0.hasPrefix("Forward") || $0.hasPrefix("ClearAll") })
-        let again = options(try command.session(host: "box", reusesMaster: true, agent: fromSSH, ports: fromSSH))
-        XCTAssertTrue(again.contains("ClearAllForwardings=yes"))
-        let rule = options(try command.session(
-            host: "box", interactive: false, agent: .init(.allow, .hostRule), ports: fromSSH))
-        XCTAssertTrue(rule.contains("ForwardAgent=yes"))
-        XCTAssertTrue(rule.contains("BatchMode=yes"))
+    func testClientArgumentsNeverLogInOrForwardPorts() throws {
+        let arguments = try command.client(host: "box", forwarding: configured)
+        XCTAssertEqual(Array(arguments.suffix(4)), ["--", "box", ".local/bin/foo", "connect"])
+        XCTAssertEqual(arguments[0], "-T")
+        let set = options(arguments)
+        for option in [
+            "ControlMaster=no", "BatchMode=yes", "ProxyCommand=false", "ClearAllForwardings=yes",
+            "ServerAliveCountMax=2", "LogLevel=INFO", "ControlPath=\(try command.controlPath(host: "box"))",
+        ] {
+            XCTAssertTrue(set.contains(option), option)
+        }
+    }
+
+    func testForwardsAreOpenedByTheMasterOnly() throws {
+        let master = options(try command.master(host: "box", forwarding: configured))
+        XCTAssertFalse(master.contains { $0.hasPrefix("Forward") || $0.hasPrefix("ClearAll") })
+        let rule = Forwarding(agent: .init(.allow, .hostRule), ports: configured.ports)
+        XCTAssertTrue(options(try command.master(host: "box", forwarding: rule)).contains("ForwardAgent=yes"))
+        XCTAssertTrue(options(try command.client(host: "box", forwarding: rule)).contains("ForwardAgent=yes"))
     }
 
     func testHostsCannotBecomeOptions() {
         for host in ["-oProxyCommand=x", "", "a b", "a\nb", "-"] {
-            XCTAssertThrowsError(try command.session(host: host, agent: deny, ports: deny), host)
+            XCTAssertThrowsError(try command.master(host: host, forwarding: none), host)
             XCTAssertThrowsError(try command.resolve(host: host), host)
             XCTAssertThrowsError(try command.control(host: host, .exit), host)
         }
@@ -246,12 +313,11 @@ final class SSHCommandTests: XCTestCase {
 
     func testRemoteWordsCannotCarryShellSyntax() throws {
         for word in ["foo;id", "f\u{e9}", "a b", "$(x)", "~/x"] {
-            XCTAssertThrowsError(try command.session(host: "h", remote: [word], agent: deny, ports: deny), word)
+            XCTAssertThrowsError(try command.client(host: "h", remote: [word], forwarding: none), word)
         }
-        XCTAssertThrowsError(try command.session(host: "h", remote: ["-x"], agent: deny, ports: deny))
-        XCTAssertThrowsError(try command.session(host: "h", remote: [], agent: deny, ports: deny))
-        XCTAssertEqual(
-            try command.session(host: "h", remote: ["sh", "-s"], agent: deny, ports: deny).suffix(2), ["sh", "-s"])
+        XCTAssertThrowsError(try command.client(host: "h", remote: ["-x"], forwarding: none))
+        XCTAssertThrowsError(try command.client(host: "h", remote: [], forwarding: none))
+        XCTAssertEqual(try command.client(host: "h", remote: ["sh", "-s"], forwarding: none).suffix(2), ["sh", "-s"])
     }
 
     func testControlPathFitsTheSocketLimit() throws {

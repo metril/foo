@@ -49,14 +49,26 @@ public struct Config: Equatable, Sendable {
 
     public init() {}
 
-    public func settings(for host: String) -> Settings {
-        let own = hosts[host]
+    /// The host tables whose name is `name` but for case.
+    func values(named name: String) -> [Values] {
+        hosts.keys.filter { $0.lowercased() == name }.sorted().map { hosts[$0]! }
+    }
+
+    public func settings(for host: HostID) -> Settings {
+        var own = Values()
+        for values in host.names.flatMap(values(named:)).reversed() {
+            own.autoReconnect = values.autoReconnect ?? own.autoReconnect
+            own.scrollbackLines = values.scrollbackLines ?? own.scrollbackLines
+            own.history = values.history ?? own.history
+            own.historyLines = values.historyLines ?? own.historyLines
+            own.remotePath = values.remotePath ?? own.remotePath
+        }
         return Settings(
-            autoReconnect: own?.autoReconnect ?? global.autoReconnect ?? false,
-            scrollbackLines: own?.scrollbackLines ?? global.scrollbackLines ?? .lines(100_000),
-            history: own?.history ?? global.history ?? .memory,
-            historyLines: own?.historyLines ?? global.historyLines ?? 0,
-            remotePath: own?.remotePath ?? global.remotePath ?? ".local/bin/foo")
+            autoReconnect: own.autoReconnect ?? global.autoReconnect ?? false,
+            scrollbackLines: own.scrollbackLines ?? global.scrollbackLines ?? .lines(100_000),
+            history: own.history ?? global.history ?? .memory,
+            historyLines: own.historyLines ?? global.historyLines ?? 0,
+            remotePath: own.remotePath ?? global.remotePath ?? ".local/bin/foo")
     }
 
     /// The defaults when the file does not exist.

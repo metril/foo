@@ -242,7 +242,8 @@ public nonisolated struct Foo_V1_Hello: Sendable {
 
   public var compression: Bool = false
 
-  /// Snapshots are only exchanged between equal commits.
+  /// Snapshots are only sent to a client with the same commit. Others get
+  /// SCREEN_TEXT.
   public var ghosttyCommit: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -409,6 +410,10 @@ public nonisolated struct Foo_V1_Attached: Sendable {
     case unspecified // = 0
     case replay // = 1
     case snapshot // = 2
+
+    /// The SNAPSHOT frames hold ordinary terminal output that redraws the screen
+    /// and recent history on a reset terminal.
+    case screenText // = 3
     case UNRECOGNIZED(Int)
 
     public init() {
@@ -420,6 +425,7 @@ public nonisolated struct Foo_V1_Attached: Sendable {
       case 0: self = .unspecified
       case 1: self = .replay
       case 2: self = .snapshot
+      case 3: self = .screenText
       default: self = .UNRECOGNIZED(rawValue)
       }
     }
@@ -429,6 +435,7 @@ public nonisolated struct Foo_V1_Attached: Sendable {
       case .unspecified: return 0
       case .replay: return 1
       case .snapshot: return 2
+      case .screenText: return 3
       case .UNRECOGNIZED(let i): return i
       }
     }
@@ -438,6 +445,7 @@ public nonisolated struct Foo_V1_Attached: Sendable {
       .unspecified,
       .replay,
       .snapshot,
+      .screenText,
     ]
 
   }
@@ -508,6 +516,7 @@ public nonisolated struct Foo_V1_Ack: Sendable {
 
   public var pane: UInt32 = 0
 
+  /// The next position needed: everything before it has been processed.
   public var seq: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -624,6 +633,10 @@ public nonisolated struct Foo_V1_PolicyRequest: Sendable {
 
   public var pane: UInt32 = 0
 
+  /// One of clipboard_read, clipboard_write, send_files_to_mac,
+  /// read_files_from_mac, open_links, open_in_apps, port_forwarding,
+  /// agent_forwarding, notifications, focus_window, attach_from_tab,
+  /// control_layout, type_into_panes, reach_hosts. Others are denied.
   public var category: String = String()
 
   public var detail: String = String()
@@ -1449,7 +1462,7 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
 }
 
 nonisolated extension Foo_V1_Attached.Mode: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODE_UNSPECIFIED\0\u{1}REPLAY\0\u{1}SNAPSHOT\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODE_UNSPECIFIED\0\u{1}REPLAY\0\u{1}SNAPSHOT\0\u{1}SCREEN_TEXT\0")
 }
 
 nonisolated extension Foo_V1_Detach: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

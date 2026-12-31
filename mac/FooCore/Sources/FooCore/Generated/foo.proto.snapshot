@@ -45,7 +45,8 @@ message Hello {
   uint32 max_version = 2;
   string client_id = 3;
   bool compression = 4;
-  // Snapshots are only exchanged between equal commits.
+  // Snapshots are only sent to a client with the same commit. Others get
+  // SCREEN_TEXT.
   string ghostty_commit = 5;
 }
 
@@ -103,6 +104,9 @@ message Attached {
     MODE_UNSPECIFIED = 0;
     REPLAY = 1;
     SNAPSHOT = 2;
+    // The SNAPSHOT frames hold ordinary terminal output that redraws the screen
+    // and recent history on a reset terminal.
+    SCREEN_TEXT = 3;
   }
   uint64 start_seq = 1;
   Mode mode = 2;
@@ -136,6 +140,7 @@ message Kill {
 
 message Ack {
   uint32 pane = 1;
+  // The next position needed: everything before it has been processed.
   uint64 seq = 2;
 }
 
@@ -163,6 +168,10 @@ message Done {}
 
 message PolicyRequest {
   uint32 pane = 1;
+  // One of clipboard_read, clipboard_write, send_files_to_mac,
+  // read_files_from_mac, open_links, open_in_apps, port_forwarding,
+  // agent_forwarding, notifications, focus_window, attach_from_tab,
+  // control_layout, type_into_panes, reach_hosts. Others are denied.
   string category = 2;
   string detail = 3;
 }
