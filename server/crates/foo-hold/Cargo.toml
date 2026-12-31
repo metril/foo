@@ -1,0 +1,21 @@
+[package]
+name = "foo-hold"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+rustix.workspace = true
+
+[dev-dependencies]
+libtest-mimic.workspace = true
+
+# Test helper: the holder, a stand-in server and programs to run inside a pane.
+[[bin]]
+name = "foo-hold-test"
+
+[[test]]
+name = "systemd"
+harness = false
