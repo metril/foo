@@ -1,0 +1,132 @@
+Count unfinished image data against the storage limit and report it.
+
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index d6b14d9..d2d7dbb 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -409,7 +409,10 @@ pub fn memoryUsage(self: *const Screen) MemoryUsage {
+     return .{
+         .pages = self.pages.memoryUsage(),
+         .image_bytes = if (comptime build_options.kitty_graphics)
+-            self.kitty_images.total_bytes
++            self.kitty_images.total_bytes + if (self.kitty_images.loading) |v|
++                v.data.capacity
++            else
++                0
+         else
+             0,
+     };
+diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
+index 97ab445..10058eb 100644
+--- a/src/terminal/kitty/graphics_exec.zig
++++ b/src/terminal/kitty/graphics_exec.zig
+@@ -556,6 +556,16 @@ fn transmitAnimationFrame(
+         };
+         loading_ptr.* = loading;
+         storage.loading = loading_ptr;
++        if (!storage.makeRoomForLoading(
++            io,
++            alloc,
++            terminal.screens.active,
++            loading_ptr.data.items.len,
++        )) {
++            abandonLoad(io, alloc, terminal);
++            encodeError(&result, error.OutOfMemory);
++            return result;
++        }
+         return .{};
+     }
+ 
+@@ -1029,7 +1039,13 @@ fn checkLoadLimit(
+ ) error{OutOfMemory}!void {
+     const storage = &terminal.screens.active.kitty_images;
+     const loading = storage.loading orelse return;
+-    if (loading.data.items.len + data.len <= storage.total_limit) return;
++    const len = loading.data.items.len + data.len;
++    if (len <= storage.total_limit and storage.makeRoomForLoading(
++        io,
++        alloc,
++        terminal.screens.active,
++        len,
++    )) return;
+     abandonLoad(io, alloc, terminal);
+     return error.OutOfMemory;
+ }
+@@ -1104,6 +1120,16 @@ fn loadAndAddImage(
+         errdefer alloc.destroy(loading_ptr);
+         loading_ptr.* = loading;
+         storage.loading = loading_ptr;
++        if (!storage.makeRoomForLoading(
++            io,
++            alloc,
++            terminal.screens.active,
++            loading_ptr.data.items.len,
++        )) {
++            // The errdefers above free what abandonLoad would.
++            storage.loading = null;
++            return error.OutOfMemory;
++        }
+         return .{ .image = loading.image, .more = true };
+     }
+ 
+@@ -3963,3 +3989,29 @@ test "kittygfx animation: control negative gap makes frame gapless" {
+     const anim = storage.imagePtrByIdOrNumber(1, 0).?.animation.?;
+     try testing.expectEqual(@as(u32, 0), anim.frames.items[0].gap_ms);
+ }
++
++test "hostile output: unfinished image data counts against the storage limit" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
++    defer t.deinit(alloc);
++    t.setKittyGraphicsSizeLimit(alloc, 8);
++    const screen = t.screens.active;
++    const storage = &screen.kitty_images;
++
++    for ([_][]const u8{
++        "a=t,f=24,s=1,v=2,i=1;AAAAAAAA",
++        "a=t,f=24,s=1,v=2,i=2,m=1;AAAA",
++    }) |str| {
++        const cmd = try command.Parser.parseString(alloc, str);
++        defer cmd.deinit(alloc);
++        _ = execute(io, alloc, &t, &cmd);
++    }
++
++    // The finished image made way for the unfinished one.
++    try testing.expectEqual(0, storage.images.count());
++    try testing.expect(storage.total_bytes + storage.loading.?.data.items.len <= 8);
++    try testing.expect(screen.memoryUsage().image_bytes >= storage.loading.?.data.items.len);
++}
+diff --git a/src/terminal/kitty/graphics_storage.zig b/src/terminal/kitty/graphics_storage.zig
+index 76e2436..550095d 100644
+--- a/src/terminal/kitty/graphics_storage.zig
++++ b/src/terminal/kitty/graphics_storage.zig
+@@ -1234,6 +1234,26 @@ pub const ImageStorage = struct {
+         self.total_bytes += bytes;
+     }
+ 
++    /// Evict images until `len` bytes of an unfinished load fit in the
++    /// storage limit beside them. The image a frame load belongs to is
++    /// kept. Returns false if that much can't be freed.
++    pub fn makeRoomForLoading(
++        self: *ImageStorage,
++        io: std.Io,
++        alloc: Allocator,
++        s: *terminal.Screen,
++        len: usize,
++    ) bool {
++        const total = self.total_bytes +| len;
++        if (total <= self.total_limit) return true;
++        const req = total - self.total_limit;
++        if (req > self.total_limit) return false;
++
++        const loading = self.loading orelse return false;
++        const keep: ?u32 = if (loading.frame != null) loading.image.id else null;
++        return self.evictImageExcept(io, alloc, s, req, keep);
++    }
++
+     /// Release a reservation made by reserveAnimationBytes, or credit
+     /// bytes freed by deleting animation frame data.
+     pub fn releaseAnimationBytes(self: *ImageStorage, bytes: usize) void {

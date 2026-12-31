@@ -1,0 +1,191 @@
+Reflow grows a page until an item fits; one step may add no room.
+
+diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
+index 717d7fb..29dec4b 100644
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -2275,7 +2275,7 @@ const ReflowCursor = struct {
+ 
+             // If our page can't support an additional cell
+             // with graphemes then we increase capacity.
+-            if (self.page.graphemeCount() >= self.page.graphemeCapacity()) {
++            while (self.page.graphemeCount() >= self.page.graphemeCapacity()) {
+                 try self.increaseCapacity(
+                     list,
+                     .grapheme_bytes,
+@@ -2331,67 +2331,28 @@ const ReflowCursor = struct {
+ 
+             // If our page can't support an additional cell
+             // with a hyperlink then we increase capacity.
+-            if (self.page.hyperlinkCount() >= self.page.hyperlinkCapacity()) {
++            while (self.page.hyperlinkCount() >= self.page.hyperlinkCapacity()) {
+                 try self.increaseCapacity(list, .hyperlink_bytes);
+             }
+ 
+-            // Ensure that the string alloc has sufficient capacity
+-            // to dupe the link (and the ID if it's not implicit).
+-            // Grow our capacity until the hyperlink fits.
+-            while (!self.hyperlinkStringsFit(src_link)) {
+-                try self.increaseCapacity(list, .string_bytes);
+-            }
+-
+-            const dst_link = src_link.dupe(
+-                src_page,
+-                self.page,
+-            ) catch |err| {
+-                // This shouldn't fail since we did a capacity
+-                // check above.
+-                log.err("link dupe failed with capacity check err={}", .{err});
+-                if (comptime std.debug.runtime_safety) {
+-                    // Force a crash with safe builds.
+-                    unreachable;
+-                }
+-
+-                break :hyperlink;
+-            };
+-
+-            const dst_id = self.page.hyperlink_set.addWithIdContext(
+-                self.page.memory,
+-                dst_link,
+-                src_id,
+-                .{ .page = self.page },
+-            ) catch |err| id: {
+-                // Always free our original link in case the increaseCap
+-                // call fails so we aren't leaking memory.
+-                dst_link.free(self.page);
+-
+-                // If the add failed then either the set needs to grow
+-                // or it needs to be rehashed. Either one of those can
+-                // be accomplished by increasing capacity, either with
+-                // no actual change or with an increased hyperlink cap.
+-                try self.increaseCapacity(list, switch (err) {
+-                    error.OutOfMemory => .hyperlink_bytes,
+-                    error.NeedsRehash => null,
+-                });
+-
+-                // The increaseCapacity call above swapped self.page
+-                // for a new page, so the string capacity check done
+-                // before the first dupe no longer applies. Re-establish
+-                // it against the current page before duping again.
++            // Copy the link into the page, growing it until both the
++            // strings and the set entry fit. One capacity step is not
++            // always enough: a step can add no usable room. Growing
++            // returns OutOfSpace once nothing more can be added.
++            const dst_id = while (true) {
++                // Ensure that the string alloc has sufficient capacity
++                // to dupe the link (and the ID if it's not implicit).
+                 while (!self.hyperlinkStringsFit(src_link)) {
+                     try self.increaseCapacity(list, .string_bytes);
+                 }
+ 
+-                // We need to recreate the link into the new page.
+-                const dst_link2 = src_link.dupe(
++                const dst_link = src_link.dupe(
+                     src_page,
+                     self.page,
+-                ) catch |err2| {
++                ) catch |err| {
+                     // This shouldn't fail since we did a capacity
+                     // check above.
+-                    log.err("link dupe failed with capacity check err={}", .{err2});
++                    log.err("link dupe failed with capacity check err={}", .{err});
+                     if (comptime std.debug.runtime_safety) {
+                         // Force a crash with safe builds.
+                         unreachable;
+@@ -2400,33 +2361,28 @@ const ReflowCursor = struct {
+                     break :hyperlink;
+                 };
+ 
+-                // We assume this one will succeed. We dupe the link
+-                // again, and don't have to worry about the other one
+-                // because increasing the capacity naturally clears up
+-                // any managed memory not associated with a cell yet.
+-                break :id self.page.hyperlink_set.addWithIdContext(
++                const added = self.page.hyperlink_set.addWithIdContext(
+                     self.page.memory,
+-                    dst_link2,
++                    dst_link,
+                     src_id,
+                     .{ .page = self.page },
+-                ) catch |err2| {
+-                    // This shouldn't happen since we increased capacity
+-                    // above so we handle it like the other similar
+-                    // cases and log it, crash in safe builds, and
+-                    // remove the hyperlink in unsafe builds.
+-                    log.err(
+-                        "addWithIdContext failed after capacity increase err={}",
+-                        .{err2},
+-                    );
+-                    if (comptime std.debug.runtime_safety) {
+-                        // Force a crash with safe builds.
+-                        unreachable;
+-                    }
+-
+-                    dst_link2.free(self.page);
+-                    break :hyperlink;
++                ) catch |err| {
++                    // Always free our original link in case the increaseCap
++                    // call fails so we aren't leaking memory.
++                    dst_link.free(self.page);
++
++                    // If the add failed then either the set needs to grow
++                    // or it needs to be rehashed. Either one of those can
++                    // be accomplished by increasing capacity, either with
++                    // no actual change or with an increased hyperlink cap.
++                    try self.increaseCapacity(list, switch (err) {
++                        error.OutOfMemory => .hyperlink_bytes,
++                        error.NeedsRehash => null,
++                    });
++                    continue;
+                 };
+-            } orelse src_id;
++                break added orelse src_id;
++            };
+ 
+             // We expect this to succeed due to the hyperlinkCapacity
+             // check we did before. If it doesn't succeed let's
+@@ -21579,3 +21535,44 @@ test "PageList resize (no reflow) more cols when a later row fails to clone" {
+         );
+     }
+ }
++
++test "hostile output: reflow where one capacity step leaves too few link cells" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    // The first page's hyperlink capacity is too small to hold any link, and
++    // stays so when doubled. Reflow starts the new page with it.
++    var s: PageList = s: {
++        var builder = try Builder.init(alloc, .{
++            .cols = 10,
++            .rows = 2,
++            .max_size = null,
++            .max_lines = null,
++        });
++        defer builder.deinit();
++
++        const history = try builder.allocatePage(.{ .cols = 10, .rows = 2, .hyperlink_bytes = 1 });
++        history.size.rows = 2;
++        history.getRowAndCell(0, 0).cell.* = .init('a');
++
++        const active = try builder.allocatePage(.{ .cols = 10, .rows = 2 });
++        active.size.rows = 2;
++        const rac = active.getRowAndCell(0, 0);
++        rac.cell.* = .init('b');
++        const id = try active.insertHyperlink(.{
++            .id = .{ .implicit = 1 },
++            .uri = "http://example.com",
++        });
++        try active.setHyperlink(rac.row, rac.cell, id);
++
++        break :s try builder.finish();
++    };
++    defer s.deinit();
++
++    try s.resize(.{ .cols = 20, .reflow = true });
++
++    var links: usize = 0;
++    var node_ = s.pages.first;
++    while (node_) |node| : (node_ = node.next) links += node.page().hyperlinkCount();
++    try testing.expectEqual(1, links);
++}

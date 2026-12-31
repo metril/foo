@@ -1,0 +1,2126 @@
+Keep text when a page is full, including while reflowing.
+Backport of upstream 9f5ca9111, dadd9bd85, 80d7a77c4, 83a98fa82, 6127d17b6,
+966318548, cc975a401, 983d59618 and 078c188f0.
+
+diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
+index 8a62b6f..717d7fb 100644
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -1842,6 +1842,16 @@ const ReflowCursor = struct {
+                     // Move our last row to a new page.
+                     try self.moveLastRowToNewPage(list, cap);
+ 
++                    // The failed write may have left managed memory
++                    // in the destination cell, for example a grapheme
++                    // set before its hyperlink ran out of space, and
++                    // the row we just moved carried it along. Release
++                    // it so the retry starts from a clean cell rather
++                    // than setting the same grapheme twice. Styles are
++                    // copied last, after their own capacity check, so
++                    // a failed write never leaves one behind.
++                    self.clearPartialCell();
++
+                     // Do NOT increment x so that we retry writing
+                     // the same existing cell.
+                 },
+@@ -2519,18 +2529,23 @@ const ReflowCursor = struct {
+         return .success;
+     }
+ 
+-    /// Create a new page in the provided list with the provided
+-    /// capacity then clone the row currently being worked on to
+-    /// it and delete it from the old page. Places cursor in the
++    /// Create a new page in the provided list with at least the
++    /// provided capacity then clone the row currently being worked
++    /// on to it and delete it from the old page. Places cursor in the
+     /// same position it was in in the old row in the new one.
+     ///
+     /// Asserts that the cursor is on the final row of the page.
+     ///
+-    /// Expects that the provided capacity is sufficient to copy
+-    /// the row.
++    /// The caller doesn't need to size `cap` for the row. The new
++    /// page starts with the larger of `cap` and the old page's
++    /// capacity for styles, graphemes, hyperlinks and strings, and
++    /// grows from there until the row fits.
+     ///
+     /// If this is the only row in the page, the page is removed
+     /// from the list after cloning the row.
++    ///
++    /// This fails only if the new page can't be allocated. The row
++    /// and the cursor stay where they were in that case.
+     fn moveLastRowToNewPage(
+         self: *ReflowCursor,
+         list: *PageList,
+@@ -2549,30 +2564,95 @@ const ReflowCursor = struct {
+         const old_total_rows = self.total_rows;
+         defer self.total_rows = old_total_rows;
+ 
+-        try self.cursorNewPage(list, cap);
+-        assert(self.node != old_node);
+-        assert(self.y == 0);
++        // `cap` comes from the current source page, but the row we're
++        // moving was written into the old page, which may have grown
++        // past it: a wrapped line joined from several source pages can
++        // need more than any one of them. Give the new page at least
++        // the old page's managed memory so the row fits.
++        var new_cap: Capacity = new_cap: {
++            var c = cap;
++            inline for (.{
++                "styles",
++                "hyperlink_bytes",
++                "grapheme_bytes",
++                "string_bytes",
++            }) |field| {
++                @field(c, field) = @max(
++                    @field(c, field),
++                    @field(old_page.capacity, field),
++                );
++            }
++            break :new_cap c;
++        };
+ 
+-        // We have no cleanup for our old state from here on out. No failures!
+-        errdefer comptime unreachable;
++        // Clone the row into a page that isn't in the list yet. If the
++        // clone fails, we throw the page away and nothing else has
++        // changed, so there is nothing to undo.
++        const new_node = while (true) {
++            const new_node = try list.createPage(.{ .cap = new_cap });
++            const new_page: *Page = new_node.page();
++            new_page.size.rows = 1;
++            new_page.cloneRowFrom(
++                old_page,
++                new_page.getRow(0),
++                old_row,
++            ) catch |err| {
++                list.destroyNode(new_node);
++
++                // The old page's capacity is not always enough, even
++                // though the row fit there. Graphemes and hyperlink
++                // strings live in bitmap allocators, which hand out
++                // chunks from 64-chunk bitmap words, and an allocation
++                // can't span two words. How well a row packs depends
++                // on what was allocated before it.
++                //
++                // For example, a word with 12 chunks used by the row
++                // above takes four 13-chunk cells exactly. An empty
++                // word takes the same four cells and has 12 chunks
++                // left that a fifth can't use.
++                //
++                // Grow the dimension that ran out and try again.
++                grow: {
++                    const dim = IncreaseCapacity.forCloneError(
++                        err,
++                    ) orelse break :grow;
++                    new_cap = grownCapacity(
++                        old_page,
++                        new_cap,
++                        dim,
++                    ) catch break :grow;
++                    continue;
++                }
+ 
+-        // Restore the x position of the cursor.
+-        self.cursorAbsolute(old_x, 0);
++                // We only get here for two errors that shouldn't
++                // happen. A set that needs a rehash, which an empty
++                // page never does. Or a dimension that can't grow,
++                // which means this one row needs more than a whole
++                // page. We can't safely recover from either.
++                log.err(
++                    "error cloning single row for moveLastRowToNewPage err={}",
++                    .{err},
++                );
++                @panic("unexpected copy row failure");
++            };
+ 
+-        // Copy our old data. This should NOT fail because we have the
+-        // capacity of the old page which already fits the data we requested.
+-        self.page.cloneRowFrom(
+-            old_page,
+-            self.page_row,
+-            old_row,
+-        ) catch |err| {
+-            log.err(
+-                "error cloning single row for moveLastRowToNewPage err={}",
+-                .{err},
+-            );
+-            @panic("unexpected copy row failure");
++            break new_node;
+         };
+ 
++        // We have no cleanup for our old state from here on out. No failures!
++        errdefer comptime unreachable;
++
++        // Add the new page to the list and move the cursor to the same
++        // x position in it. Reinitializing the cursor on the new page
++        // clears `new_rows`, so we carry it across.
++        {
++            const new_rows = self.new_rows;
++            list.pages.insertAfter(old_node, new_node);
++            self.* = .init(new_node);
++            self.new_rows = new_rows;
++            self.cursorAbsolute(old_x, 0);
++        }
++
+         // Move any tracked pins from that last row into this new node.
+         {
+             const pin_keys = list.tracked_pins.keys();
+@@ -2599,6 +2679,21 @@ const ReflowCursor = struct {
+         }
+     }
+ 
++    /// Release the grapheme and hyperlink a failed `writeCell` may have
++    /// left in the cursor's cell, so that writing the same source cell
++    /// again doesn't find them already set.
++    fn clearPartialCell(self: *ReflowCursor) void {
++        const cell = self.page_cell;
++        if (cell.hasGrapheme()) {
++            self.page.clearGrapheme(cell);
++            self.page.updateRowGraphemeFlag(self.page_row);
++        }
++        if (cell.hyperlink) {
++            self.page.clearHyperlink(cell);
++            self.page.updateRowHyperlinkFlag(self.page_row);
++        }
++    }
++
+     /// Increase the capacity of the current page.
+     fn increaseCapacity(
+         self: *ReflowCursor,
+@@ -2994,7 +3089,7 @@ fn resizeWithoutReflowGrowCols(
+     // Try to fit our new column size into our existing page capacity.
+     // If that doesn't work then use a non-standard page with the
+     // given columns.
+-    const cap = page.capacity.adjust(
++    var cap = page.capacity.adjust(
+         .{ .cols = cols },
+     ) catch |err| err: {
+         comptime assert(@TypeOf(err) == error{OutOfMemory});
+@@ -3107,7 +3202,6 @@ fn resizeWithoutReflowGrowCols(
+     while (copied < page.size.rows) {
+         const new_node = try self.createPage(.{ .cap = cap });
+         const new_page = new_node.page();
+-        defer new_page.assertIntegrity();
+ 
+         // The length we can copy into the new page is at most the number
+         // of rows in our cap. But if we can finish our source page we use that.
+@@ -3117,32 +3211,62 @@ fn resizeWithoutReflowGrowCols(
+         const y_start = copied;
+         const src_rows = page.rows.ptr(page.memory)[y_start .. copied + len];
+         const dst_rows = new_page.rows.ptr(new_page.memory)[0..len];
+-        for (dst_rows, src_rows) |*dst_row, *src_row| {
+-            new_page.size.rows += 1;
+-            if (new_page.cloneRowFrom(
+-                page,
+-                dst_row,
+-                src_row,
+-            )) |_| {
++        const clone_err: ?Page.CloneFromError = err: {
++            // Check the page once when it is full, not after every row.
++            new_page.pauseIntegrityChecks(true);
++            defer new_page.pauseIntegrityChecks(false);
++            for (dst_rows, src_rows) |*dst_row, *src_row| {
++                new_page.size.rows += 1;
++                new_page.cloneRowFrom(
++                    page,
++                    dst_row,
++                    src_row,
++                ) catch |err| {
++                    // Undo this row's partial copy and stop. The retired
++                    // row must be left in the default state (see resetRow).
++                    new_page.resetRow(dst_row);
++                    new_page.size.rows -= 1;
++                    break :err err;
++                };
+                 copied += 1;
+-            } else |err| {
+-                // I don't THINK this should be possible, because while our
+-                // row count may diminish due to the adjustment, our
+-                // prior capacity should have been sufficient to hold all the
+-                // managed memory.
+-                log.warn(
+-                    "unexpected cloneRowFrom failure during resizeWithoutReflowGrowCols: {}",
+-                    .{err},
+-                );
+-
+-                // We can actually safely handle this though by exiting
+-                // this loop early and cutting our copy short.
+-                new_page.size.rows -= 1;
+-                break;
+             }
+-        }
++            break :err null;
++        };
+         const y_end = copied;
+ 
++        // A row can fail to clone even though the new page has the old
++        // page's capacity for everything but rows. Graphemes and hyperlink
++        // strings live in bitmap allocators, where an allocation can't
++        // span two bitmap words. cloneRowFrom allocates them in row order,
++        // which can pack worse than the order the old page allocated them
++        // in.
++        //
++        // If the page took at least one row, we keep it cut short and
++        // the failed row goes first into the next page. If it took none,
++        // another empty page of the same capacity would fail the same
++        // way, so grow the dimension that ran out and try again.
++        if (y_end == y_start) {
++            const err = clone_err.?;
++            self.destroyNode(new_node);
++
++            // The page was empty, so its sets never need a rehash. If
++            // they do, we're in no man's land and can't safely recover.
++            const dim = IncreaseCapacity.forCloneError(err) orelse {
++                log.err("resizeWithoutReflowGrowCols clone failed err={}", .{err});
++                @panic("unexpected clone failure");
++            };
++            log.debug(
++                "resizeWithoutReflowGrowCols clone failed, growing err={} dim={}",
++                .{ err, dim },
++            );
++            cap = grownCapacity(page, cap, dim) catch |e| {
++                comptime assert(@TypeOf(e) == error{OutOfSpace});
++                return error.OutOfMemory;
++            };
++            continue;
++        }
++        new_page.assertIntegrity();
++
+         // Insert our new page
+         self.pages.insertBefore(chunk.node, new_node);
+ 
+@@ -3729,6 +3853,8 @@ pub const SplitError = error{
+ /// above" by splitting the row following the desired split row.
+ ///
+ /// Since the split happens below the pin, the pin remains valid.
++///
++/// The new page is dirty if the original page was.
+ pub fn split(
+     self: *PageList,
+     p: Pin,
+@@ -3805,6 +3931,11 @@ pub fn split(
+     }
+     page.size.rows -= y_end - y_start;
+ 
++    // A dirty page means that all of its rows are dirty. That is
++    // still true for the rows we moved, and copying them didn't
++    // copy the page's flag.
++    target.page().dirty = page.dirty;
++
+     self.pages.insertAfter(original_node, target);
+ }
+ 
+@@ -4215,7 +4346,8 @@ pub const IncreaseCapacityError = error{
+ /// Adjustment can be null if you want to recreate, reclone the page
+ /// with the same capacity. This is a special case used for rehashing since
+ /// the logic is otherwise the same. In this case, OutOfMemory is the
+-/// only possible error.
++/// only likely error; OutOfSpace is possible only if the clone needs
++/// more grapheme or string memory than the page can grow to (see below).
+ pub fn increaseCapacity(
+     self: *PageList,
+     node: *List.Node,
+@@ -4224,9 +4356,88 @@ pub fn increaseCapacity(
+     defer self.assertIntegrity();
+     const page: *Page = node.page();
+ 
+-    // Apply our adjustment
+     var cap = page.capacity;
+-    if (adjustment) |v| switch (v) {
++    if (adjustment) |v| cap = try grownCapacity(page, cap, v);
++
++    // Create our new page and clone the old page into it.
++    const new_node = while (true) {
++        log.debug("adjusting page capacity={}", .{cap});
++
++        const new_node = try self.createPage(.{ .cap = cap });
++        const new_page: *Page = new_node.page();
++        assert(new_page.capacity.rows >= page.capacity.rows);
++        assert(new_page.capacity.cols >= page.capacity.cols);
++        new_page.size.rows = page.size.rows;
++        new_page.size.cols = page.size.cols;
++        new_page.cloneFrom(
++            page,
++            0,
++            page.size.rows,
++        ) catch |err| {
++            self.destroyNode(new_node);
++
++            // Every dimension is at least as large as the source page's,
++            // but that is not always enough. Graphemes and hyperlink
++            // strings live in bitmap allocators, where an allocation
++            // can't span two bitmap words. cloneFrom allocates them in
++            // row order, which can pack worse than the order the source
++            // page allocated them in, so a clone can run out of room the
++            // source page didn't. Grow the dimension that ran out and
++            // try again.
++            //
++            // The new page is empty, so its sets never need a rehash.
++            // If they do, we're in no man's land and can't safely
++            // recover.
++            const dim = IncreaseCapacity.forCloneError(err) orelse {
++                log.err("increaseCapacity clone failed err={}", .{err});
++                @panic("unexpected clone failure");
++            };
++            log.debug(
++                "increaseCapacity clone failed, growing err={} dim={}",
++                .{ err, dim },
++            );
++            cap = try grownCapacity(page, cap, dim);
++            continue;
++        };
++
++        break new_node;
++    };
++    const new_page: *Page = new_node.page();
++
++    // Preserve page-level dirty flag (cloneFrom only copies row data)
++    new_page.dirty = page.dirty;
++
++    // Must not fail after this because the operations we do after this
++    // can't be recovered.
++    errdefer comptime unreachable;
++
++    // Fix up all our tracked pins to point to the new page.
++    const pin_keys = self.tracked_pins.keys();
++    for (pin_keys) |p| {
++        if (p.node != node) continue;
++        p.node = new_node;
++    }
++
++    // Insert this page and destroy the old page
++    self.pages.insertBefore(node, new_node);
++    self.pages.remove(node);
++    self.destroyNode(node);
++    self.page_compression.markActivity();
++
++    new_page.assertIntegrity();
++    return new_node;
++}
++
++/// Returns `cap` grown in the `adjustment` dimension, for a page with
++/// the content of `page`. Returns OutOfSpace if the dimension can't
++/// grow any further.
++fn grownCapacity(
++    page: *const Page,
++    cap_in: Capacity,
++    adjustment: IncreaseCapacity,
++) error{OutOfSpace}!Capacity {
++    var cap = cap_in;
++    switch (adjustment) {
+         inline else => |tag| {
+             const field_name = @tagName(tag);
+             const Int = @FieldType(Capacity, field_name);
+@@ -4259,7 +4470,20 @@ pub fn increaseCapacity(
+                     // Our final doubling would overflow since maxInt is
+                     // 2^N - 1 for an unsignged int of N bits. So, if we overflow
+                     // and we haven't used all the bits, use all the bits.
+-                    if (old < std.math.maxInt(Int)) break :overflow std.math.maxInt(Int);
++                    //
++                    // Page.layout rounds some dimensions up, such as the
++                    // sets and maps to a power of two, so the largest
++                    // value can round to the same storage as `old`. Then
++                    // using all the bits adds no room, and a caller that
++                    // retries its write after growing fails again. Report
++                    // OutOfSpace instead so the caller moves to a new page.
++                    if (old < std.math.maxInt(Int)) {
++                        var max_cap = cap;
++                        @field(max_cap, field_name) = std.math.maxInt(Int);
++                        if (layoutCapacity(max_cap, tag) > layoutCapacity(cap, tag)) {
++                            break :overflow std.math.maxInt(Int);
++                        }
++                    }
+                     return error.OutOfSpace;
+                 };
+             };
+@@ -4331,53 +4555,22 @@ pub fn increaseCapacity(
+                 cap = proj_cap;
+             }
+         },
+-    };
+-
+-    log.debug("adjusting page capacity={}", .{cap});
+-
+-    // Create our new page and clone the old page into it.
+-    const new_node = try self.createPage(.{ .cap = cap });
+-    errdefer self.destroyNode(new_node);
+-    const new_page: *Page = new_node.page();
+-    assert(new_page.capacity.rows >= page.capacity.rows);
+-    assert(new_page.capacity.cols >= page.capacity.cols);
+-    new_page.size.rows = page.size.rows;
+-    new_page.size.cols = page.size.cols;
+-    new_page.cloneFrom(
+-        page,
+-        0,
+-        page.size.rows,
+-    ) catch |err| {
+-        // cloneFrom only errors if there isn't capacity for the data
+-        // from the source page but we're only increasing capacity so
+-        // this should never be possible. If it happens, we should crash
+-        // because we're in no man's land and can't safely recover.
+-        log.err("increaseCapacity clone failed err={}", .{err});
+-        @panic("unexpected clone failure");
+-    };
+-
+-    // Preserve page-level dirty flag (cloneFrom only copies row data)
+-    new_page.dirty = page.dirty;
+-
+-    // Must not fail after this because the operations we do after this
+-    // can't be recovered.
+-    errdefer comptime unreachable;
+-
+-    // Fix up all our tracked pins to point to the new page.
+-    const pin_keys = self.tracked_pins.keys();
+-    for (pin_keys) |p| {
+-        if (p.node != node) continue;
+-        p.node = new_node;
+     }
+ 
+-    // Insert this page and destroy the old page
+-    self.pages.insertBefore(node, new_node);
+-    self.pages.remove(node);
+-    self.destroyNode(node);
+-    self.page_compression.markActivity();
++    return cap;
++}
+ 
+-    new_page.assertIntegrity();
+-    return new_node;
++/// Returns how much storage a page with `cap` has for `dim` once
++/// `Page.layout` has rounded the requested value. Only useful to compare
++/// two capacities: the unit depends on the dimension.
++fn layoutCapacity(cap: Capacity, comptime dim: IncreaseCapacity) usize {
++    const layout = Page.layout(cap);
++    return switch (dim) {
++        .styles => layout.styles_layout.cap,
++        .grapheme_bytes => layout.grapheme_alloc_layout.total_size,
++        .string_bytes => layout.string_alloc_layout.total_size,
++        .hyperlink_bytes => layout.hyperlink_set_layout.cap,
++    };
+ }
+ 
+ /// Allocate a new page using the PageList's memory pools.
+@@ -5133,14 +5326,32 @@ fn destroyNodeExt(
+     pool.nodes.destroy(node);
+ }
+ 
+-/// Clone the given source row into the row at `dst_y` of the given
+-/// node's page, increasing the node's capacity as necessary to fit the
+-/// source row's managed memory (styles, hyperlinks, etc.).
++/// Copy a row from another page into row `dst_y` of the given node.
++/// This always succeeds, because callers are in the middle of moving
++/// rows and can't undo that.
++///
++/// If the page has no room for the row's managed memory (styles,
++/// hyperlinks, graphemes), room is made in this order:
++///
++///   1. Grow the page, which replaces the node.
++///   2. At the maximum size, split the page in half and retry on the
++///      half that holds the row, as often as it takes.
++///   3. If the row is alone on its page and still doesn't fit, or an
++///      allocation fails, copy it without the items that don't fit
++///      and log a warning.
+ ///
+-/// Since increasing capacity replaces the node in the page list, the
+-/// (possibly replaced) node is returned and the caller must use it in
+-/// place of the old node. The source must NOT be on the given node
+-/// since the node's page memory may be freed on capacity increase.
++/// Returns the node that holds the row afterwards, which the caller
++/// must use in place of `node`:
++///
++/// ```zig
++/// node = self.cloneRowGrowCapacity(node, y, src_page, src_row);
++/// ```
++///
++/// After a split the row may also have a new index in that node.
++/// Track a pin on the row if you need to find it again.
++///
++/// The source must NOT be on `node`, since growing frees that page's
++/// memory.
+ fn cloneRowGrowCapacity(
+     self: *PageList,
+     node: *List.Node,
+@@ -5151,32 +5362,56 @@ fn cloneRowGrowCapacity(
+     assert(src_page != node.page());
+ 
+     var current = node;
++    var y = dst_y;
+     while (true) {
+         const cur_page = current.page();
+-        const cur_rows = cur_page.rows.ptr(cur_page.memory.ptr);
++        const cur_row = &cur_page.rows.ptr(cur_page.memory.ptr)[y];
+         cur_page.cloneRowFrom(
+             src_page,
+-            &cur_rows[dst_y],
++            cur_row,
+             src_row,
+         ) catch |err| {
+-            // Adjust our page capacity to make room for what we
+-            // didn't have space for.
++            // Make room for what didn't fit and retry the row copy.
+             current = self.increaseCapacity(
+                 current,
+                 IncreaseCapacity.forCloneError(err),
+-            ) catch |e| switch (e) {
+-                // We can't gracefully recover from either of these
+-                // here: our callers have already rotated rows, so
+-                // returning an error would leave the page list
+-                // half-mutated (and corrupt), so a crash is better.
+-                error.OutOfMemory,
+-                => @panic("increaseCapacity system allocator OOM"),
+-
+-                error.OutOfSpace,
+-                => @panic("increaseCapacity OutOfSpace"),
++            ) catch |grow_err| {
++                split: {
++                    // OutOfSpace means the page is at its maximum
++                    // size. Anything else is an allocation failure,
++                    // which a split can't fix.
++                    if (grow_err != error.OutOfSpace) break :split;
++
++                    // Rows from `mid` on move to a new node after
++                    // this one. Follow our row if it moved.
++                    const mid = current.rows() / 2;
++                    self.split(.{
++                        .node = current,
++                        .y = @intCast(mid),
++                    }) catch break :split;
++                    if (y >= mid) {
++                        current = current.next.?;
++                        y -= mid;
++                    }
++                    continue;
++                }
++
++                // Last resort: keep the row's text and whatever
++                // else fits.
++                log.warn(
++                    "row copy dropped managed memory that did not fit err={}",
++                    .{grow_err},
++                );
++                cur_page.clonePartialRowFromLossy(
++                    src_page,
++                    cur_row,
++                    src_row,
++                    0,
++                    cur_page.size.cols,
++                );
++                return current;
+             };
+ 
+-            // Retry the row copy with the increased capacity.
+             continue;
+         };
+ 
+@@ -5254,11 +5489,11 @@ pub fn eraseRow(
+         //    6         6         6  |      7
+         //    7         7         7 <'      4
+         //
+-        // The copy may replace the destination node in order to
+-        // increase its capacity. We can discard the replacement
+-        // because we advance to the next node below, and the
+-        // replacement is already linked in its place (so e.g. the
+-        // `node.prev` access in the pin fixups below is correct).
++        // The copy may replace or split the destination node to make
++        // room. We can discard the result because we advance to the
++        // next node below, and the node that holds the copied row is
++        // always linked right before it (so e.g. the `node.prev`
++        // access in the pin fixups below is correct).
+         _ = self.cloneRowGrowCapacity(
+             node,
+             node.rows() - 1,
+@@ -5420,11 +5655,11 @@ pub fn eraseRowBounded(
+         const next_page = next.page();
+         const next_rows = next_page.rows.ptr(next_page.memory.ptr);
+ 
+-        // The copy may replace the destination node in order to
+-        // increase its capacity. We can discard the replacement
+-        // because we advance to the next node below, and the
+-        // replacement is already linked in its place (so e.g. the
+-        // `node.prev` access in the pin fixups below is correct).
++        // The copy may replace or split the destination node to make
++        // room. We can discard the result because we advance to the
++        // next node below, and the node that holds the copied row is
++        // always linked right before it (so e.g. the `node.prev`
++        // access in the pin fixups below is correct).
+         _ = self.cloneRowGrowCapacity(
+             node,
+             node.rows() - 1,
+@@ -12422,6 +12657,54 @@ test "PageList increaseCapacity returns OutOfSpace at max capacity" {
+     }
+ }
+ 
++test "PageList increaseCapacity returns OutOfSpace when max capacity adds no room" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(alloc, .{ .cols = 2, .rows = 2, .max_size = 0 });
++    defer s.deinit();
++    const page = s.pages.first.?.page();
++    const max = std.math.maxInt(size.CellCountInt);
++
++    // Doubling each of these overflows, and the largest value rounds
++    // to the same storage as the current one, so there is no room
++    // to gain.
++    {
++        var cap = page.capacity;
++        cap.styles = 40_000;
++        try testing.expectError(
++            error.OutOfSpace,
++            grownCapacity(page, cap, .styles),
++        );
++    }
++
++    // The hyperlink set's field is in bytes. Find the item count whose
++    // table is half the size of the largest one; one more item than that
++    // already rounds up to the largest table.
++    const link_item = @sizeOf(hyperlink.Set.Item);
++    const link_table_max = std.math.ceilPowerOfTwoAssert(usize, max / link_item);
++    const link_half: u16 = @intCast(link_table_max / 2 * link_item);
++    {
++        var cap = page.capacity;
++        cap.hyperlink_bytes = link_half + link_item;
++        try testing.expectError(
++            error.OutOfSpace,
++            grownCapacity(page, cap, .hyperlink_bytes),
++        );
++    }
++
++    // When the largest value does add room, the last doubling still
++    // takes it.
++    {
++        var cap = page.capacity;
++        cap.hyperlink_bytes = link_half;
++        const grown = try grownCapacity(page, cap, .hyperlink_bytes);
++        try testing.expectEqual(max, grown.hyperlink_bytes);
++        try testing.expect(layoutCapacity(grown, .hyperlink_bytes) >
++            layoutCapacity(cap, .hyperlink_bytes));
++    }
++}
++
+ test "PageList increaseCapacity after col shrink" {
+     const testing = std.testing;
+     const alloc = testing.allocator;
+@@ -19502,6 +19785,251 @@ test "PageList resize reflow grapheme map capacity exceeded" {
+     try testing.expectEqual(@as(usize, 2), s.cols);
+ }
+ 
++test "PageList resize reflow grapheme cell whose hyperlink is out of space" {
++    // A grapheme cell is copied in stages: its grapheme first, then its
++    // hyperlink. If the hyperlink can't fit, reflow moves the row to a
++    // new page and writes the cell again, so the grapheme that already
++    // came along with the row must not be set a second time.
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(alloc, .{ .cols = 2, .rows = 10, .max_size = 0 });
++    defer s.deinit();
++
++    // Fill the first page's rows and start a second page.
++    {
++        const page = s.pages.first.?.page();
++        page.pauseIntegrityChecks(true);
++        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
++        page.pauseIntegrityChecks(false);
++        try s.growRows(1);
++        try testing.expectEqual(@as(usize, 2), s.totalPages());
++    }
++
++    // Give every cell at the end of the first page its own hyperlink
++    // until the hyperlink set can't grow any further. A destination
++    // page inherits this capacity, so it can hold these links and
++    // nothing more.
++    var node = s.pages.first.?;
++    var n: u32 = 0;
++    fill: while (true) {
++        const page = node.page();
++        const y = page.size.rows - 1 - n / 2;
++        try testing.expect(y > 0);
++        const id = page.insertHyperlink(.{
++            .id = .{ .implicit = n },
++            .uri = "u",
++        }) catch |err| switch (err) {
++            error.StringsOutOfMemory => {
++                node = try s.increaseCapacity(node, .string_bytes);
++                continue;
++            },
++            error.SetOutOfMemory => {
++                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
++                    error.OutOfSpace => break :fill,
++                    else => return err2,
++                };
++                continue;
++            },
++            error.SetNeedsRehash => return err,
++        };
++        const rac = page.getRowAndCell(n % 2, y);
++        rac.cell.* = .{
++            .content_tag = .codepoint,
++            .content = .{ .codepoint = .{ .data = 'A' } },
++        };
++        page.setHyperlink(rac.row, rac.cell, id) catch {
++            page.hyperlink_set.release(page.memory, id);
++            rac.cell.* = .{};
++            node = try s.increaseCapacity(node, .hyperlink_bytes);
++            continue;
++        };
++        n += 1;
++    }
++
++    // The first cell of the second page is a grapheme with a link of
++    // its own, which the destination page has no room left for.
++    const tracked = tracked: {
++        const page = s.pages.last.?.page();
++        const rac = page.getRowAndCell(0, 0);
++        rac.cell.* = .{
++            .content_tag = .codepoint,
++            .content = .{ .codepoint = .{ .data = 'a' } },
++        };
++        try page.appendGrapheme(rac.row, rac.cell, 0x0301);
++        const id = try page.insertHyperlink(.{
++            .id = .{ .implicit = n },
++            .uri = "u",
++        });
++        try page.setHyperlink(rac.row, rac.cell, id);
++        break :tracked try s.trackPin(.{ .node = s.pages.last.?, .x = 0, .y = 0 });
++    };
++    defer s.untrackPin(tracked);
++
++    // At one column, both pages reflow into the same destination page.
++    try s.resize(.{ .cols = 1, .reflow = true });
++
++    // The cell keeps its grapheme.
++    const rac = tracked.rowAndCell();
++    const page = tracked.node.page();
++    try testing.expectEqual(@as(u21, 'a'), rac.cell.codepoint());
++    try testing.expectEqualSlices(u21, &.{0x0301}, page.lookupGrapheme(rac.cell).?);
++}
++
++test "PageList resize reflow moves a row that packs worse on its own" {
++    // When a cell is out of space, reflow moves the row it is writing
++    // to a new page with the same grapheme memory as the old page. The
++    // row fit in the old page behind the row above it. A grapheme
++    // allocation can't span two bitmap words, so the same cells can
++    // pack worse in an empty page and no longer fit. The new page has
++    // to grow for the move to work.
++    //
++    // The setup has three parts: fill the hyperlink set so that one
++    // more link is out of space, size the grapheme memory, then write
++    // a row that only fits behind the row above it.
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(alloc, .{ .cols = 24, .rows = 10, .max_size = 0 });
++    defer s.deinit();
++
++    // Fill the first page's rows and start a second page with two rows.
++    {
++        const page = s.pages.first.?.page();
++        page.pauseIntegrityChecks(true);
++        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
++        page.pauseIntegrityChecks(false);
++        try s.growRows(2);
++        try testing.expectEqual(@as(usize, 2), s.totalPages());
++        try testing.expectEqual(@as(usize, 2), s.pages.last.?.rows());
++    }
++
++    // Give cells at the end of the first page their own hyperlinks
++    // until the hyperlink set can't grow any further. Reflow writes
++    // these rows to a page with the same hyperlink capacity, so that
++    // page can hold these links and not one more.
++    var node = s.pages.first.?;
++    var n: u32 = 0;
++    fill: while (true) {
++        const page = node.page();
++        const y = page.size.rows - 1 - n / 20;
++        try testing.expect(y > 0);
++        const id = page.insertHyperlink(.{
++            .id = .{ .implicit = n },
++            .uri = "u",
++        }) catch |err| switch (err) {
++            error.StringsOutOfMemory => {
++                node = try s.increaseCapacity(node, .string_bytes);
++                continue;
++            },
++            error.SetOutOfMemory => {
++                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
++                    error.OutOfSpace => break :fill,
++                    else => return err2,
++                };
++                continue;
++            },
++            error.SetNeedsRehash => return err,
++        };
++        const rac = page.getRowAndCell(n % 20, y);
++        rac.cell.* = .{
++            .content_tag = .codepoint,
++            .content = .{ .codepoint = .{ .data = 'A' } },
++        };
++        page.setHyperlink(rac.row, rac.cell, id) catch {
++            page.hyperlink_set.release(page.memory, id);
++            rac.cell.* = .{};
++            node = try s.increaseCapacity(node, .hyperlink_bytes);
++            continue;
++        };
++        n += 1;
++    }
++
++    // Room for 256 grapheme chunks in both pages: four 64-chunk bitmap
++    // words. The page reflow writes to gets the same amount.
++    for ([_]*List.Node{ s.pages.first.?, s.pages.last.? }) |start| {
++        var grown = start;
++        while (grown.capacity().grapheme_bytes < 4096) {
++            grown = try s.increaseCapacity(grown, .grapheme_bytes);
++        }
++        try testing.expectEqual(4096, grown.capacity().grapheme_bytes);
++    }
++
++    // Chunks per cell in the second row, set left to right. Each cell
++    // goes in the first word with room for it.
++    //
++    // The first row has one cell of 12 chunks. Behind it, the second
++    // row fills the four words to 64, 62, 61 and 58 chunks. Without
++    // it, the first 16 cells fill every word to 55 chunks, and the
++    // last cell needs 13 where each word has 9 free.
++    const cps: [64]u21 = @splat(0x301);
++    const lens = [_]usize{ 16, 13, 13, 13, 13, 13, 13, 16, 16, 16, 13, 10, 16, 10, 13, 16, 13 };
++    const tracked = tracked: {
++        const page = s.pages.last.?.page();
++        {
++            const rac = page.getRowAndCell(0, 0);
++            rac.cell.* = .{
++                .content_tag = .codepoint,
++                .content = .{ .codepoint = .{ .data = 'a' } },
++            };
++            try page.setGraphemes(rac.row, rac.cell, cps[0 .. 12 * 4]);
++        }
++        for (lens, 0..) |len, x| {
++            const rac = page.getRowAndCell(x, 1);
++            rac.cell.* = .{
++                .content_tag = .codepoint,
++                .content = .{ .codepoint = .{ .data = 'a' } },
++            };
++            try page.setGraphemes(rac.row, rac.cell, cps[0 .. len * 4]);
++        }
++        try testing.expectEqual(4096, page.capacity.grapheme_bytes);
++
++        // The row ends with a cell that has a new link. Reflow has no
++        // room for this link, which is what makes it move the row.
++        const rac = page.getRowAndCell(lens.len, 1);
++        rac.cell.* = .{
++            .content_tag = .codepoint,
++            .content = .{ .codepoint = .{ .data = 'b' } },
++        };
++        const id = try page.insertHyperlink(.{
++            .id = .{ .implicit = n },
++            .uri = "u",
++        });
++        try page.setHyperlink(rac.row, rac.cell, id);
++        break :tracked try s.trackPin(.{
++            .node = s.pages.last.?,
++            .x = @intCast(lens.len),
++            .y = 1,
++        });
++    };
++    defer s.untrackPin(tracked);
++
++    // A page with fewer columns has room for more rows, so the rows
++    // of both pages reflow into one page. No row is wide enough to
++    // wrap.
++    try s.resize(.{ .cols = 20, .reflow = true });
++
++    // The row is the first row of a new page, and that page had to
++    // grow its grapheme memory to hold it.
++    try testing.expect(tracked.node != s.pages.first.?);
++    try testing.expectEqual(@as(usize, 0), tracked.y);
++    try testing.expect(tracked.node.capacity().grapheme_bytes > 4096);
++
++    // The row kept its graphemes and the last cell its link.
++    const page = tracked.node.page();
++    const rac = tracked.rowAndCell();
++    try testing.expectEqual(@as(u21, 'b'), rac.cell.codepoint());
++    try testing.expect(rac.cell.hyperlink);
++    for (lens, 0..) |len, x| {
++        const cell = &page.getCells(rac.row)[x];
++        try testing.expectEqualSlices(
++            u21,
++            cps[0 .. len * 4],
++            page.lookupGrapheme(cell).?,
++        );
++    }
++}
++
+ test "PageList resize grow cols with unwrap fixes viewport pin" {
+     // Regression test: after resize/reflow, the viewport pin can end up at a
+     // position where pin.y + rows > total_rows, causing getBottomRight to panic.
+@@ -20175,6 +20703,23 @@ test "PageList split single row page returns OutOfSpace" {
+     try testing.expectError(error.OutOfSpace, result);
+ }
+ 
++test "PageList split keeps the page dirty flag" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    for ([_]bool{ false, true }) |dirty| {
++        var s = try init(alloc, .{ .cols = 10, .rows = 10, .max_size = 0 });
++        defer s.deinit();
++
++        // A dirty page means that all of its rows are dirty, so the
++        // rows that move to the new page have to stay dirty.
++        s.pages.first.?.page().dirty = dirty;
++        try s.split(.{ .node = s.pages.first.?, .y = 5, .x = 0 });
++        try testing.expectEqual(dirty, s.pages.first.?.page().dirty);
++        try testing.expectEqual(dirty, s.pages.first.?.next.?.page().dirty);
++    }
++}
++
+ test "PageList split moves tracked pins" {
+     const testing = std.testing;
+     const alloc = testing.allocator;
+@@ -20860,3 +21405,177 @@ test "PageList memory pool fast path does not allocate" {
+     try testing.expectEqual(extra.len, counting.allocations);
+     try testing.expectEqual(0, counting.deallocations);
+ }
++
++test "PageList increaseCapacity when graphemes pack worse in row order" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
++    defer s.deinit();
++
++    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
++    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
++        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
++    }
++    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
++
++    // Chunks per cell, left to right: 13 16 13 16 13 16 13 16 12.
++    // That is 128 chunks. An allocation cannot span two bitmap words.
++    const cps: [64]u21 = @splat(0x301);
++    const lens = [9]usize{ 52, 64, 52, 64, 52, 64, 52, 64, 48 };
++
++    // Set the four 16-chunk cells first, so they fill the first word,
++    // and the rest fill the second. Everything fits.
++    const order = [9]usize{ 1, 3, 5, 7, 0, 2, 4, 6, 8 };
++    const page = s.pages.first.?.page();
++    for (order) |x| {
++        const rac = page.getRowAndCell(x, 0);
++        rac.cell.* = .{
++            .content_tag = .codepoint,
++            .content = .{ .codepoint = .{ .data = 'a' } },
++        };
++        try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
++    }
++
++    // Growing another dimension clones the cells left to right. Each
++    // word then ends with 6 free chunks and the last cell needs 12, so
++    // the clone also has to grow the grapheme memory.
++    const old_styles = s.pages.first.?.capacity().styles;
++    const node = try s.increaseCapacity(s.pages.first.?, .styles);
++    try testing.expect(node.capacity().styles > old_styles);
++    try testing.expect(node.capacity().grapheme_bytes > 2048);
++
++    // Every cell kept its graphemes.
++    const new_page = node.page();
++    for (lens, 0..) |len, x| {
++        const rac = new_page.getRowAndCell(x, 0);
++        try testing.expectEqualSlices(
++            u21,
++            cps[0..len],
++            new_page.lookupGrapheme(rac.cell).?,
++        );
++    }
++}
++
++test "PageList resize (no reflow) more cols when graphemes pack worse in row order" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
++    defer s.deinit();
++
++    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
++    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
++        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
++    }
++    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
++
++    // Same layout as "PageList increaseCapacity when graphemes pack
++    // worse in row order": fits as written, not in cell order.
++    const cps: [64]u21 = @splat(0x301);
++    const lens = [9]usize{ 52, 64, 52, 64, 52, 64, 52, 64, 48 };
++    const order = [9]usize{ 1, 3, 5, 7, 0, 2, 4, 6, 8 };
++    {
++        const page = s.pages.first.?.page();
++        for (order) |x| {
++            const rac = page.getRowAndCell(x, 0);
++            rac.cell.* = .{
++                .content_tag = .codepoint,
++                .content = .{ .codepoint = .{ .data = 'a' } },
++            };
++            try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
++        }
++    }
++
++    // Wider than the page's column capacity, so every row is cloned
++    // into a new page.
++    try testing.expect(s.pages.first.?.capacity().cols < 300);
++    try s.resize(.{ .cols = 300, .reflow = false });
++    try testing.expectEqual(300, s.cols);
++    try testing.expectEqual(2, s.totalRows());
++
++    // The row doesn't fit an empty page of the old grapheme capacity,
++    // so the new page has more.
++    try testing.expect(s.pages.first == s.pages.last);
++    try testing.expect(s.pages.first.?.capacity().grapheme_bytes > 2048);
++
++    // Every cell kept its graphemes.
++    const new_page = s.pages.first.?.page();
++    for (lens, 0..) |len, x| {
++        const rac = new_page.getRowAndCell(x, 0);
++        try testing.expectEqualSlices(
++            u21,
++            cps[0..len],
++            new_page.lookupGrapheme(rac.cell).?,
++        );
++    }
++}
++
++test "PageList resize (no reflow) more cols when a later row fails to clone" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
++    defer s.deinit();
++
++    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
++    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
++        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
++    }
++    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
++
++    // Row 1 holds chunks 13 16 13 16 13 16 13 16, written 16s first so
++    // they fill the first word. Row 0 holds one 12-chunk cell, written
++    // last. That is 128 chunks. Cloned in row order, row 0 fits and the
++    // last cell of row 1 does not.
++    const cps: [64]u21 = @splat(0x301);
++    const lens = [8]usize{ 52, 64, 52, 64, 52, 64, 52, 64 };
++    const order = [8]usize{ 1, 3, 5, 7, 0, 2, 4, 6 };
++    {
++        const page = s.pages.first.?.page();
++        for (order) |x| {
++            const rac = page.getRowAndCell(x, 1);
++            rac.cell.* = .{
++                .content_tag = .codepoint,
++                .content = .{ .codepoint = .{ .data = 'a' } },
++            };
++            try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
++        }
++        const rac = page.getRowAndCell(0, 0);
++        rac.cell.* = .{
++            .content_tag = .codepoint,
++            .content = .{ .codepoint = .{ .data = 'a' } },
++        };
++        try page.setGraphemes(rac.row, rac.cell, cps[0..48]);
++    }
++
++    try testing.expect(s.pages.first.?.capacity().cols < 300);
++    try s.resize(.{ .cols = 300, .reflow = false });
++    try testing.expectEqual(300, s.cols);
++    try testing.expectEqual(2, s.totalRows());
++
++    // Every cell kept its graphemes, and no page holds graphemes
++    // outside its rows.
++    var graphemes: usize = 0;
++    var node_it = s.pages.first;
++    while (node_it) |node| : (node_it = node.next) {
++        graphemes += node.page().graphemeCount();
++    }
++    try testing.expectEqual(9, graphemes);
++    {
++        const p = s.pin(.{ .active = .{ .x = 0, .y = 0 } }).?;
++        try testing.expectEqualSlices(
++            u21,
++            cps[0..48],
++            p.node.page().lookupGrapheme(p.rowAndCell().cell).?,
++        );
++    }
++    for (lens, 0..) |len, x| {
++        const p = s.pin(.{ .active = .{ .x = @intCast(x), .y = 1 } }).?;
++        try testing.expectEqualSlices(
++            u21,
++            cps[0..len],
++            p.node.page().lookupGrapheme(p.rowAndCell().cell).?,
++        );
++    }
++}
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index 0fd0167..5f41970 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -730,27 +730,31 @@ fn cursorPageReplaced(self: *Screen) void {
+     self.cursorReload();
+ }
+ 
+-/// Clone the cells in columns [x_start, x_end) of a source row into
+-/// the row at `dst_y` of the given node's page, increasing the node's
+-/// capacity as necessary to fit the managed memory (styles,
+-/// hyperlinks, etc.) of the copied cells.
++/// Copy the cells in columns [x_start, x_end) of a row from another
++/// page into row `dst_y` of the given node. This always succeeds,
++/// because callers are in the middle of moving rows and can't undo
++/// that.
+ ///
+-/// This is the Screen-level analog of PageList.cloneRowGrowCapacity:
+-/// capacity increases are routed through Screen.increaseCapacity so
+-/// that the cursor's style/hyperlink references are migrated when the
+-/// destination node is the cursor's page.
++/// This is PageList.cloneRowGrowCapacity for part of a row, and it
++/// makes room the same way: grow the page, then split it, then leave
++/// out what doesn't fit. Growing and splitting go through Screen, so
++/// the cursor's style and hyperlink follow the cursor when the
++/// destination is the cursor's page.
+ ///
+-/// Since increasing capacity replaces the node in the page list, the
+-/// (possibly replaced) node is returned and the caller must use it in
+-/// place of the old node. Tracked pins are updated automatically. The
+-/// source must NOT be on the given node since the node's page memory
+-/// may be freed on capacity increase.
++/// Returns the node that holds the row afterwards, which the caller
++/// must use in place of `node`. After a split the row may also have
++/// a new index in that node. Tracked pins are updated automatically,
++/// so track a pin on the row if you need to find it again:
+ ///
+-/// Callers use this mid-mutation (after rows have been rotated or
+-/// shifted), so a failure can't be propagated without leaving the
+-/// page list half-mutated (and corrupt). If the capacity can't be
+-/// increased (system OOM or the page is already at max capacity),
+-/// this panics: a crash is better than corruption.
++/// ```zig
++/// const pin = try self.pages.trackPin(.{ .node = node, .y = y });
++/// defer self.pages.untrackPin(pin);
++/// _ = self.clonePartialRowGrowCapacity(node, y, src_page, src_row, 0, cols);
++/// // The row is now at pin.node and pin.y.
++/// ```
++///
++/// The source must NOT be on `node`, since growing frees that page's
++/// memory.
+ pub fn clonePartialRowGrowCapacity(
+     self: *Screen,
+     node: *PageList.List.Node,
+@@ -763,32 +767,60 @@ pub fn clonePartialRowGrowCapacity(
+     assert(src_page != node.page());
+ 
+     var current = node;
++    var y = dst_y;
+     while (true) {
+         const cur_page: *Page = current.page();
+-        const cur_rows = cur_page.rows.ptr(cur_page.memory.ptr);
++        const cur_row = &cur_page.rows.ptr(cur_page.memory.ptr)[y];
+         cur_page.clonePartialRowFrom(
+             src_page,
+-            &cur_rows[dst_y],
++            cur_row,
+             src_row,
+             x_start,
+             x_end,
+         ) catch |err| {
+-            // Adjust our page capacity to make room for what we
+-            // didn't have space for and retry the copy.
++            // Make room for what didn't fit and retry the copy.
+             current = self.increaseCapacity(
+                 current,
+                 PageList.IncreaseCapacity.forCloneError(err),
+-            ) catch |e| switch (e) {
+-                // We can't gracefully recover from either of these
+-                // here: our callers have already rotated or shifted
+-                // rows, so returning an error would leave the page
+-                // list half-mutated (and corrupt), so a crash is
+-                // better.
+-                error.OutOfMemory,
+-                => @panic("increaseCapacity system allocator OOM"),
+-
+-                error.OutOfSpace,
+-                => @panic("increaseCapacity OutOfSpace"),
++            ) catch |grow_err| {
++                split: {
++                    // OutOfSpace means the page is at its maximum
++                    // size. Anything else is an allocation failure,
++                    // which a split can't fix.
++                    if (grow_err != error.OutOfSpace) break :split;
++
++                    // The split can move the cursor's row. Its style
++                    // and hyperlink then move with it, and adding
++                    // them can replace a page again. A tracked pin
++                    // on our row follows all of that.
++                    const pin = self.pages.trackPin(.{
++                        .node = current,
++                        .y = @intCast(y),
++                    }) catch break :split;
++                    defer self.pages.untrackPin(pin);
++                    self.split(.{
++                        .node = current,
++                        .y = current.rows() / 2,
++                    }) catch break :split;
++                    current = pin.node;
++                    y = pin.y;
++                    continue;
++                }
++
++                // Last resort: keep the row's text and whatever
++                // else fits.
++                log.warn(
++                    "row copy dropped managed memory that did not fit err={}",
++                    .{grow_err},
++                );
++                cur_page.clonePartialRowFromLossy(
++                    src_page,
++                    cur_row,
++                    src_row,
++                    x_start,
++                    x_end,
++                );
++                return current;
+             };
+ 
+             continue;
+@@ -1248,13 +1280,17 @@ fn cursorScrollAboveRotate(
+             fastmem.rotateOnceR(Row, cur_rows[0..cur_page.size.rows]);
+         }
+ 
++        // Mark dirty on the page, since we are dirtying all rows with this.
++        // This comes before the copy: if the copy splits the page, the
++        // split passes the flag on to the new page.
++        current.page().dirty = true;
++
+         // Copy the last row of the previous page to the top of current.
+-        // If the current page doesn't have enough capacity for the
+-        // managed memory of the copied row (styles, hyperlinks, etc.)
+-        // then its capacity is increased and the copy retried, which
+-        // may replace `current` in the page list. Our loop condition
+-        // guarantees `current` is never the cursor page, and `prev` is
+-        // unaffected by the replacement.
++        // Making room for the row's managed memory (styles, hyperlinks,
++        // etc.) may replace or split `current`, so we take the returned
++        // node. A split leaves row 0 on its first half, which is still
++        // the node right after `prev`. Our loop condition guarantees
++        // `current` is never the cursor page, and `prev` is unaffected.
+         {
+             const prev_page = prev.page();
+             const prev_rows = prev_page.rows.ptr(prev_page.memory.ptr);
+@@ -1267,9 +1303,6 @@ fn cursorScrollAboveRotate(
+                 self.pages.cols,
+             );
+         }
+-
+-        // Mark dirty on the page, since we are dirtying all rows with this.
+-        current.page().dirty = true;
+     }
+ 
+     // Our current is our cursor page, we need to rotate down from
+@@ -2709,17 +2742,31 @@ fn splitForCapacity(
+         pin.node.rows(),
+     )).total_size;
+ 
+-    // We need to track the old cursor pin because if our split
+-    // moves the cursor pin we need to update our accounting.
+-    const old_cursor = self.cursor.page_pin.*;
+-
+     // If our bytes above are less than bytes below, we move the pin
+     // to split down one since splitting includes the pinned row in
+     // the new node.
+-    try self.pages.split(if (bytes_above < bytes_below)
++    try self.split(if (bytes_above < bytes_below)
+         pin.down(1) orelse pin
+     else
+         pin);
++}
++
++/// Split a page like PageList.split and keep the cursor valid.
++///
++/// A cursor with a style or hyperlink holds a reference to it in the
++/// cursor's page. If the split moves the cursor's row to the new page,
++/// this moves those references with it and updates the cursor's cached
++/// row and cell. Always split through this function when the page may
++/// be the cursor's page.
++fn split(
++    self: *Screen,
++    pin: Pin,
++) PageList.SplitError!void {
++    // We need to track the old cursor pin because if our split
++    // moves the cursor pin we need to update our accounting.
++    const old_cursor = self.cursor.page_pin.*;
++
++    try self.pages.split(pin);
+ 
+     // Cursor didn't change nodes, we're done.
+     if (self.cursor.page_pin.node == old_cursor.node) return;
+@@ -2728,12 +2775,17 @@ fn splitForCapacity(
+     // cursorChangePin to move to the new pin. The old node is guaranteed
+     // to still exist, just not the row.
+     //
+-    // Note that page_row and all that will be invalid, it points to the
+-    // new node, but at the time of writing this we don't need any of that
+-    // to be right in cursorChangePin.
++    // Note that page_row and page_cell are stale until we reload them
++    // below. cursorChangePin doesn't need them to be right.
+     const new_cursor = self.cursor.page_pin.*;
+     self.cursor.page_pin.* = old_cursor;
+     self.cursorChangePin(new_cursor);
++
++    // The cached row and cell still point into the old page, and
++    // cursorChangePin doesn't update them.
++    const page_rac = self.cursor.page_pin.rowAndCell();
++    self.cursor.page_row = page_rac.row;
++    self.cursor.page_cell = page_rac.cell;
+ }
+ 
+ /// Append a grapheme to the given cell within the current cursor row.
+@@ -11641,6 +11693,26 @@ test "Screen: cursorSetHyperlink OOM + URI too large for string alloc" {
+     try testing.expect(base_string_bytes < s.cursor.page_pin.node.capacity().string_bytes);
+ }
+ 
++test "Screen: startHyperlink URI larger than the string alloc" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 80, .rows = 24, .max_scrollback_bytes = 0 });
++    defer s.deinit();
++
++    // One byte more than a standard page's strings hold, so the page
++    // has to grow before the URI fits.
++    const uri: [pagepkg.std_capacity.string_bytes + 1]u8 = @splat('a');
++    try s.startHyperlink(&uri, null);
++
++    const page = s.cursor.page_pin.node.page();
++    try testing.expect(page.capacity.string_bytes > pagepkg.std_capacity.string_bytes);
++    try testing.expectEqual(1, page.hyperlink_set.count());
++    const entry = page.hyperlink_set.get(page.memory, s.cursor.hyperlink_id);
++    try testing.expectEqualStrings(&uri, entry.uri.slice(page.memory));
++}
++
+ test "Screen: increaseCapacity cursor style ref count preserved" {
+     const testing = std.testing;
+     const alloc = testing.allocator;
+@@ -12075,6 +12147,11 @@ test "Screen setAttribute splits page on OutOfSpace at max styles" {
+     // The cursor should have a valid non-default style_id
+     try testing.expect(s.cursor.style_id != style.default_id);
+ 
++    // The cached row and cell should match the cursor's pin
++    const page_rac = s.cursor.page_pin.rowAndCell();
++    try testing.expect(s.cursor.page_row == page_rac.row);
++    try testing.expect(s.cursor.page_cell == page_rac.cell);
++
+     // The page should have been split
+     const page_was_split = s.cursor.page_pin.node != node_before_set or
+         node_before_set.next != null or
+diff --git a/src/terminal/Terminal.zig b/src/terminal/Terminal.zig
+index 8b2db56..06b8da0 100644
+--- a/src/terminal/Terminal.zig
++++ b/src/terminal/Terminal.zig
+@@ -3159,11 +3159,11 @@ pub fn insertLines(self: *Terminal, count: usize) void {
+             // If our page doesn't match, then we need to do a copy from
+             // one page to another. This is the slow path.
+             if (src_p.node != dst_p.node) {
+-                // The copy may replace the destination node in order
+-                // to increase its capacity. Our pins are tracked so
+-                // they update automatically; we can discard the
+-                // replacement because the remainder of this iteration
+-                // only accesses rows through the pins.
++                // The copy may replace or split the destination node
++                // to make room. Our pins are tracked, so they update
++                // automatically. We can discard the result because
++                // the remainder of this iteration only accesses rows
++                // through the pins.
+                 _ = self.screens.active.clonePartialRowGrowCapacity(
+                     dst_p.node,
+                     dst_p.y,
+@@ -3327,11 +3327,11 @@ pub fn deleteLines(self: *Terminal, count: usize) void {
+             // If our page doesn't match, then we need to do a copy from
+             // one page to another. This is the slow path.
+             if (src_p.node != dst_p.node) {
+-                // The copy may replace the destination node in order
+-                // to increase its capacity. Our pins are tracked so
+-                // they update automatically; we can discard the
+-                // replacement because the remainder of this iteration
+-                // only accesses rows through the pins.
++                // The copy may replace or split the destination node
++                // to make room. Our pins are tracked, so they update
++                // automatically. We can discard the result because
++                // the remainder of this iteration only accesses rows
++                // through the pins.
+                 _ = self.screens.active.clonePartialRowGrowCapacity(
+                     dst_p.node,
+                     dst_p.y,
+@@ -17549,3 +17549,198 @@ test "Terminal: eraseDisplay complete at prompt not on last row scrolls" {
+ 
+     try testing.expect(t.screens.active.pages.total_rows > t.screens.active.pages.rows);
+ }
++
++test "Terminal: row shift into a page with a full hyperlink set" {
++    const alloc = testing.allocator;
++
++    // Each case moves a row of 80 new hyperlinks across a page boundary
++    // into a page whose hyperlink set is full and can't grow.
++    const Case = struct {
++        // The VT sequence that shifts the rows.
++        seq: []const u8,
++
++        // Which page is full. The row with the new links is on the
++        // other side of the boundary and moves onto the full page.
++        full: enum { above, below },
++
++        // How many rows down the screen the row with the new links moves.
++        move: i2,
++
++        // No scrollback and a screen taller than one page.
++        tall: bool = false,
++
++        // The active row that the shift discards, if it has links.
++        discard_y: ?size.CellCountInt = null,
++    };
++    for ([_]Case{
++        // Terminal.deleteLines: delete the top line.
++        .{ .seq = "\x1b[1;1H\x1b[M", .full = .above, .move = -1 },
++        // PageList.eraseRowBounded: scroll a region that starts on
++        // the second line.
++        .{ .seq = "\x1b[2;24r\x1b[24;1H\n", .full = .above, .move = -1 },
++        // PageList.eraseRow: scroll a screen that has no scrollback.
++        .{ .seq = "\x1b[S", .full = .above, .move = -1, .tall = true },
++        // Terminal.insertLines: insert a line at the top.
++        .{ .seq = "\x1b[1;1H\x1b[L", .full = .below, .move = 1, .discard_y = 23 },
++        // Screen.cursorScrollAboveRotate: scroll a region that starts
++        // on the top line. The rows above it go to the scrollback, so
++        // the row keeps its place on the screen.
++        .{ .seq = "\x1b[1;2r\x1b[2;1H\n", .full = .below, .move = 0 },
++    }) |case| {
++        // A tall screen has ten rows more than fit on one page.
++        const page_rows = (try pagepkg.std_capacity.adjust(.{ .cols = 80 })).rows;
++        var t = try init(testing.io, alloc, .{
++            .cols = 80,
++            .rows = if (case.tall) page_rows + 10 else 24,
++            .max_scrollback_bytes = if (case.tall) 0 else null,
++        });
++        defer t.deinit(alloc);
++        var s = t.vtStream();
++        defer s.deinit();
++        const pages = &t.screens.active.pages;
++        var buf: [64]u8 = undefined;
++
++        // The page above the boundary comes first in the output.
++        const Step = enum { fill, new };
++        const steps: [2]Step = switch (case.full) {
++            .above => .{ .fill, .new },
++            .below => .{ .new, .fill },
++        };
++        for (steps) |step| switch (step) {
++            // Fill the hyperlink set of the cursor's page, one link
++            // per cell, until it can't take another.
++            .fill => {
++                // Leave the top row of a tall screen blank, because
++                // the scroll discards it.
++                if (case.tall) s.nextSlice("\x1b[2;1H");
++
++                // Debug builds check the whole page after every
++                // write, which is slow here, so pause the checks.
++                // Growing the page makes a new page to pause.
++                var paused: ?*Page = null;
++                defer if (paused) |page| page.pauseIntegrityChecks(false);
++
++                var n: usize = 0;
++                while (true) : (n += 1) {
++                    const page = t.screens.active.cursor.page_pin.node.page();
++                    if (paused != page) {
++                        page.pauseIntegrityChecks(true);
++                        paused = page;
++                    }
++                    if (page.capacity.hyperlink_bytes == std.math.maxInt(size.HyperlinkCountInt) and
++                        page.hyperlink_set.count() + 1 == page.hyperlink_set.layout.cap) break;
++
++                    // The set has to fill before the page runs out
++                    // of cells, or this would never end.
++                    try testing.expect(n < @as(usize, page_rows) * 80);
++                    s.nextSlice(try std.fmt.bufPrint(
++                        &buf,
++                        "\x1b]8;;http://old/{d}\x1b\\o",
++                        .{n},
++                    ));
++                    s.nextSlice("\x1b]8;;\x1b\\");
++                }
++
++                // Below the boundary the cursor stays on its row, so
++                // that three rows of the first page remain active.
++                if (case.full == .above) s.nextSlice("\r\n");
++            },
++
++            // Print a row of new links next to the page boundary.
++            .new => {
++                if (case.tall) {
++                    s.nextSlice(try std.fmt.bufPrint(
++                        &buf,
++                        "\x1b[{d};1H",
++                        .{pages.pages.first.?.rows() + 1},
++                    ));
++                } else {
++                    // Blank rows until the cursor is on the first row
++                    // of a second page, again without the slow checks.
++                    {
++                        const page = pages.pages.first.?.page();
++                        page.pauseIntegrityChecks(true);
++                        defer page.pauseIntegrityChecks(false);
++                        while (pages.pages.first.?.next == null) s.nextSlice("\r\n");
++                    }
++                    if (case.full == .below) s.nextSlice("\x1b[1A");
++                }
++                for (0..80) |x| s.nextSlice(try std.fmt.bufPrint(
++                    &buf,
++                    "\x1b]8;;http://new/{d}\x1b\\n",
++                    .{x},
++                ));
++                s.nextSlice("\x1b]8;;\x1b\\\r\n");
++            },
++        };
++        try testing.expect(pages.pages.first.?.next != null);
++        try testing.expect(pages.pages.first.?.next.?.next == null);
++
++        // The row with the new links is next to the page boundary
++        // and inside the active area.
++        const first_rows = pages.pages.first.?.rows();
++        const src: PageList.Pin = .{
++            .node = switch (case.full) {
++                .above => pages.pages.last.?,
++                .below => pages.pages.first.?,
++            },
++            .y = switch (case.full) {
++                .above => 0,
++                .below => first_rows - 1,
++            },
++        };
++        const src_y = pages.pointFromPin(.active, src).?.active.y;
++        try testing.expect(src_y >= 2);
++        const link_cells_before = cells: {
++            var count: usize = 0;
++            var node_ = pages.pages.first;
++            while (node_) |node| : (node_ = node.next) count += node.page().hyperlinkCount();
++            if (case.discard_y) |y| for (0..80) |x| {
++                if (pages.getCell(.{ .active = .{
++                    .x = @intCast(x),
++                    .y = y,
++                } }).?.cell.hyperlink) count -= 1;
++            };
++            break :cells count;
++        };
++
++        // A cursor style has to follow the cursor if its row changes page.
++        s.nextSlice("\x1b[1m");
++        s.nextSlice(case.seq);
++        try testing.expect(t.screens.active.cursor.style.flags.bold);
++        try testing.expect(t.screens.active.cursor.style_id != style.default_id);
++        t.screens.active.assertIntegrity();
++
++        // The full page was split to make room.
++        try testing.expectEqual(3, pages.totalPages());
++
++        // The row left its page and kept every one of its links.
++        const dst_y: size.CellCountInt = @intCast(@as(isize, src_y) + case.move);
++        for (0..80) |x| {
++            const list_cell = pages.getCell(.{ .active = .{
++                .x = @intCast(x),
++                .y = dst_y,
++            } }).?;
++            try testing.expect(list_cell.node != src.node);
++            try testing.expectEqual(@as(u21, 'n'), list_cell.cell.content.codepoint.data);
++            try testing.expect(list_cell.cell.hyperlink);
++            const page = list_cell.node.page();
++            const id = page.lookupHyperlink(list_cell.cell).?;
++            const link = page.hyperlink_set.get(page.memory, id);
++            try testing.expectEqualStrings(
++                try std.fmt.bufPrint(&buf, "http://new/{d}", .{x}),
++                link.uri.slice(page.memory),
++            );
++        }
++
++        // No other link was lost.
++        var link_cells: usize = 0;
++        var node_ = pages.pages.first;
++        while (node_) |node| : (node_ = node.next) {
++            const page = node.page();
++            try page.verifyIntegrity(alloc);
++            link_cells += page.hyperlinkCount();
++        }
++        try testing.expectEqual(link_cells_before, link_cells);
++    }
++}
+diff --git a/src/terminal/bitmap_allocator.zig b/src/terminal/bitmap_allocator.zig
+index eed0bdd..695b1bd 100644
+--- a/src/terminal/bitmap_allocator.zig
++++ b/src/terminal/bitmap_allocator.zig
+@@ -317,6 +317,10 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
+                 rem -= 64;
+             }
+ 
++            // The span needs chunks from a bitmap past the last one. A span
++            // that starts later would end even further out, so nothing fits.
++            if (i >= bitmaps.len) return null;
++
+             // If the number of available chunks at the start of this bitmap
+             // is less than the remaining required, we have to try again.
+             if (@ctz(bitmaps[i]) < rem) continue;
+@@ -484,6 +488,27 @@ test "findFreeChunks larger than 64 chunks exact" {
+     try testing.expectEqual(@as(usize, 0), idx);
+ }
+ 
++test "findFreeChunks larger than 64 chunks past the end" {
++    const testing = std.testing;
++
++    // Every span here needs chunks from a bitmap past the last one.
++    const cases = [_]struct { bitmaps: []const u64, n: usize }{
++        .{ .bitmaps = &.{(1 << 54) - 1}, .n = 65 },
++        .{ .bitmaps = &.{0}, .n = 65 },
++        .{ .bitmaps = &.{0}, .n = 128 },
++        .{ .bitmaps = &.{ 0, 0 }, .n = 129 },
++        .{ .bitmaps = &.{ 0, 0 }, .n = 192 },
++        .{ .bitmaps = &.{ (1 << 54) - 1, 0 }, .n = 75 },
++    };
++    for (cases) |case| {
++        var buf: [2]u64 = undefined;
++        const bitmaps = buf[0..case.bitmaps.len];
++        @memcpy(bitmaps, case.bitmaps);
++        try testing.expect(findFreeChunks(bitmaps, case.n) == null);
++        try testing.expectEqualSlices(u64, case.bitmaps, bitmaps);
++    }
++}
++
+ test "BitmapAllocator layout" {
+     const Alloc = BitmapAllocator(4);
+     const cap = 64 * 4;
+diff --git a/src/terminal/page.zig b/src/terminal/page.zig
+index 48d405b..b035b66 100644
+--- a/src/terminal/page.zig
++++ b/src/terminal/page.zig
+@@ -867,6 +867,67 @@ pub const Page = struct {
+         src_row: *const Row,
+         x_start: usize,
+         x_end_req: usize,
++    ) CloneFromError!void {
++        return self.clonePartialRowFromMode(
++            .strict,
++            other,
++            dst_row,
++            src_row,
++            x_start,
++            x_end_req,
++        );
++    }
++
++    /// Like clonePartialRowFrom, but it always succeeds.
++    ///
++    /// If this page has no room for a cell's grapheme, hyperlink, or
++    /// style, that one item is left out. The cell keeps its base
++    /// character and everything else that fits.
++    ///
++    /// Use this only when the page can't be given more room and you
++    /// can't return an error. Try the exact copy first:
++    ///
++    /// ```zig
++    /// page.clonePartialRowFrom(src, dst_row, src_row, 0, cols) catch {
++    ///     // Growing and splitting the page have both failed.
++    ///     page.clonePartialRowFromLossy(src, dst_row, src_row, 0, cols);
++    /// };
++    /// ```
++    ///
++    /// The source must be a different page.
++    pub fn clonePartialRowFromLossy(
++        self: *Page,
++        other: *const Page,
++        dst_row: *Row,
++        src_row: *const Row,
++        x_start: usize,
++        x_end_req: usize,
++    ) void {
++        assert(other != self);
++        self.clonePartialRowFromMode(
++            .lossy,
++            other,
++            dst_row,
++            src_row,
++            x_start,
++            x_end_req,
++        ) catch unreachable;
++    }
++
++    /// The shared body of clonePartialRowFrom and clonePartialRowFromLossy.
++    ///
++    /// The mode decides what happens when an item doesn't fit in this
++    /// page. `.strict` stops and returns the error that says which
++    /// capacity to grow. `.lossy` leaves the item out and continues,
++    /// so it never returns an error.
++    fn clonePartialRowFromMode(
++        self: *Page,
++        comptime mode: enum { strict, lossy },
++        other: *const Page,
++        dst_row: *Row,
++        src_row: *const Row,
++        x_start: usize,
++        x_end_req: usize,
+     ) CloneFromError!void {
+         // This whole operation breaks integrity until the end.
+         self.pauseIntegrityChecks(true);
+@@ -929,7 +990,8 @@ pub const Page = struct {
+ 
+                 // Reset any managed memory markers on the cell so that we don't
+                 // hit an integrity check if we have to return an error because
+-                // the page can't fit the new memory.
++                // the page can't fit the new memory. In lossy mode, this is
++                // also what the cell keeps for an item that doesn't fit.
+                 dst_cell.hyperlink = false;
+                 dst_cell.style_id = stylepkg.default_id;
+                 if (dst_cell.content_tag == .codepoint_grapheme) {
+@@ -942,7 +1004,9 @@ pub const Page = struct {
+ 
+                     // Safe to use setGraphemes because we cleared all
+                     // managed memory for our destination cell range.
+-                    try self.setGraphemes(dst_row, dst_cell, cps);
++                    self.setGraphemes(dst_row, dst_cell, cps) catch |e| {
++                        if (mode == .strict) return e;
++                    };
+                 }
+                 if (src_cell.hyperlink) hyperlink: {
+                     const id = other.lookupHyperlink(src_cell).?;
+@@ -961,6 +1025,7 @@ pub const Page = struct {
+                     // a hyperlink then we have to return an error.
+                     if (self.hyperlinkCount() >= self.hyperlinkCapacity()) {
+                         // The hyperlink map capacity needs to be increased.
++                        if (mode == .lossy) break :hyperlink;
+                         return error.HyperlinkMapOutOfMemory;
+                     }
+ 
+@@ -985,6 +1050,7 @@ pub const Page = struct {
+                         const dst_link = other_link.dupe(other, self) catch |e| {
+                             comptime assert(@TypeOf(e) == error{OutOfMemory});
+                             // The string alloc capacity needs to be increased.
++                            if (mode == .lossy) break :hyperlink;
+                             return error.StringAllocOutOfMemory;
+                         };
+ 
+@@ -999,12 +1065,18 @@ pub const Page = struct {
+                             dst_link,
+                             id,
+                             .{ .page = self },
+-                        ) catch |e| switch (e) {
+-                            // The hyperlink set capacity needs to be increased.
+-                            error.OutOfMemory => return error.HyperlinkSetOutOfMemory,
+-
+-                            // The hyperlink set needs to be rehashed.
+-                            error.NeedsRehash => return error.HyperlinkSetNeedsRehash,
++                        ) catch |e| {
++                            // The set didn't take the link, so nothing
++                            // else will free the strings we just copied.
++                            dst_link.free(self);
++                            if (mode == .lossy) break :hyperlink;
++                            switch (e) {
++                                // The hyperlink set capacity needs to be increased.
++                                error.OutOfMemory => return error.HyperlinkSetOutOfMemory,
++
++                                // The hyperlink set needs to be rehashed.
++                                error.NeedsRehash => return error.HyperlinkSetNeedsRehash,
++                            }
+                         } orelse id;
+                     };
+ 
+@@ -1028,12 +1100,15 @@ pub const Page = struct {
+                         self.memory,
+                         other_style.*,
+                         src_cell.style_id,
+-                    ) catch |e| switch (e) {
+-                        // The style set capacity needs to be increased.
+-                        error.OutOfMemory => return error.StyleSetOutOfMemory,
+-
+-                        // The style set needs to be rehashed.
+-                        error.NeedsRehash => return error.StyleSetNeedsRehash,
++                    ) catch |e| {
++                        if (mode == .lossy) break :style;
++                        switch (e) {
++                            // The style set capacity needs to be increased.
++                            error.OutOfMemory => return error.StyleSetOutOfMemory,
++
++                            // The style set needs to be rehashed.
++                            error.NeedsRehash => return error.StyleSetNeedsRehash,
++                        }
+                     } orelse src_cell.style_id;
+                 }
+                 if (comptime build_options.kitty_graphics) {
+@@ -3562,6 +3637,202 @@ test "Page cloneRowFrom partial" {
+     }
+ }
+ 
++test "Page cloneRowFrom frees the link strings when the hyperlink set is full" {
++    var page = try Page.init(.{
++        .cols = 20,
++        .rows = 1,
++        .hyperlink_bytes = 64 * @sizeOf(hyperlink.Set.Item),
++        .string_bytes = 1024,
++    });
++    defer page.deinit();
++
++    // One link per cell. Every URI is the same length, so each link
++    // uses the same amount of string memory.
++    var uri_buf: [32]u8 = undefined;
++    for (0..page.size.cols) |x| {
++        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.com/{d:0>2}", .{x});
++        const id = try page.insertHyperlink(.{ .id = .{ .implicit = @intCast(x) }, .uri = uri });
++        const rac = page.getRowAndCell(x, 0);
++        rac.cell.* = .init('x');
++        try page.setHyperlink(rac.row, rac.cell, id);
++    }
++    const link_bytes = page.string_alloc.usedBytes(page.memory) / page.size.cols;
++
++    // The destination has room for every string but not for every link.
++    var page2 = try Page.init(.{
++        .cols = 20,
++        .rows = 1,
++        .hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item),
++        .string_bytes = 1024,
++    });
++    defer page2.deinit();
++    try testing.expect(page2.hyperlink_set.layout.cap <= page.size.cols);
++    try testing.expectError(error.HyperlinkSetOutOfMemory, page2.cloneRowFrom(
++        &page,
++        page2.getRow(0),
++        page.getRow(0),
++    ));
++
++    // The only strings left are those of the links that fit.
++    try testing.expectEqual(
++        page2.hyperlink_set.count() * link_bytes,
++        page2.string_alloc.usedBytes(page2.memory),
++    );
++}
++
++test "Page clonePartialRowFromLossy drops only what doesn't fit" {
++    // Enough room for the source row below.
++    const roomy: Capacity = .{
++        .cols = 20,
++        .rows = 1,
++        .styles = 64,
++        .hyperlink_bytes = 64 * @sizeOf(hyperlink.Set.Item),
++        .string_bytes = 8192,
++        .grapheme_bytes = 64 * grapheme_chunk,
++    };
++    var page = try Page.init(roomy);
++    defer page.deinit();
++
++    // Every cell has its own style, hyperlink, and grapheme.
++    var uri_buf: [256]u8 = undefined;
++    for (0..page.size.cols) |x| {
++        const rac = page.getRowAndCell(x, 0);
++        rac.cell.* = .init(@intCast('A' + x));
++        rac.cell.style_id = try page.styles.add(page.memory, .{
++            .fg_color = .{ .palette = @intCast(x) },
++        });
++        rac.row.styled = true;
++        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.com/{d:0>200}", .{x});
++        const id = try page.insertHyperlink(.{ .id = .{ .implicit = @intCast(x) }, .uri = uri });
++        try page.setHyperlink(rac.row, rac.cell, id);
++        try page.appendGrapheme(rac.row, rac.cell, 0x0301);
++    }
++    try page.verifyIntegrity(testing.allocator);
++
++    // Each destination is `roomy` with one capacity made too small.
++    const Kind = enum { style, hyperlink, grapheme };
++    const Case = struct {
++        cap: Capacity,
++
++        // The error an exact copy fails with.
++        err: Page.CloneFromError,
++
++        // The kind of item that the small capacity runs out of.
++        short: Kind,
++    };
++    for ([_]Case{
++        .{
++            .cap = cap: {
++                var cap = roomy;
++                cap.styles = 8;
++                break :cap cap;
++            },
++            .err = error.StyleSetOutOfMemory,
++            .short = .style,
++        },
++        .{
++            .cap = cap: {
++                var cap = roomy;
++                cap.hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item);
++                break :cap cap;
++            },
++            .err = error.HyperlinkSetOutOfMemory,
++            .short = .hyperlink,
++        },
++        .{
++            .cap = cap: {
++                var cap = roomy;
++                cap.string_bytes = 1024;
++                break :cap cap;
++            },
++            .err = error.StringAllocOutOfMemory,
++            .short = .hyperlink,
++        },
++        .{
++            .cap = cap: {
++                var cap = roomy;
++                cap.grapheme_bytes = 8 * grapheme_chunk;
++                break :cap cap;
++            },
++            .err = error.GraphemeMapOutOfMemory,
++            .short = .grapheme,
++        },
++    }) |case| {
++        // An exact copy fails. It gets its own page because a failed
++        // copy uses up some of the room.
++        {
++            var strict = try Page.init(case.cap);
++            defer strict.deinit();
++            try testing.expectError(case.err, strict.cloneRowFrom(
++                &page,
++                strict.getRow(0),
++                page.getRow(0),
++            ));
++        }
++
++        var page2 = try Page.init(case.cap);
++        defer page2.deinit();
++        page2.clonePartialRowFromLossy(
++            &page,
++            page2.getRow(0),
++            page.getRow(0),
++            0,
++            page.size.cols,
++        );
++        try page2.verifyIntegrity(testing.allocator);
++
++        // Every cell keeps its text. Count the styles, links, and
++        // graphemes that were kept, and check they match the source.
++        var kept: std.EnumArray(Kind, usize) = .initFill(0);
++        for (0..page.size.cols) |x| {
++            const src = page.getRowAndCell(x, 0).cell;
++            const dst = page2.getRowAndCell(x, 0).cell;
++            try testing.expectEqual(src.content.codepoint.data, dst.content.codepoint.data);
++
++            if (dst.style_id != stylepkg.default_id) {
++                kept.getPtr(.style).* += 1;
++                try testing.expect(page.styles.get(page.memory, src.style_id).eql(
++                    page2.styles.get(page2.memory, dst.style_id).*,
++                ));
++            }
++            if (dst.hyperlink) {
++                kept.getPtr(.hyperlink).* += 1;
++                const src_link = page.hyperlink_set.get(page.memory, page.lookupHyperlink(src).?);
++                const dst_link = page2.hyperlink_set.get(page2.memory, page2.lookupHyperlink(dst).?);
++                try testing.expectEqualStrings(
++                    src_link.uri.slice(page.memory),
++                    dst_link.uri.slice(page2.memory),
++                );
++            }
++            if (dst.hasGrapheme()) {
++                kept.getPtr(.grapheme).* += 1;
++                try testing.expectEqualSlices(
++                    u21,
++                    page.lookupGrapheme(src).?,
++                    page2.lookupGrapheme(dst).?,
++                );
++            }
++        }
++
++        // Only the kind that ran out lost anything, and it kept
++        // what fit.
++        for (std.enums.values(Kind)) |kind| {
++            const n = kept.get(kind);
++            if (kind == case.short) {
++                try testing.expect(n > 0 and n < page.size.cols);
++            } else {
++                try testing.expectEqual(@as(usize, page.size.cols), n);
++            }
++        }
++
++        // The only strings left are those of the links that were kept.
++        try testing.expectEqual(
++            kept.get(.hyperlink) * (page.string_alloc.usedBytes(page.memory) / page.size.cols),
++            page2.string_alloc.usedBytes(page2.memory),
++        );
++    }
++}
++
+ test "Page cloneRowFrom partial grapheme in non-copied source region" {
+     var page = try Page.init(.{
+         .cols = 10,
+diff --git a/src/terminal/snapshot/page.zig b/src/terminal/snapshot/page.zig
+index 995d7d5..989a52d 100644
+--- a/src/terminal/snapshot/page.zig
++++ b/src/terminal/snapshot/page.zig
+@@ -1936,3 +1936,62 @@ test "decode ignores empty hyperlink strings" {
+         try std.testing.expectEqual(null, decoded.lookupHyperlink(cell));
+     }
+ }
++
++test "decode ignores a hyperlink URI larger than the string capacity" {
++    const header: Header = .{
++        .columns = 1,
++        .rows = 1,
++        .style_count = 0,
++        .hyperlink_count = 1,
++        .style_capacity = 0,
++        .hyperlink_capacity_bytes = 256,
++        .grapheme_capacity_bytes = 0,
++        .string_capacity_bytes = 2048,
++    };
++
++    // Generate the cell reference through the native grid encoder.
++    var grid_page = try TerminalPage.init(.{
++        .cols = 1,
++        .rows = 1,
++        .hyperlink_bytes = 256,
++        .string_bytes = 16,
++    });
++    defer grid_page.deinit();
++    const encoded_hyperlink_id = try grid_page.insertHyperlink(.{
++        .id = .{ .implicit = 1 },
++        .uri = "uri",
++    });
++    const grid_cell = grid_page.getRowAndCell(0, 0);
++    grid_cell.cell.* = .init('A');
++    try grid_page.setHyperlink(
++        grid_cell.row,
++        grid_cell.cell,
++        encoded_hyperlink_id,
++    );
++    var grid_bytes: [64]u8 = undefined;
++    var grid_writer: std.Io.Writer = .fixed(&grid_bytes);
++    try grid.encode(&grid_page, &grid_writer);
++
++    // An implicit entry whose URI is one byte longer than the capacity.
++    var encoded: std.Io.Writer.Allocating = .init(std.testing.allocator);
++    defer encoded.deinit();
++    try header.encode(&encoded.writer);
++    try io.writeInt(
++        &encoded.writer,
++        TerminalHyperlinkId,
++        encoded_hyperlink_id,
++    );
++    try encoded.writer.writeAll("\x01\x01\x00\x00\x00");
++    try io.writeInt(&encoded.writer, u32, 2049);
++    try encoded.writer.splatByteAll('a', 2049);
++    try encoded.writer.writeAll(grid_writer.buffered());
++
++    var reader: std.Io.Reader = .fixed(encoded.written());
++    var decoded = try decodePayload(&reader, std.testing.allocator);
++    defer decoded.deinit();
++
++    try std.testing.expectEqual(@as(usize, 0), decoded.hyperlink_set.count());
++    const cell = decoded.getRowAndCell(0, 0).cell;
++    try std.testing.expectEqual(@as(u21, 'A'), cell.codepoint());
++    try std.testing.expect(!cell.hyperlink);
++}

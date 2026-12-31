@@ -1,0 +1,162 @@
+Adding a placement no longer visits every placement; bound their number.
+
+diff --git a/src/terminal/PageList.zig b/src/terminal/PageList.zig
+index 29dec4b..a22a4c1 100644
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -459,6 +459,10 @@ total_rows: usize,
+ /// The list of tracked pins. These are kept up to date automatically.
+ tracked_pins: PinSet,
+ 
++/// Changes whenever a tracked pin is marked garbage, so that owners of
++/// pins only look for garbage ones when there can be some.
++garbage_epoch: usize = 0,
++
+ /// The top-left of certain parts of the screen that are frequently
+ /// accessed so we don't have to traverse the linked list to find them.
+ ///
+@@ -1052,6 +1056,7 @@ pub fn reset(self: *PageList) void {
+ 
+         // Our viewport pin is never garbage
+         self.viewport_pin.garbage = false;
++        self.garbage_epoch +%= 1;
+     }
+ 
+     // Move our viewport back to the active area since everything is gone.
+@@ -4173,6 +4178,7 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
+             p.y = 0;
+             p.x = 0;
+             p.garbage = true;
++            self.garbage_epoch +%= 1;
+         }
+         self.viewport_pin.garbage = false;
+ 
+@@ -5776,7 +5782,10 @@ fn eraseRows(
+ 
+             erased += chunk.node.rows();
+             if (discard) for (self.tracked_pins.keys()) |p| {
+-                if (p.node == chunk.node) p.garbage = true;
++                if (p.node == chunk.node) {
++                    p.garbage = true;
++                    self.garbage_epoch +%= 1;
++                }
+             };
+             self.erasePage(chunk.node);
+             continue;
+@@ -5824,7 +5833,10 @@ fn eraseRows(
+             } else {
+                 p.y = 0;
+                 p.x = 0;
+-                if (discard) p.garbage = true;
++                if (discard) {
++                    p.garbage = true;
++                    self.garbage_epoch +%= 1;
++                }
+             }
+         }
+ 
+@@ -7305,7 +7317,10 @@ const Limits = struct {
+             // only the enforcing caller knows that their original content is gone,
+             // so mark them as garbage here.
+             for (pagelist.tracked_pins.keys()) |p| {
+-                if (p.node == first) p.garbage = true;
++                if (p.node == first) {
++                    p.garbage = true;
++                    pagelist.garbage_epoch +%= 1;
++                }
+             }
+ 
+             // erasePage updates the list, pin targets, and byte accounting.
+diff --git a/src/terminal/kitty/graphics_exec.zig b/src/terminal/kitty/graphics_exec.zig
+index 2c3e963..97ab445 100644
+--- a/src/terminal/kitty/graphics_exec.zig
++++ b/src/terminal/kitty/graphics_exec.zig
+@@ -2949,6 +2949,7 @@ test "kittygfx relative placement with pruned parent is ENOPARENT" {
+         .placement_id = .{ .tag = .external, .id = 1 },
+     }).?;
+     parent.location.pin.garbage = true;
++    t.screens.active.pages.garbage_epoch +%= 1;
+ 
+     {
+         const cmd = try command.Parser.parseString(alloc, "a=p,i=1,p=2,P=1,Q=1");
+diff --git a/src/terminal/kitty/graphics_storage.zig b/src/terminal/kitty/graphics_storage.zig
+index 8357f15..76e2436 100644
+--- a/src/terminal/kitty/graphics_storage.zig
++++ b/src/terminal/kitty/graphics_storage.zig
+@@ -171,6 +171,9 @@ pub const ImageStorage = struct {
+     total_bytes: usize = 0,
+     total_limit: usize = 320 * 1000 * 1000, // 320MB
+ 
++    /// `PageList.garbage_epoch` when garbage placements were last reaped.
++    reaped_epoch: usize = 0,
++
+     /// A ticket for attaching pixels to an image that was added before its
+     /// pixels arrived. `addPendingImage` returns one.
+     ///
+@@ -536,6 +539,11 @@ pub const ImageStorage = struct {
+             },
+         };
+ 
++        // Scrolling, erasing and eviction all walk the placements, so
++        // their number is bounded far above what a program would use.
++        if (self.placements.count() >= max_placements and
++            !self.placements.contains(key)) return error.OutOfMemory;
++
+         const gop = try self.placements.getOrPut(alloc, key);
+         if (gop.found_existing) {
+             gop.value_ptr.deinit(s);
+@@ -739,6 +747,11 @@ pub const ImageStorage = struct {
+         io: std.Io,
+         s: *terminal.Screen,
+     ) void {
++        // This runs for every new placement, so don't look through all
++        // of them unless a pin has become garbage since the last time.
++        if (self.reaped_epoch == s.pages.garbage_epoch) return;
++        self.reaped_epoch = s.pages.garbage_epoch;
++
+         var removed = false;
+         var it = self.placements.iterator();
+         while (it.next()) |entry| {
+@@ -888,6 +901,9 @@ pub const ImageStorage = struct {
+     /// limit defined by Kitty at the time of authoring.
+     pub const parent_chain_limit = 8;
+ 
++    /// Placements kept per screen.
++    pub const max_placements = 10_000;
++
+     pub const ParentError = error{
+         /// The parent image (P=) does not exist.
+         ParentImageNotFound,
+@@ -2421,6 +2437,7 @@ test "storage: adding placement reclaims garbage placements" {
+         .location = .{ .pin = old_pin },
+     });
+     old_pin.garbage = true;
++    t.screens.active.pages.garbage_epoch +%= 1;
+ 
+     const new_pin = try trackPin(&t, .{ .x = 1, .y = 1 });
+     try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
+@@ -5102,3 +5119,24 @@ test "storage: animation tick re-anchors a restarted clock" {
+     try testing.expectEqual(@as(?u64, 40), s.animationTick(io, 5));
+     try testing.expectEqual(@as(?u64, 5), anim.frame_shown_at_ms);
+ }
++
++test "hostile output: placements per screen are bounded" {
++    const testing = std.testing;
++    const io = testing.io;
++    const alloc = testing.allocator;
++    var t = try terminal.Terminal.init(io, alloc, .{ .rows = 3, .cols = 3 });
++    defer t.deinit(alloc);
++    const screen = t.screens.active;
++
++    var s: ImageStorage = .{};
++    defer s.deinit(alloc, screen);
++    try s.addImage(io, alloc, screen, .{ .id = 1 });
++    const p: ImageStorage.Placement = .{ .location = .{ .virtual = {} } };
++    for (1..10_001) |id| try s.addPlacement(io, alloc, screen, 1, @intCast(id), p);
++
++    try testing.expectError(error.OutOfMemory, s.addPlacement(io, alloc, screen, 1, 10_001, p));
++    try testing.expectError(error.OutOfMemory, s.addPlacement(io, alloc, screen, 1, 0, p));
++    // Replacing one is still fine.
++    try s.addPlacement(io, alloc, screen, 1, 1, p);
++    try testing.expectEqual(10_000, s.placements.count());
++}
