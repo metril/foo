@@ -4,22 +4,36 @@ import GhosttyKit
 /// A window with one terminal driven by a PTY that the app owns.
 @MainActor
 final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate {
-    private var runtime: GhosttyRuntime!
     private var window: NSWindow!
     private var commandField: NSTextField!
     private var terminalArea: NSView!
+    private var backendControl: NSSegmentedControl!
+    private var snapshotButton: NSButton!
+    private var floodButton: NSButton!
+    private var benchmarkButton: NSButton!
     private var session: TerminalSession?
     private var selfTest: SelfTest?
     /// Sessions whose surface is not freed yet.
     private var closing = 0
     private var quitPending = false
 
+    private static let autoFillHeuristics = "NSAutoFillHeuristicControllerEnabled"
+
+    /// As in Ghostty's AppDelegate: on macOS 26 the AutoFill heuristics can badly
+    /// slow typing in a terminal, and press-and-hold blocks key repeat. These are
+    /// defaults, so a launch argument can still turn either on to compare.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: [
+            Self.autoFillHeuristics: false,
+            "ApplePressAndHoldEnabled": false,
+        ])
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let runtime = GhosttyRuntime() else {
+        guard let runtime = GhosttyRuntime.shared(vsync: true) else {
             fputs("could not start Ghostty\n", stderr)
             exit(1)
         }
-        self.runtime = runtime
 
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--selftest") {
@@ -101,6 +115,7 @@ final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.title = "Spike"
+        GhosttyRuntime.style(window)
 
         commandField = NSTextField(string: "")
         commandField.placeholderString = "Login shell (or a command such as: ssh myhost)"
@@ -109,10 +124,15 @@ final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         // Only Return starts a session, not loss of focus.
         commandField.cell?.sendsActionOnEndEditing = false
 
+        backendControl = NSSegmentedControl(labels: TerminalBackend.allCases.map(\.label), trackingMode: .selectOne,
+                                            target: self, action: #selector(startSession))
+        backendControl.selectedSegment = 0
+        snapshotButton = NSButton(title: "Load Snapshot", target: self, action: #selector(loadSnapshot))
+        floodButton = NSButton(title: "Flood", target: self, action: #selector(flood))
+        benchmarkButton = NSButton(title: "Benchmark", target: self, action: #selector(benchmark))
+
         let bar = NSStackView(views: [
-            commandField,
-            NSButton(title: "Load Snapshot", target: self, action: #selector(loadSnapshot)),
-            NSButton(title: "Flood", target: self, action: #selector(flood)),
+            commandField, backendControl, snapshotButton, floodButton, benchmarkButton,
         ])
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
         terminalArea = NSView()
@@ -136,8 +156,18 @@ final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
 
     @objc private func startSession() {
         closeSession()
-        session = TerminalSession(runtime: runtime, container: terminalArea,
-                                  command: commandField.stringValue)
+        let backend = TerminalBackend.allCases[backendControl.selectedSegment]
+        // The subtitle, because programs set the title.
+        window.title = "Spike"
+        let autoFill = UserDefaults.standard.bool(forKey: Self.autoFillHeuristics)
+        window.subtitle = "\(backend.label), AutoFill heuristics \(autoFill ? "on" : "off")"
+        // These feed the terminal directly, which Ghostty's own backend has no way to do.
+        snapshotButton.isEnabled = backend == .foo
+        floodButton.isEnabled = backend == .foo
+        session = GhosttyRuntime.shared(vsync: true).flatMap {
+            TerminalSession(runtime: $0, container: terminalArea, backend: backend,
+                            command: commandField.stringValue)
+        }
         guard let session else {
             window.title = "Spike (could not start)"
             return
@@ -156,6 +186,41 @@ final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
         window.makeFirstResponder(session.view)
     }
 
+    /// Runs off the main thread; its windows cover this one until it is done.
+    @objc private func benchmark() {
+        benchmarkButton.isEnabled = false
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Never with vsync off here: Ghostty warns it can panic real Macs.
+            let report = Benchmark.run(vsync: [true])
+            DispatchQueue.main.async { [weak self] in self?.show(report.text) }
+        }
+    }
+
+    private func show(_ results: String) {
+        benchmarkButton.isEnabled = true
+        guard window.isVisible else { return }
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(session?.view)
+
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 620, height: 340)
+        if let text = scroll.documentView as? NSTextView {
+            text.isEditable = false
+            text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            text.string = results
+        }
+        let alert = NSAlert()
+        alert.messageText = "Benchmark results"
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Copy")
+        alert.addButton(withTitle: "Close")
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(results, forType: .string)
+        }
+    }
+
     /// Pushes 100 MB of text straight into the terminal from a background thread.
     @objc private func flood() {
         guard let feed = session?.view.feed else { return }
@@ -166,35 +231,72 @@ final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextF
     }
 }
 
+/// Which side owns the PTY.
+enum TerminalBackend: CaseIterable {
+    case foo, ghostty
+
+    var label: String { self == .foo ? "Foo path" : "Ghostty path" }
+}
+
 /// A terminal view and the child process behind it.
 @MainActor
 final class TerminalSession {
     let view: TerminalSurfaceView
-    private let process: PTYProcess
+    /// Nil when Ghostty runs the child.
+    private let process: PTYProcess?
 
-    /// `command` runs through the user's login shell; empty starts the shell itself.
-    init?(runtime: GhosttyRuntime, container: NSView, command: String) {
-        var environment = ProcessInfo.processInfo.environment
-        environment["TERM"] = "xterm-256color"
-        environment["COLORTERM"] = "truecolor"
-        environment["LANG"] = environment["LANG"] ?? "en_US.UTF-8"
-        let shell = environment["SHELL"] ?? "/bin/zsh"
-        var arguments = ["-l"]
+    /// Runs `program` if given. Otherwise `command` runs through the user's login
+    /// shell, and an empty one starts the shell itself.
+    init?(runtime: GhosttyRuntime, container: NSView, backend: TerminalBackend, command: String = "",
+          program: [String]? = nil, trace: StageTrace? = nil, reportsOcclusion: Bool = true) {
+        var added = ["TERM": "xterm-256color", "COLORTERM": "truecolor"]
+        added["LANG"] = ProcessInfo.processInfo.environment["LANG"] ?? "en_US.UTF-8"
+        let environment = ProcessInfo.processInfo.environment.merging(added) { $1 }
+        var argv = [environment["SHELL"] ?? "/bin/zsh", "-l"]
         let command = command.trimmingCharacters(in: .whitespaces)
-        if !command.isEmpty { arguments += ["-c", command] }
+        if !command.isEmpty { argv += ["-c", command] }
+        if let program { argv = program }
 
-        guard let process = try? PTYProcess(path: shell, arguments: arguments,
-                                            environment: environment, columns: 80, rows: 24)
-        else { return nil }
+        let process: PTYProcess?
+        if backend == .foo {
+            guard let child = try? PTYProcess(path: argv[0], arguments: Array(argv.dropFirst()),
+                                              environment: environment, columns: 80, rows: 24)
+            else { return nil }
+            child.trace = trace
+            process = child
+            let input: @Sendable (UnsafeBufferPointer<UInt8>) -> Void
+            if let trace {
+                input = {
+                    trace.mark(.input)
+                    child.write($0)
+                }
+            } else {
+                input = { child.write($0) }
+            }
+            view = TerminalSurfaceView(
+                input: input,
+                resize: { child.resize(columns: $0, rows: $1, widthPx: $2, heightPx: $3) })
+        } else {
+            process = nil
+            view = TerminalSurfaceView(backend: .exec(
+                command: argv.map(shellQuote).joined(separator: " "), environment: added,
+                workingDirectory: environment["HOME"] ?? "/"))
+        }
         self.process = process
-
-        view = TerminalSurfaceView(
-            input: { process.write($0) },
-            resize: { process.resize(columns: $0, rows: $1, widthPx: $2, heightPx: $3) })
+        view.trace = trace
+        view.reportsOcclusion = reportsOcclusion
         view.frame = container.bounds
         view.autoresizingMask = [.width, .height]
         container.addSubview(view)
-        guard view.start(runtime: runtime), let feed = view.feed, let surface = view.surface else {
+        let started = view.start(runtime: runtime)
+        guard let process else {
+            if !started {
+                view.removeFromSuperview()
+                return nil
+            }
+            return
+        }
+        guard started, let feed = view.feed, let surface = view.surface else {
             view.removeFromSuperview()
             process.terminate()
             // Starting the reader is what reaps the child.
@@ -209,7 +311,7 @@ final class TerminalSession {
     }
 
     func close(completion: @escaping () -> Void) {
-        process.terminate()
+        process?.terminate()
         view.removeFromSuperview()
         view.close(completion: completion)
     }

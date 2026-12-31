@@ -12,22 +12,48 @@ final class GhosttyRuntime {
     private var observers: [NSObjectProtocol] = []
 
     /// No default config files are read, so behaviour does not depend on the machine.
+    /// Shell integration is off so both backends run the same shell.
     private static let settings = """
     clipboard-read = deny
     clipboard-write = deny
     keybind = clear
     background = #282c34
+    shell-integration = none
     """
 
-    init?() {
-        guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS,
-              let config = ghostty_config_new() else { return nil }
+    /// The `background` above, for the window behind the terminal.
+    static let background = NSColor(srgbRed: 0x28 / 255, green: 0x2c / 255, blue: 0x34 / 255, alpha: 1)
+
+    /// Shows the terminal's background wherever a resize has not been drawn yet.
+    @MainActor
+    static func style(_ window: NSWindow) {
+        window.backgroundColor = background
+        window.appearance = NSAppearance(named: .darkAqua)
+    }
+
+    /// Ghostty allows this once per process.
+    private static let initialized =
+        ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS
+
+    /// Kept forever: surfaces are freed asynchronously and must not outlive their app.
+    @MainActor private static var runtimes: [Bool: GhosttyRuntime] = [:]
+
+    @MainActor
+    static func shared(vsync: Bool) -> GhosttyRuntime? {
+        if let runtime = runtimes[vsync] { return runtime }
+        let runtime = GhosttyRuntime(vsync: vsync)
+        runtimes[vsync] = runtime
+        return runtime
+    }
+
+    private init?(vsync: Bool) {
+        guard Self.initialized, let config = ghostty_config_new() else { return nil }
         self.config = config
 
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("spike-\(ProcessInfo.processInfo.processIdentifier).conf")
+            .appendingPathComponent("spike-\(ProcessInfo.processInfo.processIdentifier)-\(vsync).conf")
         do {
-            try Self.settings.write(to: file, atomically: true, encoding: .utf8)
+            try "\(Self.settings)\nwindow-vsync = \(vsync)\n".write(to: file, atomically: true, encoding: .utf8)
         } catch {
             return nil
         }

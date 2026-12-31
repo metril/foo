@@ -48,6 +48,7 @@ targets:
       - Tests
       - Sources/ByteFeed.swift
       - Sources/PTYProcess.swift
+      - Sources/Support.swift
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

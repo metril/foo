@@ -58,7 +58,7 @@ final class SelfTest: @unchecked Sendable {
     private static let names = [
         "feed_text", "split_utf8", "key_callback", "mouse_callback", "resize_callback",
         "no_query_replies", "snapshot_vim", "corrupt_snapshot", "close_during_flood", "metal_device", "rendered_pixels",
-        "frame_delivery",
+        "frame_delivery", "resize_coverage",
     ]
 
     init(runtime: GhosttyRuntime, output: URL) {
@@ -94,12 +94,13 @@ final class SelfTest: @unchecked Sendable {
             exit(2)
         }
         // Fails the run only if the checks hang; slow metrics are just cut short.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 60) { [self] in
+        // The benchmark stops itself after 36 s.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 130) { [self] in
             lock.lock()
             let done = checksDone
             if done { metrics["timed_out"] = true }
             lock.unlock()
-            if !done { record("watchdog", false, "checks did not finish within 60 s") }
+            if !done { record("watchdog", false, "checks did not finish within 130 s") }
             finish()
         }
         NSApp.activate()
@@ -126,10 +127,12 @@ final class SelfTest: @unchecked Sendable {
         checkMetal(terminal)
         checkPixels(terminal)
         checkFrameDelivery(terminal)
+        checkResizeCoverage()
         lock.lock()
         checksDone = true
         lock.unlock()
         measure(terminal)
+        benchmark(terminal)
     }
 
     // MARK: Checks
@@ -327,6 +330,39 @@ final class SelfTest: @unchecked Sendable {
         record("frame_delivery", missed == 0, "\(times.count) shown, \(missed) missed, slowest \(times.last ?? -1) ms")
     }
 
+    /// Steps a window through many sizes. Stale frames along the way are only
+    /// counted; the last size must be drawn within a second.
+    private func checkResizeCoverage() {
+        var failures: [String] = []
+        for backend in TerminalBackend.allCases {
+            let key = backend == .foo ? "host" : "ghostty"
+            guard let t = main({
+                TerminalWindow(backend: backend, vsync: true, program: ["/bin/sh", "-c", "exec cat"],
+                               title: "Resize: \(backend.label)")
+            }) else {
+                failures.append("\(key): could not create a surface")
+                continue
+            }
+            _ = waitUntil { self.main { t.view.presentedMatchesLayer } }
+            var mismatches = 0
+            for step in 1...40 {
+                // Shrinks for twenty steps, then grows back.
+                let distance = CGFloat(20 - abs(20 - step))
+                main { t.window.setContentSize(NSSize(width: 900 - distance * 17, height: 600 - distance * 11)) }
+                Thread.sleep(forTimeInterval: 0.016)
+                if !main({ t.view.presentedMatchesLayer }) { mismatches += 1 }
+            }
+            set("resize_mismatches_\(key)", Double(mismatches))
+            if !waitUntil(timeout: 1, { self.main { t.view.presentedMatchesLayer } }) {
+                failures.append("\(key): final size never presented")
+            }
+            let closed = DispatchSemaphore(value: 0)
+            main { t.close { closed.signal() } }
+            if closed.wait(timeout: .now() + 5) != .success { failures.append("\(key): surface not freed") }
+        }
+        record("resize_coverage", failures.isEmpty, failures.joined(separator: "; "))
+    }
+
     /// Paints a block in rows 4 to 6 and returns the milliseconds until it is
     /// on screen, or nil after two seconds. Includes the cost of reading pixels.
     private func timeToPixel(_ t: Terminal, _ colour: (Int, Int, Int)) -> Double? {
@@ -422,14 +458,23 @@ final class SelfTest: @unchecked Sendable {
         return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
     }
 
+    /// Ungated numbers from the same code as the app's Benchmark button.
+    private func benchmark(_ t: Terminal) {
+        main {
+            t.view.close()
+            t.window.close()
+        }
+        let report = Benchmark.run(vsync: [true, false])
+        print(report.text)
+        lock.lock()
+        metrics.merge(report.metrics) { $1 }
+        lock.unlock()
+    }
+
     // MARK: Helpers
 
     private func main<T>(_ body: @MainActor () -> T) -> T {
-        var result: T?
-        DispatchQueue.main.sync {
-            MainActor.assumeIsolated { result = body() }
-        }
-        return result!
+        onMain(body)
     }
 
     private func makeTerminal() -> Terminal? {
@@ -454,14 +499,7 @@ final class SelfTest: @unchecked Sendable {
 
     @MainActor
     private func pressKey(_ t: Terminal, _ characters: String, code: UInt16) {
-        for type in [NSEvent.EventType.keyDown, .keyUp] {
-            guard let event = NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: t.window.windowNumber,
-                context: nil, characters: characters, charactersIgnoringModifiers: characters,
-                isARepeat: false, keyCode: code) else { continue }
-            type == .keyDown ? t.view.keyDown(with: event) : t.view.keyUp(with: event)
-        }
+        t.view.press(characters, code: code)
     }
 
     private func send(_ t: Terminal, _ text: String) {

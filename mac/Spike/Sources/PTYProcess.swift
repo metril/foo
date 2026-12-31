@@ -83,6 +83,9 @@ final class PTYProcess: @unchecked Sendable {
     private var open = true
     private var stopping = false
 
+    /// Set before `start` to time the benchmark's keys.
+    var trace: StageTrace?
+
     init(path: String, arguments: [String], environment: [String: String],
          columns: UInt16, rows: UInt16) throws {
         var pipeFds: [Int32] = [0, 0]
@@ -212,7 +215,10 @@ final class PTYProcess: @unchecked Sendable {
             #else
             let n = Glibc.write(master, bytes.baseAddress!, bytes.count)
             #endif
-            if n >= 0 || errno != EINTR { return n }
+            if n >= 0 || errno != EINTR {
+                if n > 0 { trace?.mark(.ptyWrite) }
+                return n
+            }
         }
     }
 
@@ -268,6 +274,7 @@ final class PTYProcess: @unchecked Sendable {
                 let count = feed.fill(onSpace: onSpace) { buffer in
                     let n = read(master, buffer.baseAddress, buffer.count)
                     ended = n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)
+                    if n > 0 { trace?.mark(.ptyRead) }
                     return n
                 }
                 if count == nil { full = true }

@@ -23,25 +23,46 @@ private final class SurfaceIO {
     }
 }
 
-/// One host-managed Ghostty surface. Output goes in through `feed`; input and
-/// size changes come out through the two handlers given at creation.
+/// Who runs the child process of a surface.
+enum SurfaceBackend {
+    /// The app does. Output goes in through `feed`; input and size changes come
+    /// out through the two handlers.
+    case host(input: @Sendable (UnsafeBufferPointer<UInt8>) -> Void,
+              resize: @Sendable (UInt16, UInt16, UInt32, UInt32) -> Void)
+    /// Ghostty does, with its own PTY. `environment` adds to the app's own.
+    case exec(command: String, environment: [String: String], workingDirectory: String)
+}
+
+/// One Ghostty surface.
 final class TerminalSurfaceView: NSView {
     nonisolated(unsafe) private(set) var surface: ghostty_surface_t?
     private(set) var feed: ByteFeed?
     var onCloseRequest: (() -> Void)?
     /// Off in the self-test, where a covered window must still render.
     var reportsOcclusion = true
+    /// Set before `start` to time the benchmark's keys.
+    var trace: StageTrace?
 
-    private let io: SurfaceIO
+    private let backend: SurfaceBackend
+    private let io: SurfaceIO?
     private var markedText = NSMutableAttributedString()
     /// Non-nil while handling a key down; collects text committed by the input method.
     private var keyTextAccumulator: [String]?
     private var lastPerformKeyEvent: TimeInterval?
 
-    init(input: @escaping @Sendable (UnsafeBufferPointer<UInt8>) -> Void,
-         resize: @escaping @Sendable (UInt16, UInt16, UInt32, UInt32) -> Void) {
-        io = SurfaceIO(input: input, resize: resize)
+    init(backend: SurfaceBackend) {
+        self.backend = backend
+        if case let .host(input, resize) = backend {
+            io = SurfaceIO(input: input, resize: resize)
+        } else {
+            io = nil
+        }
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    }
+
+    convenience init(input: @escaping @Sendable (UnsafeBufferPointer<UInt8>) -> Void,
+                     resize: @escaping @Sendable (UInt16, UInt16, UInt32, UInt32) -> Void) {
+        self.init(backend: .host(input: input, resize: resize))
     }
 
     required init?(coder: NSCoder) { fatalError("not supported") }
@@ -60,21 +81,58 @@ final class TerminalSurfaceView: NSView {
         config.userdata = Unmanaged.passUnretained(self).toOpaque()
         config.scale_factor = Double(window?.backingScaleFactor ?? 2)
         config.wait_after_command = true
-        config.backend = GHOSTTY_SURFACE_IO_BACKEND_HOST_MANAGED
-        config.receive_userdata = Unmanaged.passUnretained(io).toOpaque()
-        config.receive_buffer = { userdata, data, length in
-            let io = Unmanaged<SurfaceIO>.fromOpaque(userdata!).takeUnretainedValue()
-            io.input(UnsafeBufferPointer(start: data, count: length))
-        }
-        config.receive_resize = { userdata, columns, rows, widthPx, heightPx in
-            let io = Unmanaged<SurfaceIO>.fromOpaque(userdata!).takeUnretainedValue()
-            io.resize(columns, rows, widthPx, heightPx)
-        }
-        // Ghostty installs its own layer on this view during this call.
-        guard let surface = ghostty_surface_new(runtime.app, &config) else { return false }
-        self.surface = surface
-        feed = ByteFeed { bytes in
-            ghostty_surface_write_buffer(surface, bytes.baseAddress!, UInt(bytes.count))
+
+        // Ghostty installs its own layer on this view during `ghostty_surface_new`.
+        switch backend {
+        case .host:
+            guard let io else { return false }
+            config.backend = GHOSTTY_SURFACE_IO_BACKEND_HOST_MANAGED
+            config.receive_userdata = Unmanaged.passUnretained(io).toOpaque()
+            config.receive_buffer = { userdata, data, length in
+                let io = Unmanaged<SurfaceIO>.fromOpaque(userdata!).takeUnretainedValue()
+                io.input(UnsafeBufferPointer(start: data, count: length))
+            }
+            config.receive_resize = { userdata, columns, rows, widthPx, heightPx in
+                let io = Unmanaged<SurfaceIO>.fromOpaque(userdata!).takeUnretainedValue()
+                io.resize(columns, rows, widthPx, heightPx)
+            }
+            guard let surface = ghostty_surface_new(runtime.app, &config) else { return false }
+            self.surface = surface
+            let write: ByteFeed.Sink = { bytes in
+                ghostty_surface_write_buffer(surface, bytes.baseAddress!, UInt(bytes.count))
+            }
+            if let trace {
+                feed = ByteFeed { bytes in
+                    write(bytes)
+                    trace.mark(.written)
+                }
+            } else {
+                feed = ByteFeed(sink: write)
+            }
+        case let .exec(command, environment, workingDirectory):
+            config.backend = GHOSTTY_SURFACE_IO_BACKEND_EXEC
+            // Every string must live until `ghostty_surface_new` returns.
+            var strings: [UnsafeMutablePointer<CChar>] = []
+            func duplicate(_ value: String) -> UnsafeMutablePointer<CChar> {
+                let pointer = strdup(value)!
+                strings.append(pointer)
+                return pointer
+            }
+            let variables = UnsafeMutableBufferPointer<ghostty_env_var_s>.allocate(capacity: environment.count)
+            defer {
+                strings.forEach { free($0) }
+                variables.deallocate()
+            }
+            for (index, variable) in environment.enumerated() {
+                variables.baseAddress!.advanced(by: index).initialize(
+                    to: ghostty_env_var_s(key: duplicate(variable.key), value: duplicate(variable.value)))
+            }
+            config.command = UnsafePointer(duplicate(command))
+            config.working_directory = UnsafePointer(duplicate(workingDirectory))
+            config.env_vars = variables.baseAddress
+            config.env_var_count = environment.count
+            guard let surface = ghostty_surface_new(runtime.app, &config) else { return false }
+            self.surface = surface
         }
 
         updateScaleAndSize()
@@ -96,8 +154,13 @@ final class TerminalSurfaceView: NSView {
     /// main thread, which the writer may be waiting on.
     func close(completion: @escaping () -> Void = {}) {
         NotificationCenter.default.removeObserver(self)
-        guard let surface, let feed else { return completion() }
+        guard let surface else { return completion() }
         self.surface = nil
+        // Ghostty's own backend has no feed; it stops its threads and child here.
+        guard let feed else {
+            ghostty_surface_free(surface)
+            return completion()
+        }
         self.feed = nil
         feed.close { [self] in
             ghostty_surface_free(surface)
@@ -138,15 +201,49 @@ final class TerminalSurfaceView: NSView {
         return Self.string(text)
     }
 
+    var cellSize: (width: Int, height: Int) {
+        guard let surface else { return (0, 0) }
+        let size = ghostty_surface_size(surface)
+        return (Int(size.cell_width_px), Int(size.cell_height_px))
+    }
+
+    /// The frame the layer is showing now.
+    private var presentedSurface: IOSurfaceRef? {
+        guard let contents = layer?.contents else { return nil }
+        let object = contents as CFTypeRef
+        guard CFGetTypeID(object) == IOSurfaceGetTypeID() else { return nil }
+        return unsafeBitCast(object, to: IOSurfaceRef.self)
+    }
+
+    /// Whether the presented frame has the layer's size in pixels.
+    var presentedMatchesLayer: Bool {
+        guard let layer, let frame = presentedSurface else { return false }
+        return IOSurfaceGetWidth(frame) == Int(layer.bounds.width * layer.contentsScale)
+            && IOSurfaceGetHeight(frame) == Int(layer.bounds.height * layer.contentsScale)
+    }
+
+    /// The BGRA bytes of the presented frame's top left, read from its memory.
+    func presentedPixels(width: Int, height: Int) -> [UInt8]? {
+        guard let frame = presentedSurface,
+              IOSurfaceLock(frame, .readOnly, nil) == KERN_SUCCESS else { return nil }
+        defer { IOSurfaceUnlock(frame, .readOnly, nil) }
+        let base = IOSurfaceGetBaseAddress(frame)
+        let stride = IOSurfaceGetBytesPerRow(frame)
+        let count = min(width, IOSurfaceGetWidth(frame)) * IOSurfaceGetBytesPerElement(frame)
+        var pixels: [UInt8] = []
+        for row in 0..<max(0, min(height, IOSurfaceGetHeight(frame))) {
+            pixels.append(contentsOf: UnsafeRawBufferPointer(start: base + row * stride, count: count))
+        }
+        return pixels
+    }
+
     /// The last rendered frame, taken from the IOSurface Ghostty puts on the
     /// layer. This needs no screen recording permission.
     /// Without `draw`, returns only what Ghostty presented by itself.
     func captureImage(draw: Bool = true) -> CGImage? {
         if draw, let surface { ghostty_surface_draw(surface) }
-        guard let contents = layer?.contents else { return nil }
-        let object = contents as CFTypeRef
-        guard CFGetTypeID(object) == IOSurfaceGetTypeID() else { return nil }
-        let image = CIImage(ioSurface: unsafeBitCast(object, to: IOSurfaceRef.self))
+        guard let frame = presentedSurface else { return nil }
+        let image = CIImage(ioSurface: frame)
         return CIContext().createCGImage(image, from: image.extent)
     }
 
@@ -276,6 +373,29 @@ final class TerminalSurfaceView: NSView {
         if !sendMouseButton(event, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT) {
             super.rightMouseUp(with: event)
         }
+    }
+
+    /// Follows Ghostty: right click reaches this only when the program did not
+    /// take it, and Control-click only when the mouse is not captured.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let surface else { return nil }
+        switch event.type {
+        case .rightMouseDown:
+            break
+        case .leftMouseDown:
+            guard event.modifierFlags.contains(.control), !ghostty_surface_mouse_captured(surface) else { return nil }
+            // A menu swallows the click, so the press is sent from here.
+            sendMouseButton(event, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT)
+        default:
+            return nil
+        }
+        let menu = NSMenu()
+        var items: [(String, Selector)] = [("Paste", #selector(paste(_:))), ("Select All", #selector(selectAll(_:)))]
+        if ghostty_surface_has_selection(surface) { items.insert(("Copy", #selector(copy(_:))), at: 0) }
+        for (title, action) in items {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        return menu
     }
 
     override func otherMouseDown(with event: NSEvent) {
@@ -524,7 +644,25 @@ final class TerminalSurfaceView: NSView {
         sendKey(action, event: event)
     }
 
+    /// A synthetic key press and release, for the self-test and benchmark.
+    func press(_ characters: String, code: UInt16) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: code) else { continue }
+            type == .keyDown ? keyDown(with: event) : keyUp(with: event)
+        }
+    }
+
     // MARK: Copy and paste
+
+    override func selectAll(_ sender: Any?) {
+        guard let surface else { return }
+        let action = "select_all"
+        _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
+    }
 
     @objc func copy(_ sender: Any?) {
         guard let surface else { return }
