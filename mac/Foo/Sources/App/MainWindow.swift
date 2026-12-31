@@ -126,7 +126,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         hostField.addItems(withObjectValues: recent.hosts)
         hostField.completes = true
         hostField.target = self
-        hostField.action = #selector(connect)
+        hostField.action = #selector(connectFromField)
         // Only Return connects, not loss of focus.
         hostField.cell?.sendsActionOnEndEditing = false
         hostField.setAccessibilityLabel("Host")
@@ -199,10 +199,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
     // MARK: Actions
 
     @objc private func toggleConnection() {
-        if case .disconnected = state { connect() } else { disconnect() }
+        if case .disconnected = state { connectFromField() } else { disconnect() }
     }
 
-    @objc private func connect() {
+    @objc private func connectFromField() {
         let destination = hostField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !destination.isEmpty else { return NSSound.beep() }
         // Asked for from the field: it is done with, so the pane may take focus.
@@ -362,7 +362,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
             prompts.dismissAll()
             var text = reason.summary
             if !reason.details.isEmpty { text += "\n\n" + reason.details }
-            if surface != nil {
+            if let surface {
                 showDim(text + "\n\nPress Return to reconnect.")
                 focus(surface)
             } else {
