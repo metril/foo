@@ -15,7 +15,7 @@ final class ByteFeed: @unchecked Sendable {
     private let maxChunk: Int
     private let sink: Sink
     private let storage: UnsafeMutableRawPointer
-    private let queue = DispatchQueue(label: "spike.byte-feed", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "foo.byte-feed", qos: .userInitiated)
     private let lock = NSCondition()
 
     // Guarded by `lock`. `head` and `tail` count all bytes ever consumed and produced.
@@ -114,7 +114,7 @@ final class ByteFeed: @unchecked Sendable {
         queue.async { completionQueue.async(execute: completion) }
     }
 
-    private var isClosed: Bool {
+    var isClosed: Bool {
         lock.lock()
         defer { lock.unlock() }
         return closed

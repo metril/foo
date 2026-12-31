@@ -94,4 +94,25 @@ final class PaneStreamTests: XCTestCase {
         XCTAssertNil(stream.consumed(OutputPosition(epoch: stream.epoch, seq: 9999)))
         XCTAssertNil(stream.takeAcknowledgement())
     }
+
+    /// The server waits for this before it resumes a pane it restarted.
+    func testAConsumedSnapshotIsAcknowledgedAtOnceAndOnlyOnce() {
+        var stream = PaneStream()
+        _ = stream.attached(startSeq: 500, snapshot: true)
+        XCTAssertNil(stream.consumed(OutputPosition(epoch: stream.epoch, seq: 500)), "not complete yet")
+        let end = stream.snapshot(Data())!.position
+        XCTAssertNil(stream.takeAcknowledgement(), "not consumed yet")
+        XCTAssertEqual(stream.consumed(end), 500)
+        XCTAssertNil(stream.consumed(end))
+        XCTAssertNil(stream.takeAcknowledgement())
+    }
+
+    func testAReportPastTheSnapshotAcknowledgesAtOnceToo() {
+        var stream = PaneStream()
+        _ = stream.attached(startSeq: 500, snapshot: true)
+        _ = stream.snapshot(Data())
+        let output = stream.output(Data(count: 10))!
+        XCTAssertEqual(stream.consumed(output.end), 510)
+        XCTAssertFalse(stream.hasUnacknowledged)
+    }
 }

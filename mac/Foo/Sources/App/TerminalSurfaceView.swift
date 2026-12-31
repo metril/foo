@@ -38,6 +38,11 @@ final class TerminalSurfaceView: NSView {
     nonisolated(unsafe) private(set) var surface: ghostty_surface_t?
     private(set) var feed: ByteFeed?
     var onCloseRequest: (() -> Void)?
+    /// Return, pressed alone. True when it was used, such as to reconnect.
+    var onReturn: (() -> Bool)?
+    var onFocus: (() -> Void)?
+    /// What VoiceOver calls this terminal.
+    var accessibilityName = "Terminal"
     /// Off in the self-test, where a covered window must still render.
     var reportsOcclusion = true
     /// Set before `start` to time the benchmark's keys.
@@ -254,6 +259,21 @@ final class TerminalSurfaceView: NSView {
         }
     }
 
+    // MARK: Accessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilityLabel() -> String? { accessibilityName }
+    /// Read on demand, so it costs nothing without VoiceOver.
+    override func accessibilityValue() -> Any? { screenText() }
+    override func accessibilitySelectedText() -> String? {
+        guard let surface else { return nil }
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_selection(surface, &text) else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        return Self.string(text)
+    }
+
     // MARK: Size, scale, focus
 
     override var acceptsFirstResponder: Bool { true }
@@ -309,7 +329,10 @@ final class TerminalSurfaceView: NSView {
 
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()
-        if result { setFocus(true) }
+        if result {
+            setFocus(true)
+            onFocus?()
+        }
         return result
     }
 
@@ -532,6 +555,10 @@ final class TerminalSurfaceView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard surface != nil else { return }
+        if event.keyCode == 36 || event.keyCode == 76,
+           event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]), onReturn?() == true {
+            return
+        }
 
         // Reuse the original event when the modifiers match: Korean input depends on it.
         let flags = translationFlags(event.modifierFlags)

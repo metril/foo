@@ -51,7 +51,7 @@ final class GhosttyRuntime {
         self.config = config
 
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("spike-\(ProcessInfo.processInfo.processIdentifier)-\(vsync).conf")
+            .appendingPathComponent("foo-\(ProcessInfo.processInfo.processIdentifier)-\(vsync).conf")
         do {
             try "\(Self.settings)\nwindow-vsync = \(vsync)\n".write(to: file, atomically: true, encoding: .utf8)
         } catch {

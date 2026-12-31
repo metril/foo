@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'm1-*']
   pull_request:
 
 permissions:
@@ -41,6 +41,16 @@ jobs:
   ghosttykit:
     uses: ./.github/workflows/ghosttykit.yml
 
+  foocore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Runs in the pinned Swift container, with every cache under build/.
+      - run: mac/FooCore/scripts/swift.sh swift test --parallel --cache-path /src/build/swiftpm-cache
+
   # Needs no GhosttyKit, so it does not wait for it.
   mac-test:
     runs-on: macos-26-intel
@@ -51,8 +61,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/xcodegen
       - run: |
-          xcodegen generate --spec mac/Spike/project.yml
-          xcodebuild -project mac/Spike/Spike.xcodeproj -scheme SpikeTests \
+          xcodegen generate --spec mac/Foo/project.yml
+          xcodebuild -project mac/Foo/Foo.xcodeproj -scheme FooTests \
             -destination 'platform=macOS,arch=x86_64' -derivedDataPath build/DerivedData \
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 test
 
@@ -64,10 +74,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/build-spike
+      - uses: ./.github/actions/build-foo
       - name: Self-test
         timeout-minutes: 3
-        run: build/DerivedData/Build/Products/Release/Spike.app/Contents/MacOS/Spike --selftest "$PWD/build/selftest"
+        run: build/DerivedData/Build/Products/Release/Foo.app/Contents/MacOS/Foo --selftest "$PWD/build/selftest"
       - name: Show results
         if: always()
         run: cat build/selftest/results.json || true
@@ -80,7 +90,7 @@ jobs:
 
   ci:
     if: always()
-    needs: [zig, ghosttykit, mac-test, mac-selftest]
+    needs: [zig, ghosttykit, foocore, mac-test, mac-selftest]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
