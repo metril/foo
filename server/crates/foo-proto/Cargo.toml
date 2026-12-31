@@ -1,0 +1,25 @@
+[package]
+name = "foo-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+prost.workspace = true
+zstd.workspace = true
+thiserror = "2"
+
+[build-dependencies]
+# protox is a protobuf compiler written in Rust, so no system protoc is needed.
+protox = "0.10"
+prost-build = "0.14"
+
+[dev-dependencies]
+hex = "0.4"
+prost-reflect = { version = "0.16", features = ["serde"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+protox = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

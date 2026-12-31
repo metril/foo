@@ -1,0 +1,421 @@
+{
+  "cases": [
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 1,
+          "kind": "input",
+          "payload": "6b"
+        }
+      ],
+      "hex": "0303016b",
+      "name": "input keystroke"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 1,
+          "kind": "output",
+          "payload": "1b5b33316d7265641b5b306d0d0a"
+        }
+      ],
+      "hex": "1002011b5b33316d7265641b5b306d0d0a",
+      "name": "output with escape sequences"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 300,
+          "kind": "output",
+          "payload": "7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878"
+        }
+      ],
+      "hex": "cb0102ac027878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878",
+      "name": "two byte channel and length"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 4294967295,
+          "kind": "input",
+          "payload": ""
+        }
+      ],
+      "hex": "0603ffffffff0f",
+      "name": "largest channel"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 2,
+          "kind": "snapshot",
+          "payload": "6e6f742061207265616c20736e617073686f74"
+        },
+        {
+          "channel": 2,
+          "kind": "snapshot",
+          "payload": ""
+        }
+      ],
+      "hex": "1504026e6f742061207265616c20736e617073686f74020402",
+      "name": "snapshot and its end"
+    },
+    {
+      "frames": [
+        {
+          "channel": 1,
+          "kind": "output",
+          "payload": "6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a6c696e650d0a"
+        }
+      ],
+      "hex": "19820128b52ffd6058016d0000306c696e650d0a01004f529522",
+      "name": "compressed output"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "hello": {
+                "clientId": "test-client",
+                "compression": true,
+                "ghosttyCommit": "0123abcd",
+                "maxVersion": 1,
+                "minVersion": 1
+              },
+              "id": 1
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "0801121d080110011a0b746573742d636c69656e7420012a083031323361626364"
+        }
+      ],
+      "hex": "2301000801121d080110011a0b746573742d636c69656e7420012a083031323361626364",
+      "name": "control hello"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "helloReply": {
+                "ghosttyCommit": "0123abcd",
+                "serverVersion": "0.1.0",
+                "version": 1
+              },
+              "id": 1
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "0801121308011205302e312e301a083031323361626364"
+        }
+      ],
+      "hex": "1901000801121308011205302e312e301a083031323361626364",
+      "name": "control hello reply"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "attach": {
+                "cols": 80,
+                "haveSeq": "0",
+                "heightPx": 768,
+                "historyLines": 10000,
+                "pane": 3,
+                "rows": 24,
+                "widthPx": 1280
+              },
+              "id": 2
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "08022a1108031050181820800a288006300040904e"
+        }
+      ],
+      "hex": "17010008022a1108031050181820800a288006300040904e",
+      "name": "control attach with position zero"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "attached": {
+                "cols": 80,
+                "mode": "REPLAY",
+                "rows": 24,
+                "startSeq": "1099511627776"
+              },
+              "id": 2
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "08022a0d08808080808020100118502018"
+        }
+      ],
+      "hex": "13010008022a0d08808080808020100118502018",
+      "name": "control attached"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "create": {
+                "argv": [
+                  "make",
+                  "-j3"
+                ],
+                "cols": 80,
+                "cwd": "/srv",
+                "name": "build",
+                "rows": 24
+              },
+              "id": 3
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "0803221c0a056275696c6412042f7372761a046d616b651a032d6a3320502818"
+        }
+      ],
+      "hex": "2201000803221c0a056275696c6412042f7372761a046d616b651a032d6a3320502818",
+      "name": "control create"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "ack": {
+                "pane": 3,
+                "seq": "262144"
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "5206080310808010"
+        }
+      ],
+      "hex": "0a01005206080310808010",
+      "name": "control ack"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "event": {
+                "exited": -1,
+                "pane": 3
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "320d080318ffffffffffffffffff01"
+        }
+      ],
+      "hex": "110100320d080318ffffffffffffffffff01",
+      "name": "control event exited"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "event": {
+                "pane": 3,
+                "resized": {
+                  "cols": 120,
+                  "rows": 40
+                }
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "320808033a0408781028"
+        }
+      ],
+      "hex": "0c0100320808033a0408781028",
+      "name": "control event resized"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "done": {},
+              "id": 5
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "08054a00"
+        }
+      ],
+      "hex": "06010008054a00",
+      "name": "control done"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "error": {
+                "code": "no_such_pane",
+                "message": "pane 9 does not exist"
+              },
+              "id": 4
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "080442250a0c6e6f5f737563685f70616e65121570616e65203920646f6573206e6f74206578697374"
+        }
+      ],
+      "hex": "2b0100080442250a0c6e6f5f737563685f70616e65121570616e65203920646f6573206e6f74206578697374",
+      "name": "control error"
+    },
+    {
+      "frames": [
+        {
+          "channel": 1,
+          "kind": "input",
+          "payload": "6b"
+        }
+      ],
+      "hex": "030509aa0285ff0303016b",
+      "name": "unknown types are skipped"
+    },
+    {
+      "frames": [],
+      "hex": "030301",
+      "name": "incomplete frame"
+    },
+    {
+      "error": "bad_header",
+      "frames": [
+        {
+          "channel": 1,
+          "kind": "input",
+          "payload": "6b"
+        }
+      ],
+      "hex": "0303016b00",
+      "name": "error after a good frame"
+    },
+    {
+      "error": "bad_header",
+      "frames": [],
+      "hex": "00",
+      "name": "zero length"
+    },
+    {
+      "error": "bad_header",
+      "frames": [],
+      "hex": "0102",
+      "name": "no room for a channel"
+    },
+    {
+      "error": "bad_header",
+      "frames": [],
+      "hex": "020280",
+      "name": "channel cut by the length"
+    },
+    {
+      "error": "bad_varint",
+      "frames": [],
+      "hex": "8200",
+      "name": "overlong length"
+    },
+    {
+      "error": "bad_varint",
+      "frames": [],
+      "hex": "03028000",
+      "name": "overlong channel"
+    },
+    {
+      "error": "bad_varint",
+      "frames": [],
+      "hex": "8080808010",
+      "name": "length over 32 bits"
+    },
+    {
+      "error": "frame_too_large",
+      "frames": [],
+      "hex": "818040",
+      "name": "length over 1 MiB"
+    },
+    {
+      "error": "bad_zstd",
+      "frames": [],
+      "hex": "0a82016e6f74207a737464",
+      "name": "not zstd"
+    },
+    {
+      "error": "bad_zstd",
+      "frames": [],
+      "hex": "0d820128b52ffd20031900006162",
+      "name": "truncated zstd"
+    },
+    {
+      "error": "bad_zstd",
+      "frames": [],
+      "hex": "1a820128b52ffd200319000061626328b52ffd2003190000616263",
+      "name": "two zstd frames"
+    },
+    {
+      "error": "bad_zstd",
+      "frames": [],
+      "hex": "0a8201502a4d1800000000",
+      "name": "skippable zstd frame"
+    },
+    {
+      "error": "payload_too_large",
+      "frames": [],
+      "hex": "9901820128b52ffd8058010040005400001000000100fbff39c0020200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100009000000",
+      "name": "zstd bomb declaring its size"
+    },
+    {
+      "error": "payload_too_large",
+      "frames": [],
+      "hex": "9501820128b52ffd00585400001000000100fbff39c0020200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100002001000020010000200100009000000",
+      "name": "zstd bomb without a size"
+    }
+  ],
+  "description": "Feed `hex` to a new decoder. It must yield `frames` in order, then fail with `error` if present, and otherwise wait for more bytes. Payloads are decompressed. `message` is the CONTROL payload in proto3 JSON. When `canonical` is true, encoding `frames` without compression must give exactly `hex`."
+}

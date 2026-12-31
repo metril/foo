@@ -1,0 +1,174 @@
+// Control messages of the Foo wire protocol, version 1. They are the payload of
+// CONTROL frames on channel 0: clients send ClientMessage, the server sends
+// ServerMessage.
+syntax = "proto3";
+
+package foo.v1;
+
+message ClientMessage {
+  // Repeated by the reply. Zero when no reply is expected.
+  uint32 id = 1;
+  oneof body {
+    Hello hello = 2;
+    List list = 3;
+    Create create = 4;
+    Attach attach = 5;
+    Detach detach = 6;
+    Resize resize = 7;
+    Focus focus = 8;
+    Kill kill = 9;
+    Ack ack = 10;
+    // Answers a PolicyRequest and repeats its id.
+    PolicyReply policy_reply = 11;
+  }
+}
+
+message ServerMessage {
+  // The id of the request answered. Zero for events. A PolicyRequest carries an
+  // id chosen by the server.
+  uint32 id = 1;
+  oneof body {
+    HelloReply hello_reply = 2;
+    ListReply list_reply = 3;
+    CreateReply create_reply = 4;
+    Attached attached = 5;
+    Event event = 6;
+    PolicyRequest policy_request = 7;
+    Error error = 8;
+    // Success of a request that has no reply of its own.
+    Done done = 9;
+  }
+}
+
+message Hello {
+  uint32 min_version = 1;
+  uint32 max_version = 2;
+  string client_id = 3;
+  bool compression = 4;
+  // Snapshots are only exchanged between equal commits.
+  string ghostty_commit = 5;
+}
+
+message HelloReply {
+  // The chosen version, or zero when the ranges do not overlap.
+  uint32 version = 1;
+  string server_version = 2;
+  string ghostty_commit = 3;
+}
+
+message List {}
+
+message ListReply {
+  repeated PaneInfo panes = 1;
+}
+
+message PaneInfo {
+  uint32 pane = 1;
+  uint32 session = 2;
+  uint32 tab = 3;
+  string name = 4;
+  string title = 5;
+  string cwd = 6;
+  uint32 cols = 7;
+  uint32 rows = 8;
+}
+
+message Create {
+  string name = 1;
+  string cwd = 2;
+  repeated string argv = 3;
+  uint32 cols = 4;
+  uint32 rows = 5;
+}
+
+message CreateReply {
+  uint32 pane = 1;
+}
+
+message Attach {
+  uint32 pane = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  uint32 width_px = 4;
+  uint32 height_px = 5;
+  // The next output position the client needs. Absent when it has none.
+  optional uint64 have_seq = 6;
+  bool read_only = 7;
+  // Scrollback lines wanted in a snapshot. Zero means the server's default.
+  uint32 history_lines = 8;
+}
+
+message Attached {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    REPLAY = 1;
+    SNAPSHOT = 2;
+  }
+  uint64 start_seq = 1;
+  Mode mode = 2;
+  // The pane's size, which another client may have set.
+  uint32 cols = 3;
+  uint32 rows = 4;
+}
+
+message Detach {
+  uint32 pane = 1;
+}
+
+message Resize {
+  uint32 pane = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  uint32 width_px = 4;
+  uint32 height_px = 5;
+}
+
+message Focus {
+  uint32 pane = 1;
+}
+
+message Kill {
+  uint32 pane = 1;
+}
+
+message Ack {
+  uint32 pane = 1;
+  uint64 seq = 2;
+}
+
+message Event {
+  uint32 pane = 1;
+  oneof kind {
+    PaneInfo created = 2;
+    // Exit status.
+    int32 exited = 3;
+    string title = 4;
+    string cwd = 5;
+    // The new name.
+    string renamed = 6;
+    // Sent in order with output, so it applies from this point on.
+    Size resized = 7;
+  }
+}
+
+message Size {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message Done {}
+
+message PolicyRequest {
+  uint32 pane = 1;
+  string category = 2;
+  string detail = 3;
+}
+
+message PolicyReply {
+  bool allow = 1;
+}
+
+message Error {
+  string code = 1;
+  string message = 2;
+}
