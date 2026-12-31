@@ -12,8 +12,9 @@ mod trim;
 
 use std::fmt;
 
-/// Largest width or height accepted, so a client cannot ask for gigabytes.
-pub const MAX_DIMENSION: u16 = 4096;
+/// Largest grid accepted: what the Mac's snapshot import takes.
+pub const MAX_COLUMNS: u16 = 2048;
+pub const MAX_ROWS: u16 = 1024;
 /// Replies kept until drained; later ones are dropped.
 pub const MAX_PENDING_REPLY_BYTES: usize = 256 * 1024;
 /// Events kept until drained; later ones are dropped.
@@ -231,6 +232,11 @@ impl Terminal {
         self.raw.format(true)
     }
 
+    /// The visible screen alone, without history, as [`Terminal::vt_text`].
+    pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
+        self.raw.screen_vt()
+    }
+
     /// Do one bounded step of history compression, for idle time. True while
     /// more remains.
     pub fn compress(&mut self) -> bool {
@@ -243,9 +249,16 @@ impl Terminal {
     }
 }
 
+/// Cut a finished snapshot down to at least the newest `history_lines` of
+/// history. `None` if it is not a complete snapshot.
+pub fn trim_snapshot(snapshot: &[u8], history_lines: usize) -> Option<Vec<u8>> {
+    let mut trim = trim::Trim::new(history_lines);
+    trim.push(snapshot);
+    trim.finish()
+}
+
 fn check_size(cols: u16, rows: u16) -> Result<(), Error> {
-    let ok = 1..=MAX_DIMENSION;
-    if ok.contains(&cols) && ok.contains(&rows) {
+    if (1..=MAX_COLUMNS).contains(&cols) && (1..=MAX_ROWS).contains(&rows) {
         Ok(())
     } else {
         Err(Error::InvalidValue)

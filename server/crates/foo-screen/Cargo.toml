@@ -1,0 +1,23 @@
+[package]
+name = "foo-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+foo-vt = { path = "../foo-vt" }
+libc.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+libtest-mimic.workspace = true
+
+# Test helper: a screen process that crashes, hangs or allocates on command.
+[[bin]]
+name = "foo-screen-test"
+
+[[test]]
+name = "repro"
+harness = false

@@ -120,6 +120,35 @@ struct FormatOptions {
     selection: *const c_void,
 }
 
+/// `GhosttyPoint`: the union is padded to two words.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    tag: c_int,
+    /// The union is 8-byte aligned.
+    gap: u32,
+    x: u16,
+    y: u32,
+    padding: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GridRef {
+    size: usize,
+    node: *mut c_void,
+    x: u16,
+    y: u16,
+}
+
+#[repr(C)]
+struct Selection {
+    size: usize,
+    start: GridRef,
+    end: GridRef,
+    rectangle: bool,
+}
+
 #[repr(C)]
 struct MemoryUsage {
     size: usize,
@@ -147,6 +176,7 @@ unsafe extern "C" {
     fn ghostty_snapshot_decoder_set(d: Handle, option: c_int, value: *const c_void) -> c_int;
     fn ghostty_snapshot_decoder_decode(d: Handle, t: *mut Handle) -> c_int;
     fn ghostty_snapshot_decoder_free(d: Handle);
+    fn ghostty_terminal_grid_ref(t: Handle, point: Point, out: *mut GridRef) -> c_int;
     fn ghostty_formatter_terminal_new(
         a: *const c_void,
         f: *mut Handle,
@@ -482,7 +512,43 @@ impl Raw {
         trim.finish().ok_or(Error::InvalidValue)
     }
 
+    /// A reference to a cell of the active area, valid until the next write.
+    fn active_ref(&self, x: u16, y: u16) -> Result<GridRef, Error> {
+        let point = Point {
+            tag: 0,
+            gap: 0,
+            x,
+            y: u32::from(y),
+            padding: 0,
+        };
+        let mut out = GridRef {
+            size: size_of::<GridRef>(),
+            node: ptr::null_mut(),
+            x: 0,
+            y: 0,
+        };
+        // SAFETY: the sized out struct matches `GhosttyGridRef`.
+        check(unsafe { ghostty_terminal_grid_ref(self.term.as_ptr(), point, &mut out) })?;
+        Ok(out)
+    }
+
+    pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
+        let (cols, rows) = self.size();
+        let selection = Selection {
+            size: size_of::<Selection>(),
+            start: self.active_ref(0, 0)?,
+            end: self.active_ref(cols.saturating_sub(1), rows.saturating_sub(1))?,
+            rectangle: false,
+        };
+        self.format_selection(true, ptr::from_ref(&selection).cast())
+    }
+
     pub fn format(&mut self, vt: bool) -> Result<Vec<u8>, Error> {
+        self.format_selection(vt, ptr::null())
+    }
+
+    /// `selection` is null or a `Selection` that outlives the call.
+    fn format_selection(&mut self, vt: bool, selection: *const c_void) -> Result<Vec<u8>, Error> {
         let options = FormatOptions {
             size: size_of::<FormatOptions>(),
             emit: c_int::from(vt),
@@ -506,7 +572,7 @@ impl Raw {
                     charsets: vt,
                 },
             },
-            selection: ptr::null(),
+            selection,
         };
         let mut formatter = ptr::null_mut();
         // SAFETY: the formatter borrows the terminal and is freed before

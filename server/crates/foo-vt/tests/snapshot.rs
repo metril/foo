@@ -113,10 +113,32 @@ fn resize_reflows_and_reports() {
 }
 
 #[test]
+fn screen_text_is_the_screen_without_history() {
+    let mut t = busy(100);
+    let screen = t.screen_vt().unwrap();
+    let mut copy = Terminal::new(80, 24, Limits::default()).unwrap();
+    copy.write(&screen);
+    assert_eq!(copy.scrollback_rows(), 0);
+    assert!(t.text().unwrap().ends_with(&copy.text().unwrap()));
+    assert_eq!(copy.cursor(), t.cursor());
+}
+
+#[test]
+fn a_finished_snapshot_can_be_trimmed() {
+    let mut t = busy(20_000);
+    let full = t.snapshot(usize::MAX).unwrap();
+    let trimmed = foo_vt::trim_snapshot(&full, 100).unwrap();
+    assert_eq!(trimmed, t.snapshot(100).unwrap());
+    assert_eq!(foo_vt::trim_snapshot(&full[..full.len() - 1], 100), None);
+}
+
+#[test]
 fn bad_sizes_are_refused() {
     let new = |c, r| Terminal::new(c, r, Limits::default());
     assert_eq!(new(0, 24).err(), Some(Error::InvalidValue));
-    assert_eq!(new(80, 5000).err(), Some(Error::InvalidValue));
+    assert_eq!(new(80, 1025).err(), Some(Error::InvalidValue));
+    assert_eq!(new(2049, 24).err(), Some(Error::InvalidValue));
+    assert!(new(2048, 1024).is_ok());
     let mut t = new(80, 24).unwrap();
     assert_eq!(t.resize(0, 0, (8, 16)), Err(Error::InvalidValue));
     assert_eq!(t.size(), (80, 24));

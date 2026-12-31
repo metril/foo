@@ -1,0 +1,436 @@
+//! The screen process: parsing, recovery, limits and confinement.
+
+mod common;
+
+use std::io::{BufRead, BufReader};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{Pane, SIZE, checkpoint_path, spec};
+use foo_screen::{Notice, Size, Snapshot, Spec};
+use foo_vt::Event;
+
+fn kill(pid: u32) {
+    assert!(pid > 1);
+    // SAFETY: the screen process this test started.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+}
+
+fn lines(n: usize) -> Vec<u8> {
+    (0..n)
+        .flat_map(|i| format!("\x1b[3{}mline {i}\x1b[0m\r\n", i % 8).into_bytes())
+        .collect()
+}
+
+fn failing(n: &Notice) -> bool {
+    matches!(n, Notice::Skipped { .. })
+}
+
+#[tokio::test]
+async fn replies_and_events_arrive_once_and_snapshots_match() {
+    let mut pane = Pane::new(spec());
+    pane.feed(b"one \x1b]2;title\x07\x07\x1b[6");
+    pane.feed(b"n two");
+    pane.settle().await;
+    assert_eq!(pane.requested, [0]);
+    assert_eq!(pane.replies, b"\x1b[1;5R");
+    assert_eq!(pane.events, [Event::Bell, Event::Title("title".into())]);
+    assert_eq!(pane.attached_text().await, "one  two");
+    assert!(pane.notices.is_empty(), "{:?}", pane.notices);
+}
+
+#[tokio::test]
+async fn resizes_apply_in_order_and_bad_sizes_are_refused() {
+    let mut pane = Pane::new(spec());
+    pane.feed(&[b'a'; 100]);
+    pane.resize(Size { cols: 20, ..SIZE });
+    pane.feed(b"\x1b[?2048h\r\nnext\x1b[18t");
+    assert!(!pane.screen.resize(Size { cols: 2049, ..SIZE }));
+    assert!(!pane.screen.resize(Size { rows: 1025, ..SIZE }));
+    assert!(!pane.screen.resize(Size { rows: 0, ..SIZE }));
+    let state = pane.snapshot(100).await;
+    let mut term = pane.restore(&state);
+    assert_eq!(term.size(), (20, 24));
+    assert_eq!(term.text().unwrap(), pane.direct().text().unwrap());
+    let replies = String::from_utf8_lossy(&pane.replies).into_owned();
+    assert_eq!(replies.matches("\x1b[8;24;20t").count(), 1, "{replies:?}");
+}
+
+#[tokio::test]
+async fn a_killed_process_is_rebuilt_without_repeating_replies() {
+    let mut pane = Pane::new(spec());
+    pane.feed(b"\x1b[6n\x07before\r\n");
+    pane.resize(Size { cols: 100, ..SIZE });
+    pane.feed(b"\x1b[5n");
+    pane.settle().await;
+    let (replies, events) = (pane.replies.clone(), pane.events.clone());
+    let old = pane.screen.pid();
+    kill(old);
+    pane.until_notice(|n| *n == Notice::Restarted).await;
+    pane.feed(b"after\x1b[c");
+    pane.settle().await;
+    assert_ne!(pane.screen.pid(), old);
+    assert!(
+        !std::path::Path::new(&format!("/proc/{old}")).exists(),
+        "zombie"
+    );
+    assert_eq!(pane.requested, [0, 0]);
+    assert_eq!(pane.replies, [&replies[..], b"\x1b[?62;22c"].concat());
+    assert_eq!(pane.events, events);
+    assert_eq!(pane.attached_text().await, pane.direct_text());
+}
+
+#[tokio::test]
+async fn checkpoints_bound_the_replay_and_survive_a_new_server() {
+    let mut first = Pane::new(Spec {
+        checkpoint_every: 4096,
+        ..spec()
+    });
+    for _ in 0..8 {
+        first.feed(&lines(200));
+        first.feed(b"\x1b[5n");
+        first.settle().await;
+    }
+    first.checkpoint().await.expect("a checkpoint");
+    let (log, text) = (first.log.clone(), first.direct_text());
+    let path = first.screen_spec_path();
+    drop(first);
+    let mut next = Pane::resume(
+        Spec {
+            checkpoint: path,
+            ..spec()
+        },
+        log,
+    );
+    // A query the old server never saw answered.
+    next.settle().await;
+    assert_eq!(next.requested, [next.log.len() as u64]);
+    assert_eq!(next.replies, b"", "nothing is answered twice");
+    next.feed(b"\x1b[5n");
+    assert_eq!(next.attached_text().await, text);
+    assert_eq!(next.replies, b"\x1b[0n");
+}
+
+#[tokio::test]
+async fn output_missed_while_down_is_answered_by_the_next_server() {
+    let path = checkpoint_path();
+    let resume = |log| {
+        Pane::resume(
+            Spec {
+                checkpoint: path.clone(),
+                ..spec()
+            },
+            log,
+        )
+    };
+    let mut first = resume(Vec::new());
+    first.feed(b"\x1b[5n");
+    first.settle().await;
+    let mut log = first.log.clone();
+    drop(first);
+    log.extend_from_slice(b"printed while down\x1b[6n");
+    let mut next = resume(log);
+    next.settle().await;
+    assert_eq!(next.replies, b"\x1b[1;19R");
+}
+
+#[tokio::test]
+async fn output_that_fails_twice_is_skipped() {
+    for (mark, spec) in [
+        ("@CRASH", spec()),
+        (
+            "@SPIN",
+            Spec {
+                cpu: Duration::from_millis(100),
+                ..spec()
+            },
+        ),
+        (
+            "@HANG",
+            Spec {
+                stall: Duration::from_millis(300),
+                ..spec()
+            },
+        ),
+        (
+            "@ALLOC",
+            Spec {
+                address_space: 512 << 20,
+                ..spec()
+            },
+        ),
+    ] {
+        let mut pane = Pane::new(spec);
+        pane.feed(b"kept until the failure\x1b[5n");
+        pane.settle().await;
+        let from = pane.log.len() as u64;
+        pane.feed(mark.as_bytes());
+        pane.until_notice(failing).await;
+        pane.feed(b"carries on\x1b[5n");
+        pane.settle().await;
+        assert_eq!(
+            pane.notices,
+            [
+                Notice::Restarted,
+                Notice::Skipped {
+                    from,
+                    to: from + mark.len() as u64
+                }
+            ],
+            "{mark}"
+        );
+        assert_eq!(pane.replies, b"\x1b[0n\x1b[0n", "{mark}");
+        assert_eq!(pane.attached_text().await, "carries on", "{mark}");
+    }
+}
+
+#[tokio::test]
+async fn restarts_are_limited() {
+    let window = Duration::from_secs(2);
+    let mut pane = Pane::new(Spec {
+        max_restarts: 2,
+        restart_window: window,
+        ..spec()
+    });
+    for _ in 0..2 {
+        pane.feed(b"@CRASH");
+        pane.settle().await;
+        if pane.notices.contains(&Notice::Disabled) {
+            break;
+        }
+    }
+    pane.until_notice(|n| *n == Notice::Disabled).await;
+    let off = Instant::now();
+    assert_eq!(pane.screen.pid(), 0);
+    pane.feed(b"dropped");
+    // Attaching still works, from the checkpoint and the ring.
+    let state = pane.snapshot_now(100).await;
+    pane.restore(&state);
+    tokio::time::sleep(window.saturating_sub(off.elapsed()) + Duration::from_millis(100)).await;
+    pane.feed(b"back");
+    pane.settle().await;
+    assert!(pane.screen.pid() > 0);
+    assert_eq!(pane.attached_text().await, "back");
+}
+
+#[tokio::test]
+async fn a_slow_screen_is_fed_again_from_the_ring() {
+    let mut pane = Pane::new(Spec {
+        queue_bytes: 1024,
+        ..spec()
+    });
+    let pid = {
+        pane.settle().await;
+        pane.screen.pid()
+    };
+    let start = Instant::now();
+    for _ in 0..200 {
+        pane.feed(&lines(50));
+    }
+    assert!(start.elapsed() < Duration::from_secs(1), "write waited");
+    assert_eq!(pane.attached_text().await, pane.direct_text());
+    assert!(pane.requested.len() > 1, "{:?}", pane.requested);
+    assert_eq!(pane.screen.pid(), pid, "a healthy process is kept");
+}
+
+#[tokio::test]
+async fn output_that_left_the_ring_is_a_gap_and_history_stays() {
+    let mut pane = Pane::new(Spec {
+        queue_bytes: 16,
+        ..spec()
+    });
+    pane.feed(b"early\r\n\x1b]0;unfinished");
+    pane.settle().await;
+    // Turned away: the queue is full. Then the ring moves past it.
+    pane.feed(b"x".repeat(32).as_slice());
+    pane.feed(b"lost");
+    let from = pane.log.len() - 4;
+    pane.first = pane.log.len();
+    pane.feed(b"late");
+    pane.settle().await;
+    let gap = pane
+        .notices
+        .iter()
+        .find(|n| matches!(n, Notice::Gap { .. }));
+    assert!(gap.is_some(), "{:?} {from}", pane.notices);
+    let text = pane.attached_text().await;
+    assert!(text.contains("early") && text.contains("late"), "{text:?}");
+}
+
+#[tokio::test]
+async fn an_unfinished_string_attaches_from_the_checkpoint() {
+    let mut spec = spec();
+    spec.limits.continuation_bytes = 64;
+    let mut pane = Pane::new(spec);
+    pane.feed(b"seen\r\n");
+    let at = pane.checkpoint().await.expect("checkpoint");
+    pane.resize(Size { cols: 90, ..SIZE });
+    pane.feed(b"more\x1b]2;");
+    pane.feed(&[b't'; 500]);
+    let state = pane.snapshot(100).await;
+    assert!(
+        matches!(state, Snapshot::State { seq, .. } if seq == at),
+        "{state:?}"
+    );
+    // Applying the output from there, the client is where the server is.
+    pane.feed(b"\x07done");
+    let mut client = pane.restore(&state);
+    assert_eq!(client.vt_text().unwrap(), pane.direct().vt_text().unwrap());
+}
+
+#[tokio::test]
+async fn an_oversized_snapshot_falls_back_to_the_screen() {
+    let mut pane = Pane::new(Spec {
+        max_snapshot: 4096,
+        ..spec()
+    });
+    pane.feed(&lines(2000));
+    let state = pane.snapshot(usize::MAX).await;
+    let Snapshot::Text { seq, data } = state else {
+        panic!("{state:?}");
+    };
+    assert_eq!(seq, pane.log.len() as u64);
+    let text = String::from_utf8_lossy(&data);
+    assert!(text.contains("line 1999") && !text.contains("line 1000"));
+}
+
+#[tokio::test]
+async fn the_process_is_confined_and_inherits_nothing() {
+    let file = std::fs::File::open("/dev/null").expect("open");
+    // SAFETY: a duplicate without close-on-exec, owned from here.
+    let leaked = unsafe { OwnedFd::from_raw_fd(libc::dup(file.as_raw_fd())) };
+    let mut pane = Pane::new(spec());
+    pane.feed(b"@PROBE");
+    pane.settle().await;
+    drop(leaked);
+    let replies = String::from_utf8_lossy(&pane.replies).into_owned();
+    assert_eq!(replies, "file=false net=false exec=false fds=0");
+}
+
+/// Voluntary and involuntary context switches of every thread of `pid`.
+fn switches(pid: u32) -> u64 {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("threads")
+        .flat_map(|task| std::fs::read_to_string(task.unwrap().path().join("status")))
+        .flat_map(|status| {
+            status
+                .lines()
+                .filter(|l| l.contains("ctxt_switches"))
+                .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .collect::<Vec<_>>()
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn an_idle_screen_never_wakes() {
+    let mut pane = Pane::new(spec());
+    pane.feed(&lines(5000));
+    pane.settle().await;
+    let pid = pane.screen.pid();
+    let before = switches(pid);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(switches(pid), before);
+}
+
+#[tokio::test]
+async fn dropping_the_handle_ends_the_process() {
+    let mut pane = Pane::new(spec());
+    pane.settle().await;
+    let pid = pane.screen.pid();
+    let exit = pidfd(pid);
+    drop(pane);
+    wait_for_exit(exit).await;
+}
+
+fn pidfd(pid: u32) -> OwnedFd {
+    // SAFETY: returns a new descriptor or -1.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    assert!(fd >= 0, "pidfd_open");
+    // SAFETY: just opened, owned from here.
+    unsafe { OwnedFd::from_raw_fd(fd as i32) }
+}
+
+/// A pidfd turns readable when the process has ended.
+async fn wait_for_exit(fd: OwnedFd) {
+    // SAFETY: the descriptor stays open while registered.
+    let fd = unsafe { tokio::io::unix::AsyncFd::register(fd) }.expect("register");
+    let ready = tokio::time::timeout(Duration::from_secs(10), fd.readable()).await;
+    drop(
+        ready
+            .expect("the screen process is still running")
+            .expect("poll"),
+    );
+}
+
+#[tokio::test]
+async fn the_process_dies_with_a_killed_server() {
+    // Idle, and too busy to notice end of file.
+    for input in ["", "@HANG"] {
+        let mut server = Command::new(env!("CARGO_BIN_EXE_foo-screen-test"))
+            .arg("server")
+            .arg(checkpoint_path())
+            .env("FOO_SCREEN_TEST_INPUT", input)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("server");
+        let mut line = String::new();
+        BufReader::new(server.stdout.take().unwrap())
+            .read_line(&mut line)
+            .expect("pid");
+        let exit = pidfd(line.trim().parse().expect("pid"));
+        server.kill().expect("kill -9");
+        server.wait().expect("reap");
+        wait_for_exit(exit).await;
+    }
+}
+
+#[tokio::test]
+async fn a_resize_beside_a_checkpoint_survives_a_restart() {
+    let mut pane = Pane::new(spec());
+    pane.feed(&[b'a'; 100]);
+    pane.settle().await;
+    let screen = std::sync::Arc::clone(&pane.screen);
+    let mut checkpoint = std::pin::pin!(screen.checkpoint());
+    // Ask, let the request go out, then resize at the same position.
+    // One poll registers the request without letting anything else run.
+    std::future::poll_fn(|cx| {
+        assert!(checkpoint.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::task::yield_now().await;
+    pane.resize(Size { cols: 20, ..SIZE });
+    pane.settle().await;
+    kill(pane.screen.pid());
+    pane.until_notice(|n| *n == Notice::Restarted).await;
+    pane.settle().await;
+    let state = pane.snapshot(100).await;
+    assert_eq!(pane.restore(&state).size(), (20, 24));
+}
+
+#[tokio::test]
+async fn a_checkpoint_that_does_not_restore_is_replaced() {
+    let path = checkpoint_path();
+    let mut first = Pane::new(Spec {
+        checkpoint: path.clone(),
+        ..spec()
+    });
+    first.feed(b"hello");
+    first.checkpoint().await.expect("checkpoint");
+    drop(first);
+    let mut bytes = std::fs::read(&path).expect("file");
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, bytes).expect("damage");
+    let mut next = Pane::resume(
+        Spec {
+            checkpoint: path,
+            ..spec()
+        },
+        b"hello".to_vec(),
+    );
+    next.feed(b" again\x1b[5n");
+    next.settle().await;
+    assert_eq!(next.replies, b"\x1b[0n");
+}
