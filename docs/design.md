@@ -37,7 +37,7 @@ Mac: Foo.app ── ssh ──> host: foo connect ─ unix socket ─ foo server
 VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 ```
 - **`foo hold`**: tiny process owning one PTY and a bounded output buffer. Shells survive a server crash or upgrade. Each runs in its own transient systemd user scope, because a service restart would otherwise kill it; without linger it daemonises outside the user manager.
-- **`foo server`**: sessions, layouts, screen state (libghostty-vt), history on disk, events. Checkpoints each screen with its sequence number, so a restart recovers even if a holder's buffer overflowed. A full buffer drops the oldest output and never blocks the program. Unix socket only, same-user peer check.
+- **`foo server`**: sessions, layouts, screen state (libghostty-vt), scrollback history, events. Checkpoints each screen with its sequence number, so a restart recovers even if a holder's buffer overflowed. A full buffer drops the oldest output and never blocks the program. Unix socket only, same-user peer check.
 - **`foo connect`**: stdio bridge run over SSH. Version handshake first, then multiplexed panes with per-pane flow control.
 - **Reconnect:** replay missed bytes by sequence number; if the buffer was exceeded, send a libghostty-vt snapshot, which covers both screens, modes and unfinished input. A patch exposes snapshot import to the app; replaying generated terminal output is the fallback if that fails in milestone 0. Server and Mac build from the same Ghostty commit.
 - **Terminal queries:** exactly one side replies, the Foo server or tmux. Mac surfaces and `foo attach` never do, or programs would receive duplicate answers.
@@ -48,15 +48,18 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 - **VS Code extension (TypeScript):** runs on the host under Remote-SSH. It adds a Foo terminal profile and an attach/create picker, both running `foo attach`. Closing the terminal detaches. VS Code draws these panes itself, so they do not use libghostty.
 
 ## Scrollback, mouse and copying
-- **Scrollback:** 100,000 lines per pane by default, set with `scrollback_lines` globally or per host (0 turns it off). The Foo server keeps it on disk, with a total cap per host (default 5 GB, configurable) that drops the oldest history of closed panes first, then of open ones.
+- **Scrollback is in memory by default,** 100,000 lines per pane (`scrollback_lines`, 0 turns it off). The newest 10,000 lines stay ready to display; older ones are held as compressed blocks.
+- **Disk is opt-in** with `history = "disk"`, globally, per host, or per session or pane from the menu or CLI. It allows `scrollback_lines = "unlimited"` and is the only mode whose scrollback survives a reboot. Turning it on saves what is already in memory; turning it off asks whether to delete the files.
+- **Always bounded.** Per-host totals apply even to "unlimited": 512 MiB in memory and 5 GiB on disk by default. At a limit, the oldest history of closed panes goes first, then of open ones. Disk writing pauses, with a visible warning, when the filesystem has under 5% free. Saved history of closed panes expires after 30 days.
+- **Manageable.** `foo history ls | rm | export | move` and a Settings page list each pane's lines, size, age and location.
 - **Loading:** attaching sends the screen and the latest 10,000 lines. Scrolling past that loads more. Ghostty snapshots carry history newest-first so a decoder can prepend it; rebuilding the pane's view is the fallback. Search runs on the server over the full history.
-- **On disk:** `~/.local/state/foo/panes/<id>/` (directories 0700, files 0600).
+- **One format, two locations:** `$XDG_RUNTIME_DIR/foo/panes/<id>/` for memory mode (a RAM-backed filesystem, so history also survives a server crash or upgrade), `~/.local/state/foo/panes/<id>/` for disk mode. Directories 0700, files 0600. If no RAM-backed directory exists, the server keeps blocks in its own memory and never falls back to disk.
   - `history/NNNNNN.zst`: append-only segments of finished lines as UTF-8 text with standard colour and link escape codes. Lines are stored unwrapped, so they fit any window width. Each segment is a series of independent zstd frames of about 256 KiB of text, readable with `zstdcat FILE | less -R`.
   - `history/index`: first line number, time and byte offset of each frame, plus prompt marks. It can be rebuilt from the segments.
   - `screen.snap`: latest Ghostty snapshot of the live screen, replaced atomically. If a newer Ghostty cannot read it, only the live screen is lost, not history.
   - Only lines that have scrolled off the screen are written, in batches and never on the typing path. Full-screen programs and progress-bar redraws add nothing. Trimming deletes whole old segments.
   - To show old lines, the server loads the frames into a temporary terminal at the client's width and sends the result as snapshot pages.
-  - Clearing scrollback (`CSI 3 J`, sent by many `clear` commands) deletes it from disk too. Files are not encrypted. Inline images are not kept in history.
+  - Clearing scrollback (`CSI 3 J`, sent by many `clear` commands) deletes saved history too. Files are not encrypted. Inline images are not kept in history.
 - **tmux panes:** older history comes from tmux and is bounded by its own `history-limit` (2,000 lines by default, set in `tmux.conf`, new panes only). Foo shows that limit and never changes it. While attached, Foo keeps new output up to its own limit.
 - **Mouse:** click to focus panes, tabs and sidebar items; drag dividers; drag, double-click and triple-click to select; Option-drag for a rectangle; Cmd-click links; right-click menu. Selection stays inside one pane and wrapped lines copy as one line.
 - **Programs that use the mouse** (vim, htop) receive clicks and scrolling; hold Shift to select text instead. On attach, Foo restores each pane's mouse mode, read from tmux's `mouse_*` flags on tmux hosts.
@@ -123,14 +126,14 @@ Each gets its own detailed plan and ends with a build you can install.
 4. **VS Code.** `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
 5. **Files and network.** Copy both ways, open links, port forwarding, image paste/drag with the remote path typed for you.
 6. **1Password.** Provider interface, 1Password provider, fill picker with host bindings, per-host SSH agent choice.
-7. **Restore and agents.** Layout, folder and scrollback after reboot; approved commands rerun. Agent hooks report working/waiting/done; approved agents resume their conversation. Broadcast input.
+7. **Restore and agents.** Layout and folder after reboot, plus scrollback where disk history is on; approved commands rerun. Agent hooks report working/waiting/done; approved agents resume their conversation. Broadcast input.
 8. **Daily-use release.** Explicit local server on the Mac, performance and security pass, docs, v0.1.
 
 **Unscheduled ideas:** secrets for remote commands (hosts request only secrets listed on the Mac, each approved there; no permanent approval), more password managers, iPhone client, hotkey window, floating panes, host browser pane, predictive typing; in VS Code, a session tree, opening files from Foo, and sending text from the editor. `FooCore` stays free of Mac-only code; nothing else is built for these.
 
 ## Details that are easy to get wrong
 - **Agent status on tmux hosts:** the hook sets a tmux pane option that the app subscribes to, so no Foo install is needed. Updates arrive at most once a second. Hooks never change an agent's own permission settings.
-- **History on disk** can contain secrets: owner-only files, size cap, per-host off switch.
+- **Saved history** can contain secrets, which is one reason disk is opt-in. The pane shows an indicator while its history is being saved.
 - **Reruns:** only commands you approved, stored as argument lists, never taken from terminal output.
 - **After reboot or logout,** the server starts only if you enabled its systemd user service (with linger) during install.
 - **Ghostty pin:** start from v1.4.0, which covers every 2026-10-27 advisory.
@@ -139,6 +142,7 @@ Each gets its own detailed plan and ends with a build you can install.
 ## Verification
 - **Local, on Linux:** `cargo nextest run`; `swift test` for FooCore in the Swift container. Every test gets its own socket, state directory and `tmux -L` server.
 - **Integration:** real SSH to a container; kill the link mid-output and compare screens; kill and `systemctl --user restart` the server and confirm shells live; log out with and without linger; restart the container and confirm restore; old client against new server.
+- **History modes:** memory mode writes nothing under the state directory; switch modes mid-session; hit each limit; fill the filesystem; crash the server; reboot in both modes.
 - **Scrollback and mouse:** fill a pane past its limit, reattach, load older lines and search them; attach to an already running vim and htop on both backends and confirm clicks, scrolling and Shift-select; copy wrapped and wide-character text.
 - **tmux:** recorded transcripts plus live tests on tmux 3.6 and 3.2; flood output, resize, force-detach.
 - **VS Code:** extension tests on Linux; reload the window and confirm the same session returns; attach from the Mac at the same time.
