@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::*;
-use foo_hold::{Client, Scope, Status, WinSize, proto};
+use foo_hold::{Client, Event, Scope, Status, WinSize, proto};
 
 const MIB: u64 = 1024 * 1024;
 const RING: u64 = foo_hold::RING_CAPACITY as u64;
@@ -170,12 +170,20 @@ fn large_input_reaches_a_program_that_reads_late() {
     );
     let mut c = connect(&h);
     read_until(&mut c, 0, |s| text(s).contains("up"));
-    let writer = std::thread::spawn(move || {
-        c.write(&vec![b'x'; MIB as usize]).unwrap();
-        c
-    });
+    let input = vec![b'x'; MIB as usize];
+    let mut sent = c.write(&input).unwrap();
+    assert_eq!(
+        sent,
+        proto::INPUT_WINDOW,
+        "the window bounds what is queued"
+    );
     fs::write(go, "").unwrap();
-    let mut c = writer.join().unwrap();
+    while sent < input.len() {
+        if c.writable() == 0 {
+            while !matches!(c.next_event().unwrap(), Event::Taken { .. }) {}
+        }
+        sent += c.write(&input[sent..]).unwrap();
+    }
     let seen = read_to_exit(&mut c, 0);
     assert!(text(&seen).contains("1048576"), "{}", text(&seen));
 }
@@ -248,7 +256,87 @@ fn waits_for_a_slow_server_then_overwrites() {
     // The stalled server is still connected and learns what it lost.
     let seen = read_until(&mut stalled, 0, |s| s.end() == len);
     assert!(!seen.gaps.is_empty());
+    assert!(seen.before_gaps > 0, "nothing arrived before the gap");
+    assert!(!seen.data.is_empty());
     seen.assert_pattern();
+}
+
+/// Bytes the process has written, which shows whether it is being held up.
+fn written(pid: u32) -> u64 {
+    let io = fs::read_to_string(format!("/proc/{pid}/io")).unwrap();
+    let line = io.lines().find_map(|l| l.strip_prefix("wchar: ")).unwrap();
+    line.parse().unwrap()
+}
+
+#[test]
+fn one_stall_costs_one_gap() {
+    let fx = Fixture::new();
+    let (go, done) = (fx.path("go"), fx.path("done"));
+    let len = 96 * MIB;
+    let paths = [done.to_str().unwrap(), go.to_str().unwrap()];
+    let h = fx.spawn("p1", &[BIN, "emit", &len.to_string(), paths[0], paths[1]]);
+    let mut c = connect(&h);
+    c.read_from(0).unwrap();
+    sync(&mut c);
+    fs::write(&go, "").unwrap();
+    // Far more than the ring and socket hold: the holder stopped waiting.
+    wait_for("the holder to give up", || {
+        (written(h.child_pid) > RING + 8 * MIB).then_some(())
+    });
+    let (mut at, mut gaps) = (0u64, 0);
+    while at < len {
+        match c.next_event().unwrap() {
+            Event::Data { seq, bytes } => {
+                assert_eq!(seq, at, "not contiguous");
+                // A server slower than the program, about 60 MiB/s: a model of
+                // load, not synchronisation.
+                std::thread::sleep(Duration::from_nanos(16 * bytes.len() as u64));
+                for &b in bytes {
+                    assert_eq!(b, pattern(at), "byte {at}");
+                    at += 1;
+                }
+            }
+            Event::Gone { first_seq } => {
+                gaps += 1;
+                assert!(gaps == 1, "gap {gaps} at {at} to {first_seq}");
+                at = first_seq;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(gaps, 1);
+}
+
+#[test]
+fn a_server_killed_mid_read_loses_nothing_it_had() {
+    let fx = Fixture::new();
+    let (h, done) = fx.emit("p1", 1 << 40);
+    let progress = fx.path("progress");
+    let mut reader = Command::new(BIN)
+        .arg("reader")
+        .args([&h.socket, &progress])
+        .env("FOO_TEST_DIR", &fx.dir)
+        .spawn()
+        .unwrap();
+    let at = wait_for("the reader to be well under way", || {
+        let at: u64 = fs::read_to_string(&progress).ok()?.parse().ok()?;
+        (at > 2 * MIB).then_some(at)
+    });
+    reader.kill().unwrap(); // SIGKILL, with output in flight
+    let status = reader.wait().unwrap();
+    assert_eq!(status.code(), None, "the reader failed on its own");
+
+    // The program carries on, and a new server gets exact bytes.
+    let next = wait_for("output without a server", || {
+        let next = connect(&h).hello().next_seq;
+        (next > at + 2 * RING).then_some(next)
+    });
+    let mut c = connect(&h);
+    let from = c.hello().first_seq;
+    assert!(from >= next - RING);
+    let seen = read_until(&mut c, from, |s| s.data.len() as u64 > RING);
+    seen.assert_pattern();
+    assert!(alive(h.child_pid) && !done.exists());
 }
 
 #[test]
@@ -308,6 +396,205 @@ fn idle_holder_never_wakes() {
             (proc_counters(h.holder_pid) == before).then_some(())
         });
     }
+}
+
+#[test]
+fn holder_with_no_client_at_all_never_wakes() {
+    let fx = Fixture::new();
+    let h = fx.sh("p1", "echo up; exec sleep 30");
+    wait_for("a quiet window", || {
+        let before = proc_counters(h.holder_pid);
+        std::thread::sleep(Duration::from_millis(500));
+        (proc_counters(h.holder_pid) == before).then_some(())
+    });
+}
+
+/// A connection made by hand, to control exactly what is sent.
+struct Raw(UnixStream, Vec<u8>);
+
+impl Raw {
+    fn open(h: &foo_hold::HoldHandle) -> Raw {
+        let s = UnixStream::connect(&h.socket).unwrap();
+        s.set_read_timeout(Some(DEADLINE)).unwrap();
+        s.set_write_timeout(Some(DEADLINE)).unwrap();
+        let mut hello = Vec::new();
+        proto::encode_hello(&mut hello, proto::VERSION, proto::VERSION);
+        let mut raw = Raw(s, Vec::new());
+        raw.send(&hello);
+        raw
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        self.0.write_all(bytes).expect("send");
+    }
+
+    /// Reads until a Pong.
+    fn pong(&mut self) {
+        loop {
+            while let Some((body, used)) = proto::split(&self.1).unwrap() {
+                let pong = matches!(proto::decode_reply(body), Some(proto::Reply::Pong));
+                self.1.drain(..used);
+                if pong {
+                    return;
+                }
+            }
+            let mut buf = [0; 4096];
+            let n = self.0.read(&mut buf).expect("no Pong");
+            assert!(n > 0, "closed");
+            self.1.extend_from_slice(&buf[..n]);
+        }
+    }
+}
+
+/// A pane whose program never reads its input.
+fn deaf_pane(fx: &Fixture) -> (foo_hold::HoldHandle, std::path::PathBuf) {
+    let size = fx.path("size");
+    let h = fx.sh(
+        "p1",
+        &format!(
+            "stty raw -echo; trap 'exit 3' INT; trap 'stty size > {}' WINCH; echo up; \
+             while :; do sleep 0.02; done",
+            size.display()
+        ),
+    );
+    let mut c = connect(&h);
+    read_until(&mut c, 0, |s| text(s).contains("up"));
+    (h, size)
+}
+
+/// Control messages that must get through whatever input is queued.
+fn controls() -> Vec<u8> {
+    let mut out = Vec::new();
+    proto::encode_resize(
+        &mut out,
+        WinSize {
+            cols: 99,
+            rows: 33,
+            width_px: 0,
+            height_px: 0,
+        },
+    );
+    proto::encode_ping(&mut out);
+    out
+}
+
+fn writes(bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in vec![b'x'; bytes].chunks(proto::MAX_CHUNK) {
+        proto::encode_write(&mut out, chunk);
+    }
+    out
+}
+
+#[test]
+fn control_messages_pass_a_stuck_paste() {
+    let fx = Fixture::new();
+    let (h, size) = deaf_pane(&fx);
+    let mut raw = Raw::open(&h);
+    raw.send(&writes(proto::INPUT_WINDOW));
+    raw.send(&controls());
+    raw.pong();
+    wait_for("resize", || {
+        (fs::read_to_string(&size).ok()? == "33 99\n").then_some(())
+    });
+    let mut int = Vec::new();
+    proto::encode_signal(&mut int, libc::SIGINT);
+    raw.send(&int);
+    wait_for("interrupt", || (!alive(h.child_pid)).then_some(()));
+}
+
+#[test]
+fn a_new_server_is_not_blocked_by_an_old_paste() {
+    let fx = Fixture::new();
+    let (h, _) = deaf_pane(&fx);
+    // More than the holder will take, so this connection ends up paused.
+    let mut old = Raw::open(&h);
+    old.0.set_nonblocking(true).unwrap();
+    let paste = writes(4 * proto::INPUT_WINDOW);
+    let mut sent = 0;
+    wait_for("the holder to stop taking the paste", || {
+        let before = sent;
+        while let Ok(n) = old.0.write(&paste[sent..]) {
+            sent += n;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        (sent == before).then_some(())
+    });
+    assert!(sent < paste.len());
+
+    let mut new = Raw::open(&h);
+    // The old paste is dropped: a full window of new input is accepted.
+    new.send(&writes(proto::INPUT_WINDOW));
+    new.send(&controls());
+    new.pong();
+}
+
+#[test]
+fn terminate_hangs_up_then_kills_what_is_left() {
+    let fx = Fixture::new();
+    let path = |n: &str| fx.path(n).display().to_string();
+    // Each job records its pid once its signal handling is in place.
+    let script = format!(
+        "sh -c 'trap \"echo > {hupped}; exit\" HUP; echo $$ > {plain}; while :; do sleep 0.02; done' & \
+         sh -c 'trap \"echo > {caught}\" HUP; echo $$ > {stubborn}; while :; do sleep 0.02; done' & \
+         sh -c 'trap \"\" HUP; echo $$ > {nohup}; exec sleep 30' & \
+         setsid sh -c 'echo $$ > {left}; exec sleep 30' & \
+         wait",
+        hupped = path("hupped"),
+        plain = path("plain"),
+        caught = path("caught"),
+        stubborn = path("stubborn"),
+        nohup = path("nohup"),
+        left = path("left"),
+    );
+    let h = fx.sh("p1", &script);
+    let pid = |n: &str| {
+        wait_for(n, || {
+            fs::read_to_string(fx.path(n))
+                .ok()?
+                .trim()
+                .parse::<u32>()
+                .ok()
+        })
+    };
+    let [plain, stubborn, nohup, left] = ["plain", "stubborn", "nohup", "left"].map(pid);
+    let mut c = connect(&h);
+    let start = Instant::now();
+    c.terminate().unwrap();
+    let seen = read_to_exit(&mut c, 0);
+    let took = start.elapsed();
+    assert_eq!(seen.status.unwrap().0, Status::Signal(libc::SIGHUP));
+    assert!(fx.path("hupped").exists() && fx.path("caught").exists());
+    // Exited comes after the kill, which waits for the one that would not go.
+    assert!(took >= Duration::from_millis(2900), "{took:?}");
+    wait_for("the hung up and the killed", || {
+        (!alive(plain) && !alive(stubborn)).then_some(())
+    });
+    assert!(alive(nohup), "ignores SIGHUP");
+    assert!(alive(left), "left the session");
+}
+
+#[test]
+fn terminate_is_prompt_when_everything_hangs_up() {
+    let fx = Fixture::new();
+    let h = fx.sh("p1", "echo up; sleep 30 & wait");
+    let mut c = connect(&h);
+    read_until(&mut c, 0, |s| text(s).contains("up"));
+    let start = Instant::now();
+    c.terminate().unwrap();
+    read_to_exit(&mut c, 0);
+    assert!(start.elapsed() < Duration::from_millis(2500));
+}
+
+#[test]
+fn terminate_kills_a_program_that_ignores_hangup() {
+    let fx = Fixture::new();
+    let h = fx.sh("p1", "trap '' HUP; echo up; while :; do sleep 0.02; done");
+    let mut c = connect(&h);
+    read_until(&mut c, 0, |s| text(s).contains("up"));
+    c.terminate().unwrap();
+    let seen = read_to_exit(&mut c, 0);
+    assert_eq!(seen.status.unwrap().0, Status::Signal(libc::SIGKILL));
 }
 
 #[test]

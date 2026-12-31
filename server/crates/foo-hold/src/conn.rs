@@ -29,6 +29,12 @@ pub(crate) struct Conn {
     /// Position of the next Data message; `None` before the first Read.
     pub cursor: Option<u64>,
     pub exit_sent: bool,
+    /// Set when a Gone is framed; the holder then waits for this server again.
+    pub gone: bool,
+    /// Input bytes to report with Taken.
+    pub taken: usize,
+    /// The length of the Write at the front of `incoming`, if it did not fit.
+    pub held: Option<usize>,
 }
 
 impl Conn {
@@ -44,6 +50,9 @@ impl Conn {
             replies: Vec::new(),
             cursor: None,
             exit_sent: false,
+            gone: false,
+            taken: 0,
+            held: None,
         }
     }
 
@@ -93,12 +102,18 @@ impl Conn {
             std::mem::swap(&mut self.head, &mut self.replies);
             return true;
         }
+        if self.taken > 0 {
+            proto::encode_taken(&mut self.head, self.taken as u32);
+            self.taken = 0;
+            return true;
+        }
         let Some(cursor) = self.cursor else {
             return false;
         };
         if cursor < ring.first() {
             proto::encode_gone(&mut self.head, ring.first());
             self.cursor = Some(ring.first());
+            self.gone = true;
         } else if cursor < ring.next() {
             let len = (ring.next() - cursor).min(proto::MAX_CHUNK as u64) as usize;
             proto::encode_data_header(&mut self.head, cursor, len);

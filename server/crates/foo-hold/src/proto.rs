@@ -17,12 +17,14 @@
 //! | 0x05 | server | Signal  | `i32` signal number, sent to the foreground process group |
 //! | 0x06 | server | AckExit | empty; the exit status has been recorded |
 //! | 0x07 | server | Ping    | empty |
+//! | 0x08 | server | Terminate | empty; end the pane |
 //! | 0x81 | holder | Hello   | `u16 version`, `u32 pid`, `u64 first_seq`, `u64 next_seq` |
 //! | 0x82 | holder | Data    | `u64 seq`, output bytes starting at `seq` |
 //! | 0x83 | holder | Gone    | `u64 first_seq`; older output was overwritten |
 //! | 0x84 | holder | Exited  | `u8 kind` (0 code, 1 signal), `i32 value`, `u64 end_seq` |
 //! | 0x85 | holder | Error   | UTF-8 text; the connection closes |
 //! | 0x86 | holder | Pong    | empty |
+//! | 0x87 | holder | Taken   | `u32` count of Write bytes no longer queued |
 //!
 //! The first message must be Hello. The holder answers with the highest common
 //! version, and only then does the connection replace the previous server.
@@ -35,6 +37,27 @@
 //!
 //! Exited follows the last Data byte (`end_seq`), after Read. It repeats on
 //! every new Read until AckExit, after which the holder leaves.
+//!
+//! # Input
+//!
+//! A server may have at most [`INPUT_WINDOW`] bytes of Write not yet counted
+//! by Taken. Within that, the holder never stops reading, so Signal, Resize,
+//! Ping and Terminate get through even when the program reads nothing. A Write
+//! that does not fit pauses the connection there until it does.
+//!
+//! A new server discards all input not yet given to the program, so a stuck
+//! paste does not outlive a reconnect. When a server disconnects and none
+//! replaces it, what the holder had accepted is still delivered; a Write it
+//! was paused at is lost.
+//!
+//! # Terminate
+//!
+//! Every process in the program's session (the program, its foreground and
+//! background jobs) gets SIGHUP and SIGCONT. After 3 s the program itself, and
+//! every process still in the session that does not ignore SIGHUP, gets
+//! SIGKILL. So `nohup`ed processes survive, and processes that left the session
+//! (`setsid`, daemons) are never signalled. Exited follows once the program has
+//! ended and this is over.
 
 /// The newest version this build speaks.
 pub const VERSION: u16 = 1;
@@ -42,6 +65,8 @@ pub const VERSION: u16 = 1;
 pub const MIN_VERSION: u16 = 1;
 /// Largest Data or Write payload.
 pub const MAX_CHUNK: usize = 64 * 1024;
+/// Input a server may have sent and not yet seen taken.
+pub const INPUT_WINDOW: usize = 256 * 1024;
 /// Largest `length` field.
 pub const MAX_MESSAGE: usize = MAX_CHUNK + 9;
 
@@ -83,6 +108,7 @@ pub enum Request<'a> {
     Signal(i32),
     AckExit,
     Ping,
+    Terminate,
 }
 
 /// A message from the holder.
@@ -94,6 +120,7 @@ pub enum Reply<'a> {
     Exited { status: Status, end_seq: u64 },
     Error(&'a str),
     Pong,
+    Taken { bytes: u32 },
 }
 
 fn header(out: &mut Vec<u8>, kind: u8, payload_len: usize) {
@@ -137,6 +164,14 @@ pub fn encode_ack_exit(out: &mut Vec<u8>) {
 
 pub fn encode_ping(out: &mut Vec<u8>) {
     message(out, 0x07, &[]);
+}
+
+pub fn encode_terminate(out: &mut Vec<u8>) {
+    message(out, 0x08, &[]);
+}
+
+pub(crate) fn encode_taken(out: &mut Vec<u8>, bytes: u32) {
+    message(out, 0x87, &[&bytes.to_le_bytes()]);
 }
 
 pub(crate) fn encode_holder_hello(out: &mut Vec<u8>, h: Hello) {
@@ -246,6 +281,7 @@ pub fn decode_request(body: &[u8]) -> Option<Request<'_>> {
         0x05 => Request::Signal(f.i32()?),
         0x06 => Request::AckExit,
         0x07 => Request::Ping,
+        0x08 => Request::Terminate,
         _ => return None,
     };
     f.0.is_empty().then_some(request)
@@ -284,6 +320,7 @@ pub fn decode_reply(body: &[u8]) -> Option<Reply<'_>> {
         }
         0x85 => Reply::Error(std::str::from_utf8(f.rest()).ok()?),
         0x86 => Reply::Pong,
+        0x87 => Reply::Taken { bytes: f.u32()? },
         _ => return None,
     };
     f.0.is_empty().then_some(reply)

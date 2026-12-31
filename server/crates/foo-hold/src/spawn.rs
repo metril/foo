@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use crate::{Client, HoldSpec, Scope, socket_path, spec};
+use crate::{Client, HoldSpec, Scope, paths, socket_path, spec};
 
 /// A started holder.
 #[derive(Debug, Clone)]
@@ -58,6 +58,34 @@ fn user_manager_reachable() -> bool {
         .is_some_and(|d| PathBuf::from(d).join("systemd/private").exists())
 }
 
+/// Without linger the user manager stops at logout and takes its scopes with
+/// it, so the holder is better off outside.
+fn use_scope(scope: Scope, manager: bool, linger: bool) -> bool {
+    scope == Scope::Auto && manager && linger
+}
+
+/// `OOMPolicy=continue` keeps the pane when the kernel kills one program in it.
+fn scope_command(unit: &str, holder: &[std::ffi::OsString], oom_policy: bool) -> Command {
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(["--user", "--scope", "--quiet", "--collect"])
+        .arg(format!("--unit={unit}"));
+    if oom_policy {
+        cmd.args(["-p", "OOMPolicy=continue"]);
+    }
+    cmd.arg("--").args(holder);
+    cmd
+}
+
+fn with_oom_fallback<T>(
+    mut attempt: impl FnMut(bool) -> Result<T, SpawnError>,
+) -> Result<T, SpawnError> {
+    match attempt(true) {
+        // Older systemd does not allow the property on scopes.
+        Err(SpawnError::Start(e)) if e.contains("OOMPolicy") => attempt(false),
+        result => result,
+    }
+}
+
 pub fn spawn(spec: &HoldSpec) -> Result<HoldHandle, SpawnError> {
     if !spec::valid_pane(&spec.pane) {
         return Err(SpawnError::BadPane);
@@ -73,20 +101,15 @@ pub fn spawn(spec: &HoldSpec) -> Result<HoldHandle, SpawnError> {
         return Err(SpawnError::Start("no holder command".into()));
     };
 
-    if spec.scope == Scope::Auto && user_manager_reachable() {
+    if use_scope(spec.scope, user_manager_reachable(), paths::has_linger()) {
         let nonce = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
         let unit = format!(
             "foo-pane-{}-{}-{nonce:x}.scope",
             spec.pane,
             std::process::id()
         );
-        let mut cmd = Command::new("systemd-run");
-        cmd.args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--unit={unit}"))
-            .arg("--")
-            .arg(program)
-            .args(args);
-        match launch(cmd, &input, spec) {
+        match with_oom_fallback(|oom| launch(scope_command(&unit, &spec.holder, oom), &input, spec))
+        {
             Ok(mut handle) => {
                 handle.scope_unit = Some(unit);
                 return Ok(handle);
@@ -171,4 +194,59 @@ fn launch(mut cmd: Command, input: &[u8], spec: &HoldSpec) -> Result<HoldHandle,
 
 fn cmd_name(program: &std::ffi::OsStr) -> String {
     program.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_only_with_linger() {
+        assert!(use_scope(Scope::Auto, true, true));
+        assert!(!use_scope(Scope::Auto, true, false), "logout would kill it");
+        assert!(!use_scope(Scope::Auto, false, true));
+        assert!(!use_scope(Scope::Never, true, true));
+    }
+
+    #[test]
+    fn scope_survives_an_oom_kill_inside_it() {
+        let holder = ["foo".into(), "hold".into()];
+        let args = |oom| {
+            scope_command("u.scope", &holder, oom)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let base = "--user --scope --quiet --collect --unit=u.scope";
+        assert_eq!(
+            args(true),
+            format!("{base} -p OOMPolicy=continue -- foo hold")
+        );
+        assert_eq!(args(false), format!("{base} -- foo hold"));
+    }
+
+    #[test]
+    fn a_rejected_oom_policy_is_dropped() {
+        let run = |first: &str| {
+            let mut tried = Vec::new();
+            let result = with_oom_fallback(|oom| {
+                tried.push(oom);
+                if oom && !first.is_empty() {
+                    Err(SpawnError::Start(first.into()))
+                } else {
+                    Ok(())
+                }
+            });
+            (tried, result.is_ok())
+        };
+        assert_eq!(run(""), (vec![true], true));
+        for rejected in [
+            "no report: Unknown assignment: OOMPolicy=continue",
+            "no report: Failed to start transient scope unit: Cannot set property OOMPolicy, or unknown property.",
+        ] {
+            assert_eq!(run(rejected), (vec![true, false], true), "{rejected}");
+        }
+        assert_eq!(run("no report: no bus"), (vec![true], false));
+    }
 }

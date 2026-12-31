@@ -1,7 +1,7 @@
 //! `foo hold`: one tiny process per pane that owns the PTY and keeps the last
 //! 4 MiB of its output, so programs survive a crash or upgrade of the server.
 //!
-//! The server calls [`spawn`] and talks to the holder through a [`Client`],
+//! The server picks a directory with [`default_runtime_dir`], calls [`spawn`] and talks to the holder through a [`Client`],
 //! using the protocol in [`proto`]. The holder process itself is [`run`].
 //!
 //! Each pane has `<runtime>/panes/<pane>/hold.sock`. A holder stays until its
@@ -12,8 +12,10 @@ mod client;
 mod conn;
 mod endpoint;
 mod holder;
+mod paths;
 pub mod proto;
 mod ring;
+mod session;
 mod spawn;
 mod spec;
 
@@ -22,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 pub use client::{Client, Event};
 pub use holder::run;
+pub use paths::default_runtime_dir;
 pub use proto::{Hello, Status, WinSize};
 pub use ring::CAPACITY as RING_CAPACITY;
 pub use spawn::{HoldHandle, SpawnError, spawn};
