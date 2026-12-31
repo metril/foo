@@ -631,11 +631,23 @@ private final class SurfaceScenarioTerminal: ScenarioTerminal, @unchecked Sendab
         feed = terminal.feed
         size = PaneSize(cols: UInt32(grid.columns), rows: UInt32(grid.rows))
         nonisolated(unsafe) let target = surface
-        restore = { data in
-            data.withUnsafeBytes {
-                ghostty_surface_restore_snapshot(target, $0.bindMemory(to: UInt8.self).baseAddress, UInt($0.count))
-            }
+        let position = view.scrollPosition
+        restore = { restoreKeepingView(target, $0, position: position) }
+    }
+
+    func scroll(rows: Int) {
+        onMain {
+            guard let surface = view.surface else { return }
+            let action = "scroll_page_lines:\(rows)"
+            _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
         }
+    }
+
+    func scrollbar() -> HistoryPager.Scrollbar? { view.scrollPosition.value }
+
+    func topLine() -> String {
+        let line = screenText().split(separator: "\n", omittingEmptySubsequences: false).first ?? ""
+        return line.trimmingCharacters(in: .whitespaces)
     }
 
     func screenText() -> String { onMain { view.screenText() } }

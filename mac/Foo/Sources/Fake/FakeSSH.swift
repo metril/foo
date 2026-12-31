@@ -154,7 +154,13 @@ enum FakeSSH {
                     if mode == .screenText {
                         send(.snapshot, attach.pane, Data("from-screen-text\r\n".utf8))
                     } else {
-                        let file = ProcessInfo.processInfo.environment["FOO_FAKE_SNAPSHOT"] ?? ""
+                        var file = ProcessInfo.processInfo.environment["FOO_FAKE_SNAPSHOT"] ?? ""
+                        if scenario == "history" {
+                            // Beside the other fixture.
+                            let name = attach.historyLines < 2000 ? "history-short" : "history-long"
+                            file = URL(fileURLWithPath: file).deletingLastPathComponent()
+                                .appendingPathComponent(name + ".snapshot").path
+                        }
                         let snapshot = (try? Data(contentsOf: URL(fileURLWithPath: file))) ?? Data()
                         var offset = 0
                         while offset < snapshot.count {

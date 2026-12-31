@@ -139,6 +139,32 @@ static void record(const char *dir, const char *name, char *const argv[],
   ghostty_terminal_free(t);
 }
 
+/* Numbered lines ending at 600, as the same pane looks with less and with more
+ * of its history. */
+static void history(const char *dir, const char *name, int first) {
+  GhosttyTerminal t;
+  assert(ghostty_terminal_new(NULL, &t, COLS, ROWS) == GHOSTTY_SUCCESS);
+  const size_t continuation_max = 1024 * 1024;
+  assert(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES,
+                              &continuation_max) == GHOSTTY_SUCCESS);
+  assert(ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
+                              NULL) == GHOSTTY_SUCCESS);
+  for (int i = first; i <= 600; i++) {
+    char line[32];
+    int n = snprintf(line, sizeof line, "%sline %d", i == first ? "" : "\r\n", i);
+    ghostty_terminal_vt_write(t, (const uint8_t *)line, (size_t)n);
+  }
+  uint8_t *snapshot;
+  size_t len;
+  assert(ghostty_snapshot_encode_alloc(t, NULL, &snapshot, &len) ==
+         GHOSTTY_SUCCESS);
+  FILE *f = out_file(dir, name, ".snapshot");
+  fwrite(snapshot, 1, len, f);
+  fclose(f);
+  ghostty_free(NULL, snapshot, len);
+  ghostty_terminal_free(t);
+}
+
 static void write_sample(void) {
   FILE *f = fopen("sample.py", "w");
   assert(f != NULL);
@@ -201,6 +227,9 @@ int main(int argc, char **argv) {
       "handled in %d ms\\n' $i $((i % 97)); done\r",
       NULL};
   record(out, "scrollback10k", shell, long_keys);
+
+  history(out, "history-short", 401);
+  history(out, "history-long", 1);
 
   unlink("sample.py");
   rmdir(work);

@@ -121,6 +121,17 @@ final class GhosttyRuntime {
         case GHOSTTY_ACTION_OPEN_URL, GHOSTTY_ACTION_OPEN_CONFIG,
              GHOSTTY_ACTION_DESKTOP_NOTIFICATION, GHOSTTY_ACTION_RING_BELL:
             return true
+        case GHOSTTY_ACTION_SCROLLBAR:
+            guard target.tag == GHOSTTY_TARGET_SURFACE,
+                  let view = TerminalSurfaceView.from(ghostty_surface_userdata(target.target.surface))
+            else { return true }
+            let scrollbar = action.action.scrollbar
+            let bar = HistoryPager.Scrollbar(
+                total: Int(clamping: scrollbar.total), offset: Int(clamping: scrollbar.offset),
+                len: Int(clamping: scrollbar.len))
+            view.scrollPosition.value = bar
+            DispatchQueue.main.async { view.onScrollbar?(bar) }
+            return true
         case GHOSTTY_ACTION_SET_TITLE:
             guard target.tag == GHOSTTY_TARGET_SURFACE,
                   let view = TerminalSurfaceView.from(ghostty_surface_userdata(target.target.surface)),

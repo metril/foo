@@ -46,3 +46,4 @@
 - [ ] Force quit while connected, then launch: `pgrep -fl "ssh -N -M"` shows no old connection. A second copy (`open -n`) says Foo is already running.
 - [ ] With `StrictHostKeyChecking no` and a changed host key: the warning stays in the window until **Dismiss**.
 - [ ] Quit with a password sheet or the pane list open: the app quits and no `ssh` is left.
+- [ ] `seq 100000`, disconnect, reconnect, scroll up: older lines appear by themselves, the view does not jump or flicker, and scrolling goes on. Not while `vim` or `less` is open.

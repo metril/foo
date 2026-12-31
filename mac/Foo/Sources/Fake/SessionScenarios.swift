@@ -14,6 +14,11 @@ protocol ScenarioTerminal: AnyObject, Sendable {
     func screenText() -> String
     /// Whether the fixture snapshot is what was restored.
     func showsSnapshot() -> Bool
+    /// Negative is up.
+    func scroll(rows: Int)
+    func scrollbar() -> HistoryPager.Scrollbar?
+    /// The first line in view.
+    func topLine() -> String
 }
 
 /// Everything one session reported.
@@ -57,7 +62,7 @@ private final class Log: @unchecked Sendable {
 struct SessionScenarios {
     static let names = [
         "ssh_banner_attach", "ssh_snapshot", "ssh_output", "ssh_resize", "ssh_disconnect_resume",
-        "ssh_screen_text", "askpass_roundtrip", "missing_server", "version_mismatch", "cancel_resolve", "changed_host_key", "leftover_master",
+        "ssh_screen_text", "askpass_roundtrip", "missing_server", "version_mismatch", "cancel_resolve", "changed_host_key", "history_scroll", "leftover_master",
         "no_orphan_ssh",
     ]
 
@@ -124,7 +129,8 @@ struct SessionScenarios {
         // Before any session makes sockets of its own.
         leftoverMaster(control)
         let parts = [normal(control), screenText(control), askPass(control), missingServer(control),
-                     versionMismatch(control), cancelResolve(control), changedHostKey(control)]
+                     versionMismatch(control), cancelResolve(control), changedHostKey(control),
+                     historyScroll(control)]
         let stopped = parts.allSatisfy { $0 }
         // Every master removes its socket as it goes.
         let left = ((try? FileManager.default.contentsOfDirectory(atPath: control)) ?? [])
@@ -286,6 +292,46 @@ struct SessionScenarios {
             return connected && warned
         }
         record("changed_host_key", connected && warned, log.description)
+        return finish(session)
+    }
+
+    /// Older lines arrive and the line at the top of the view stays there.
+    private func historyScroll(_ control: String) -> Bool {
+        let log = Log()
+        guard let session = session("history", log, control), let terminal = terminal() else {
+            record("history_scroll", false, "could not start")
+            return false
+        }
+        session.connect(host: "fake")
+        let ready = log.wait(isReady)
+        session.attach(pane: 1, size: terminal.size, feed: terminal.feed, restore: terminal.restore)
+        func wait(_ done: (HistoryPager.Scrollbar) -> Bool) -> Bool {
+            for _ in 0..<250 {
+                if let bar = terminal.scrollbar(), done(bar) { return true }
+                usleep(20_000)
+            }
+            return false
+        }
+        var detail = "no history"
+        var passed = false
+        if ready, wait({ $0.total > $0.len && $0.offset + $0.len == $0.total }), let bottom = terminal.scrollbar() {
+            // The fixture's 200 rows stand for a first load that came back full.
+            var pager = HistoryPager(requested: 200)
+            _ = pager.scrolled(bottom, ready: true, selection: false)
+            terminal.scroll(rows: 20 - bottom.offset)
+            if wait({ $0.offset == 20 }), let bar = terminal.scrollbar(),
+               let lines = pager.scrolled(bar, ready: true, selection: false) {
+                let top = terminal.topLine()
+                session.loadHistory(pane: 1, lines: lines)
+                let grown = wait { $0.total > bottom.total && $0.offset > 20 && $0.offset + $0.len < $0.total }
+                let kept = grown && wait { _ in terminal.topLine() == top }
+                terminal.scroll(rows: -30_000)
+                let older = wait { _ in terminal.topLine() == "line 1" }
+                passed = kept && older
+                detail = "top was \(top), kept: \(kept), older: \(older), now \(terminal.topLine())"
+            }
+        }
+        record("history_scroll", passed, detail)
         return finish(session)
     }
 

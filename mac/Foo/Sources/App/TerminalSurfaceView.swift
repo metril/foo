@@ -40,6 +40,8 @@ final class TerminalSurfaceView: NSView {
     var onCloseRequest: (() -> Void)?
     /// Return, pressed alone. True when it was used, such as to reconnect.
     var onReturn: (() -> Bool)?
+    var onScrollbar: ((HistoryPager.Scrollbar) -> Void)?
+    nonisolated let scrollPosition = ScrollPosition()
     var onFocus: (() -> Void)?
     /// What VoiceOver calls this terminal.
     var accessibilityName = "Terminal"
@@ -183,6 +185,11 @@ final class TerminalSurfaceView: NSView {
             }
             DispatchQueue.main.async { completion(ok) }
         }
+    }
+
+    var hasSelection: Bool {
+        guard let surface else { return false }
+        return ghostty_surface_has_selection(surface)
     }
 
     // MARK: Inspection
@@ -788,4 +795,33 @@ extension TerminalSurfaceView: NSTextInputClient {
             NSApp.sendEvent(current)
         }
     }
+}
+
+/// Restores a snapshot with the same lines in view as before, when scrolled up.
+/// Call on the feed's queue.
+func restoreKeepingView(_ surface: ghostty_surface_t, _ data: Data, position: ScrollPosition) -> Bool {
+    let below = HistoryPager.rowsBelow(position.value, total: HistoryPager.countRows { hasRow(surface, $0) })
+    let restored = data.withUnsafeBytes {
+        ghostty_surface_restore_snapshot(surface, $0.bindMemory(to: UInt8.self).baseAddress, UInt($0.count))
+    }
+    // The new terminal is at its bottom. Scroll at once, before it is drawn.
+    if restored {
+        for rows in HistoryPager.steps(below) {
+            let action = "scroll_page_lines:-\(rows)"
+            _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
+        }
+    }
+    return restored
+}
+
+/// Whether the screen, history included, has a row `row`.
+private func hasRow(_ surface: ghostty_surface_t, _ row: Int) -> Bool {
+    let point = ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_EXACT,
+                                x: 0, y: UInt32(clamping: row))
+    var text = ghostty_text_s()
+    guard ghostty_surface_read_text(
+        surface, ghostty_selection_s(top_left: point, bottom_right: point, rectangle: false), &text)
+    else { return false }
+    ghostty_surface_free_text(surface, &text)
+    return true
 }

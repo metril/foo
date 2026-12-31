@@ -28,6 +28,8 @@ enum HostSessionEvent: Sendable {
     case state(host: String, Connection.State)
     case panes([Foo_V1_PaneInfo])
     case created(pane: UInt32)
+    /// The pane's screen arrives as text to redraw, not as a snapshot.
+    case screenText(pane: UInt32)
     /// The pane is gone or refused; the session has forgotten it.
     case attachFailed(pane: UInt32, String)
     /// What applies to this host, until the user says otherwise.
@@ -219,6 +221,8 @@ final class HostSession: @unchecked Sendable {
     }
 
     var remotePath: String { queue.sync { settings.remotePath } }
+    /// What an attach asks for; 0 is the server's default.
+    var historyLines: UInt32 { queue.sync { settings.historyLines } }
 
     /// Disconnects and calls `completion` once no `ssh` of ours is running.
     func shutdown(completion: @escaping @Sendable () -> Void) {
@@ -396,6 +400,7 @@ final class HostSession: @unchecked Sendable {
             panes[id]?.snapshot = Data()
             // A snapshot replaces the terminal by itself. Everything else is
             // written to a reset terminal, scrollback included.
+            if mode == .screenText { emit(.screenText(pane: id)) }
             if reset && mode != .snapshot { panes[id]?.pump.write(Data("\u{1b}c\u{1b}[3J".utf8)) }
         case .output(let id, let data, let end):
             panes[id]?.pump.write(data, end: end)

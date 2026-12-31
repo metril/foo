@@ -69,7 +69,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
     private let warningBar = NSStackView()
     private var surface: TerminalSurfaceView?
     private var binding: PaneBinding?
-    private var historyLines: UInt32 = 0
+    private var history = HistoryPager()
     /// Surfaces still being freed.
     private var closing = 0
     private var whenClosed: (() -> Void)?
@@ -249,11 +249,10 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         session.create(cols: UInt32(max(grid.columns, 2)), rows: UInt32(max(grid.rows, 2)))
     }
 
-    /// Attaches again, asking for more history; the server keeps 100,000 lines.
+    /// Attaches again, asking for everything the server has.
     @objc func loadOlderLines() {
-        guard state == .ready, let binding else { return }
-        historyLines = min(max(historyLines, 10_000) * 2, 100_000)
-        session.loadHistory(pane: binding.pane, lines: historyLines)
+        guard let binding, let lines = history.loadAll(ready: state == .ready) else { return }
+        session.loadHistory(pane: binding.pane, lines: lines)
     }
 
     @objc private func toggleAutoReconnect() {
@@ -264,7 +263,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         switch item.action {
         case #selector(disconnect): if case .disconnected = state { return false }
         case #selector(choosePane), #selector(newPane): return state == .ready
-        case #selector(loadOlderLines): return state == .ready && binding != nil
+        case #selector(loadOlderLines): return state == .ready && binding != nil && !history.loading
         case #selector(benchmark): return !benchmarking
         default: break
         }
@@ -288,6 +287,8 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
             }
         case .created(let pane):
             attach(pane)
+        case .screenText(let pane):
+            if pane == binding?.pane { history.unavailable = true }
         case .attachFailed(let pane, let text):
             guard pane == binding?.pane else { return }
             closePane(detach: false)
@@ -354,6 +355,7 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
                 choosePane()
             }
         case .disconnected(let reason):
+            history.disconnected()
             statusLabel.stringValue = reason.summary
             connectButton.title = "Connect"
             panesButton.isEnabled = false
@@ -490,7 +492,13 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         view.onCloseRequest = { [weak self] in self?.window.performClose(nil) }
         self.binding = binding
         surface = view
-        historyLines = 0
+        history = HistoryPager(requested: session.historyLines)
+        view.onScrollbar = { [weak self, weak view] bar in
+            guard let self, let view, self.binding === binding,
+                  let lines = self.history.scrolled(bar, ready: self.state == .ready, selection: view.hasSelection)
+            else { return }
+            session.loadHistory(pane: pane, lines: lines)
+        }
         placeholder.isHidden = true
         dim.isHidden = true
 
@@ -498,11 +506,14 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         if size.columns == 0 || size.rows == 0 { size = (80, 24) }
         // Called on the feed's queue, which is drained before the surface is freed.
         nonisolated(unsafe) let surfaceHandle = target
-        session.attach(pane: pane, size: PaneSize(cols: UInt32(size.columns), rows: UInt32(size.rows)), feed: feed) { data in
-            data.withUnsafeBytes {
-                ghostty_surface_restore_snapshot(surfaceHandle, $0.bindMemory(to: UInt8.self).baseAddress,
-                                                 UInt($0.count))
+        let position = view.scrollPosition
+        session.attach(pane: pane, size: PaneSize(cols: UInt32(size.columns), rows: UInt32(size.rows)), feed: feed) { [weak self] data in
+            let restored = restoreKeepingView(surfaceHandle, data, position: position)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.binding?.pane == pane else { return }
+                self.history.loaded()
             }
+            return restored
         }
         focus(view)
     }
