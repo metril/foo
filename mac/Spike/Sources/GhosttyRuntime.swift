@@ -1,0 +1,114 @@
+import AppKit
+import GhosttyKit
+
+/// Owns the Ghostty app and config and answers its runtime callbacks.
+/// Everything a program could use to reach the Mac is denied.
+final class GhosttyRuntime {
+    private(set) var app: ghostty_app_t!
+    private let config: ghostty_config_t
+
+    private let wakeLock = NSLock()
+    private var tickScheduled = false
+    private var observers: [NSObjectProtocol] = []
+
+    /// No default config files are read, so behaviour does not depend on the machine.
+    private static let settings = """
+    clipboard-read = deny
+    clipboard-write = deny
+    keybind = clear
+    background = #282c34
+    """
+
+    init?() {
+        guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS,
+              let config = ghostty_config_new() else { return nil }
+        self.config = config
+
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spike-\(ProcessInfo.processInfo.processIdentifier).conf")
+        do {
+            try Self.settings.write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            return nil
+        }
+        file.path.withCString { ghostty_config_load_file(config, $0) }
+        ghostty_config_finalize(config)
+        try? FileManager.default.removeItem(at: file)
+
+        var runtime = ghostty_runtime_config_s(
+            userdata: Unmanaged.passUnretained(self).toOpaque(),
+            supports_selection_clipboard: false,
+            wakeup_cb: { userdata in
+                Unmanaged<GhosttyRuntime>.fromOpaque(userdata!).takeUnretainedValue().wakeup()
+            },
+            action_cb: { _, target, action in GhosttyRuntime.perform(action, target: target) },
+            // Programs never read the clipboard. Pasting is done by the view.
+            read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
+            confirm_read_clipboard_cb: { userdata, _, state, _ in
+                if let surface = TerminalSurfaceView.from(userdata)?.surface {
+                    ghostty_surface_deny_clipboard_request(surface, state)
+                }
+            },
+            write_clipboard_cb: { _, _, _, _, _ in },
+            close_surface_cb: { userdata, _ in
+                guard let view = TerminalSurfaceView.from(userdata) else { return }
+                DispatchQueue.main.async { view.onCloseRequest?() }
+            })
+
+        guard let app = ghostty_app_new(&runtime, config) else { return nil }
+        self.app = app
+        ghostty_app_set_focus(app, NSApp.isActive)
+
+        observe(NSApplication.didBecomeActiveNotification) { ghostty_app_set_focus(app, true) }
+        observe(NSApplication.didResignActiveNotification) { ghostty_app_set_focus(app, false) }
+        observe(NSTextInputContext.keyboardSelectionDidChangeNotification) { ghostty_app_keyboard_changed(app) }
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        if let app { ghostty_app_free(app) }
+        ghostty_config_free(config)
+    }
+
+    private func observe(_ name: Notification.Name, _ body: @escaping () -> Void) {
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in body() })
+    }
+
+    /// Called from any thread. Bursts of wakeups become one tick.
+    private func wakeup() {
+        wakeLock.lock()
+        defer { wakeLock.unlock() }
+        if tickScheduled { return }
+        tickScheduled = true
+        DispatchQueue.main.async { [self] in
+            wakeLock.lock()
+            tickScheduled = false
+            wakeLock.unlock()
+            ghostty_app_tick(app)
+        }
+    }
+
+    /// Returning false lets Ghostty fall back to its own handling, so anything
+    /// that would open or show something outside the terminal returns true.
+    private static func perform(_ action: ghostty_action_s, target: ghostty_target_s) -> Bool {
+        switch action.tag {
+        case GHOSTTY_ACTION_OPEN_URL, GHOSTTY_ACTION_OPEN_CONFIG,
+             GHOSTTY_ACTION_DESKTOP_NOTIFICATION, GHOSTTY_ACTION_RING_BELL:
+            return true
+        case GHOSTTY_ACTION_SET_TITLE:
+            guard target.tag == GHOSTTY_TARGET_SURFACE,
+                  let view = TerminalSurfaceView.from(ghostty_surface_userdata(target.target.surface)),
+                  let pointer = action.action.set_title.title else { return true }
+            // Titles come from the remote program: strip controls and bound the length.
+            let title = String(String.UnicodeScalarView(
+                String(cString: pointer).unicodeScalars
+                    .prefix(200)
+                    .filter { $0.properties.generalCategory != .control
+                        && $0.properties.generalCategory != .format }))
+            DispatchQueue.main.async { view.window?.title = title }
+            return true
+        default:
+            return false
+        }
+    }
+}

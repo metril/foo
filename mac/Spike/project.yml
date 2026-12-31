@@ -1,0 +1,65 @@
+# xcodegen generate, after scripts/ghostty-src.sh and the GhosttyKit build.
+name: Spike
+options:
+  bundleIdPrefix: dev.foo
+  deploymentTarget:
+    macOS: "26.0"
+settings:
+  base:
+    ARCHS: x86_64
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    ENABLE_HARDENED_RUNTIME: NO
+targets:
+  Spike:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - path: Fixtures
+        buildPhase: resources
+    info:
+      path: ../../build/Info.plist
+      properties:
+        CFBundleName: Spike
+        CFBundleShortVersionString: "0.0"
+        LSMinimumSystemVersion: "26.0"
+        NSPrincipalClass: NSApplication
+        NSHighResolutionCapable: true
+    dependencies:
+      - framework: ../../vendor/ghostty/src/macos/GhosttyKit.xcframework
+        embed: false
+      # What the static Ghostty library needs from the system.
+      - sdk: Carbon.framework
+      - sdk: CoreFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+      - sdk: CoreVideo.framework
+      - sdk: IOSurface.framework
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: libc++.tbd
+  # Compiles the two units under test itself, so tests need no app or GhosttyKit.
+  SpikeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests
+      - Sources/ByteFeed.swift
+      - Sources/PTYProcess.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Spike:
+    build:
+      targets:
+        Spike: all
+  SpikeTests:
+    build:
+      targets:
+        SpikeTests: [test]
+    test:
+      targets:
+        - SpikeTests
