@@ -168,8 +168,9 @@ message Done {}
 
 message PolicyRequest {
   uint32 pane = 1;
-  // One of clipboard_read, clipboard_write, send_files, read_files, open_links,
-  // port_forwarding, agent_forwarding, notifications, focus_window,
+  // One of clipboard_read, clipboard_write, send_files_to_mac,
+  // read_files_from_mac, open_links, open_in_apps, port_forwarding,
+  // agent_forwarding, notifications, focus_window, attach_from_tab,
   // control_layout, type_into_panes, reach_hosts. Others are denied.
   string category = 2;
   string detail = 3;
