@@ -140,8 +140,9 @@ final class TerminalSurfaceView: NSView {
 
     /// The last rendered frame, taken from the IOSurface Ghostty puts on the
     /// layer. This needs no screen recording permission.
-    func captureImage() -> CGImage? {
-        if let surface { ghostty_surface_draw(surface) }
+    /// Without `draw`, returns only what Ghostty presented by itself.
+    func captureImage(draw: Bool = true) -> CGImage? {
+        if draw, let surface { ghostty_surface_draw(surface) }
         guard let contents = layer?.contents else { return nil }
         let object = contents as CFTypeRef
         guard CFGetTypeID(object) == IOSurfaceGetTypeID() else { return nil }

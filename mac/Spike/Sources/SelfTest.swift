@@ -58,6 +58,7 @@ final class SelfTest: @unchecked Sendable {
     private static let names = [
         "feed_text", "split_utf8", "key_callback", "mouse_callback", "resize_callback",
         "no_query_replies", "snapshot_vim", "corrupt_snapshot", "close_during_flood", "metal_device", "rendered_pixels",
+        "frame_delivery",
     ]
 
     init(runtime: GhosttyRuntime, output: URL) {
@@ -124,6 +125,7 @@ final class SelfTest: @unchecked Sendable {
         checkCloseDuringFlood()
         checkMetal(terminal)
         checkPixels(terminal)
+        checkFrameDelivery(terminal)
         lock.lock()
         checksDone = true
         lock.unlock()
@@ -151,7 +153,11 @@ final class SelfTest: @unchecked Sendable {
             .allSatisfy { waitForScreen(t, $0) }
         let screen = main { t.view.screenText() }
         record("split_utf8", ok && !screen.contains("[31m") && !screen.contains("\u{fffd}"), screen)
+        // First use of the CJK and emoji fonts. The hidden cursor cannot trigger redraws.
+        send(t, "\u{1b}[?25l")
+        set("cold_font_frame_ms", timeToPixel(t, (255, 0, 255)) ?? -1)
         capture(t, "split_utf8")
+        send(t, "\u{1b}[?25h")
     }
 
     private func checkKey(_ t: Terminal) {
@@ -299,6 +305,47 @@ final class SelfTest: @unchecked Sendable {
         }
         record("rendered_pixels", ok, seen)
         capture(t, "rendered_pixels")
+    }
+
+    /// Every update must reach the screen by itself: no forced draw, and no
+    /// cursor blink that could repair a missed frame.
+    private func checkFrameDelivery(_ t: Terminal) {
+        send(t, "\u{1b}c\u{1b}[?25l")
+        var times: [Double] = []
+        var missed = 0
+        for index in 0..<60 {
+            // Vary the gap so updates land at different points of a frame.
+            Thread.sleep(forTimeInterval: Double(index % 7) * 0.003)
+            let colour = index % 2 == 0 ? (255, 0, 255) : (0, 255, 0)
+            if let time = timeToPixel(t, colour) { times.append(time) } else { missed += 1 }
+        }
+        times.sort()
+        if !times.isEmpty {
+            set("frame_p50_ms", times[times.count / 2])
+            set("frame_p99_ms", times[times.count * 99 / 100])
+        }
+        record("frame_delivery", missed == 0, "\(times.count) shown, \(missed) missed, slowest \(times.last ?? -1) ms")
+    }
+
+    /// Paints a block in rows 4 to 6 and returns the milliseconds until it is
+    /// on screen, or nil after two seconds. Includes the cost of reading pixels.
+    private func timeToPixel(_ t: Terminal, _ colour: (Int, Int, Int)) -> Double? {
+        let block = (4...6).map { "\u{1b}[\($0);1H" + String(repeating: " ", count: 20) }.joined()
+        let start = DispatchTime.now().uptimeNanoseconds
+        send(t, "\u{1b}[48;2;\(colour.0);\(colour.1);\(colour.2)m\(block)\u{1b}[0m")
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline {
+            let shown = main { () -> Bool in
+                guard let surface = t.view.surface, let image = t.view.captureImage(draw: false) else { return false }
+                let cell = ghostty_surface_size(surface)
+                guard let seen = Self.pixel(image, x: Int(cell.cell_width_px) * 10, y: Int(cell.cell_height_px) * 9 / 2)
+                else { return false }
+                return Self.near(seen, colour)
+            }
+            if shown { return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6 }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        return nil
     }
 
     /// The sRGB value at `x`, `y`, counted from the top left.
