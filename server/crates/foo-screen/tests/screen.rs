@@ -434,3 +434,22 @@ async fn a_checkpoint_that_does_not_restore_is_replaced() {
     next.settle().await;
     assert_eq!(next.replies, b"\x1b[0n");
 }
+
+#[tokio::test]
+async fn text_for_another_ghostty_commit_includes_recent_history() {
+    let mut pane = Pane::new(spec());
+    pane.feed(&lines(2000));
+    pane.settle().await;
+    let Ok(Snapshot::Text { data, .. }) = pane.screen.text(10_000).await else {
+        panic!("not text")
+    };
+    let text = String::from_utf8_lossy(&data);
+    assert!(
+        text.contains("line 10\x1b") || text.contains("line 10\r"),
+        "history"
+    );
+    assert!(text.contains("line 1999"));
+    pane.screen.set_scrollback_bytes(1 << 20);
+    pane.settle().await;
+    assert!(pane.notices.is_empty(), "{:?}", pane.notices);
+}

@@ -1,0 +1,121 @@
+# Foo protocol, version 1
+
+`proto/foo.proto` defines the control messages and is authoritative.
+`proto/vectors/` holds example frames.
+
+## Transport
+A client talks to `foo server` over `<runtime>/server.sock` (mode 0600, peers
+of the same user only). Over SSH it runs `foo connect`, which writes `FOO1\n`
+and then bridges its standard input and output to that socket. The client
+discards up to 64 KiB before `FOO1\n` (login banners). `connect` never starts a
+server: without one it exits 3.
+
+## Frames
+`varint length` (of the rest), `u8 type`, `varint channel`, payload. Varints are
+minimal LEB128 `u32`. Length is at most 1 MiB; larger closes the connection.
+
+| Type | Direction | Channel | Payload |
+|---|---|---|---|
+| 0x01 CONTROL | both | 0 | `ClientMessage` or `ServerMessage` |
+| 0x02 OUTPUT | to client | pane | raw output; the position is counted from `Attached.start_seq` |
+| 0x03 INPUT | to server | pane | raw input |
+| 0x04 SNAPSHOT | to client | pane | snapshot bytes, ended by an empty frame |
+
+Bit 0x80 on the type means the payload is one zstd frame: used over 512 bytes
+when it saves 10%, never when `Hello.compression` is false. A decompressed
+payload is at most 4 MiB. Unknown types are skipped.
+
+## Session
+`Hello` must come first. With no common version the server answers version 0
+and closes. A request's `id` is repeated by its reply; a request without its
+own reply gets `Done`; `id` 0 asks for none. A connection that sends anything
+malformed is closed.
+
+## Attach
+`Attach` sizes the pane (unless `read_only`) and answers with `Attached`:
+
+- `REPLAY`: `have_seq` can be replayed (at most 1 MiB behind, size changes
+  known) and is under 16 KiB behind or smaller than a snapshot. OUTPUT follows
+  from `start_seq`; `cols`/`rows` are the size there.
+- `SNAPSHOT`: a libghostty-vt snapshot with `history_lines` of history (0:
+  10,000; at most 100,000) in SNAPSHOT frames. `start_seq` is the position
+  after it.
+- `SCREEN_TEXT`: for a client with another Ghostty commit. The same, holding
+  escape sequences that redraw the screen and recent history on a reset
+  terminal.
+
+No OUTPUT arrives for a pane between `Attached` and the empty frame. A new
+`Attached` for a pane replaces what came before, including an unfinished
+snapshot. `Event.resized` is in order with output and applies from its place.
+
+## Flow control
+The client sends `Ack{pane, seq}` every 256 KiB consumed, and when idle,
+including after a snapshot. More than 1 MiB of unacknowledged output drops the
+backlog; once the client has caught up, the server sends `Attached` with id 0
+and a snapshot. The server does the same if output was lost.
+
+## Sizes, focus and input
+The client that last attached, typed, resized or focused is the active one and
+its size applies. `Focus` also gives a pane's output priority on that
+connection. Input needs a writable attachment. After a size change output is
+held until it pauses for 5 ms (50 ms at most, or until input), then sent
+together.
+
+## Policy requests
+Sent to the active client only; with none, the request is dropped. No reply
+means deny, and the server waits for none. `clipboard_write`: `detail` is the
+text to set (empty clears; over 512 KiB is dropped). `notifications`: `detail`
+is `title: body`. A newer request replaces an unsent one of the same category
+and pane.
+
+## Panes
+Each `Create` makes one session with one tab and one pane, all with the same
+number; numbers are not reused while the runtime directory lasts. An empty
+`cwd` is the home directory, an empty `argv` the login shell, a zero size
+80x24. Names and titles are at most 256 bytes and paths 4096, without control
+or text-reordering characters. `Event.exited` carries the exit status, or 128
+plus the signal; it follows the pane's last output.
+
+## Error codes
+`bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,
+`input_dropped` (the program is not reading; over 4 MiB queued),
+`screen_reset` (output that broke the screen process was skipped),
+`screen_disabled`.
+
+## Limits
+256 panes, 64 clients, 512 MiB of history shared evenly between panes (at most
+256 MiB each), 100,000 lines per pane (`foo server start --scrollback-lines N`
+or `FOO_SCROLLBACK_LINES`).
+
+# Command line
+
+| Command | |
+|---|---|
+| `foo server start [--scrollback-lines N]` | start a detached server; does nothing if one runs |
+| `foo server stop` | stop it; programs keep running |
+| `foo server status` | exit 3 when not running |
+| `foo server install [--service]`, `uninstall` | under the home directory only |
+| `foo new [NAME] [--cwd DIR] [-- CMD...]` | starts the server if needed |
+| `foo ls`, `foo kill PANE` | `PANE` is a number or a unique name |
+| `foo connect`, `foo version` | |
+
+Exit status: 0, 1 failure, 2 usage, 3 no server.
+
+## `--json`
+One object on standard output. Fields may be added, never renamed or removed.
+
+| Command | Object |
+|---|---|
+| `server start` | `{"running":true,"pid":N,"already_running":B}` |
+| `server stop` | `{"stopped":B,"panes_left":N}` |
+| `server status` | `{"running":B,"pid":N\|null,"version":S\|null,"panes":N\|null,"runtime_dir":S,"runtime_dir_reason":S,"linger":B,"kill_user_processes":B,"warnings":[S]}` |
+| `server install` | `{"installed":[S],"service":B,"warnings":[S]}` |
+| `server uninstall` | `{"removed":[S],"warnings":[S]}` |
+| `new` | `{"pane":N}` |
+| `ls` | `{"panes":[{"pane":N,"session":N,"tab":N,"name":S,"title":S,"cwd":S,"cols":N,"rows":N}]}` |
+| `kill` | `{"killed":N}` |
+| `version` | `{"version":S,"protocol":N,"ghostty_commit":S}` |
+
+Errors go to standard error as `{"error":{"code":S,"message":S}}`, with code
+`usage`, `no_server` or `failed`. `connect` writes only the bridge to standard
+output.

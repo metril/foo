@@ -1,0 +1,445 @@
+//! A server with its own directories, and a protocol client for it.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::BytesMut;
+use foo_proto::{Decoder, Encoder, Frame, Kind, pb};
+pub use pb::attached::Mode;
+pub use pb::client_message::Body as Request;
+pub use pb::event::Kind as Event;
+pub use pb::server_message::Body as Reply;
+use prost::Message;
+
+pub const BIN: &str = env!("CARGO_BIN_EXE_foo-server-test");
+pub const COMMIT: &str = foo_server::GHOSTTY_COMMIT;
+pub const DEADLINE: Duration = Duration::from_secs(30);
+
+pub fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + DEADLINE;
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        // Back off between checks; correctness does not depend on the duration.
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Private runtime, state and home directories. Dropping it kills every
+/// process that carries the path, so a failing test leaves nothing behind.
+pub struct Fixture {
+    pub dir: PathBuf,
+    server: Option<Child>,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        let mut fixture = Self::stopped();
+        fixture.start();
+        fixture
+    }
+
+    pub fn stopped() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().subsec_nanos();
+        // Short, because socket paths are limited to 108 bytes.
+        let dir = PathBuf::from(format!("/tmp/fs-{}-{n}-{nanos:x}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        Fixture { dir, server: None }
+    }
+
+    pub fn runtime(&self) -> PathBuf {
+        self.dir.join("r")
+    }
+
+    pub fn command(&self) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .arg("run")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("SHELL", "/bin/sh")
+            .env("HOME", &self.dir)
+            .env("FOO_RUNTIME_DIR", self.runtime())
+            .env("FOO_STATE_DIR", self.dir.join("s"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        command
+    }
+
+    pub fn start(&mut self) {
+        let mut child = self.command().spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        self.server = Some(child);
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.server.as_ref().expect("running").id()
+    }
+
+    /// `kill -9`, as a crash would.
+    pub fn kill_server(&mut self) {
+        let mut child = self.server.take().expect("running");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        foo_server::paths::socket(&self.runtime())
+    }
+
+    pub fn connect(&self) -> Client {
+        Client::new(&self.socket(), COMMIT, true)
+    }
+
+    /// Processes that belong to this fixture.
+    pub fn processes(&self) -> Vec<i32> {
+        let needle = self.dir.as_os_str().as_encoded_bytes();
+        let has =
+            |p: String| fs::read(p).is_ok_and(|d| d.windows(needle.len()).any(|w| w == needle));
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|&pid| pid != std::process::id() as i32)
+            .filter(|pid| {
+                has(format!("/proc/{pid}/environ")) || has(format!("/proc/{pid}/cmdline"))
+            })
+            .collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.server.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let end = Instant::now() + DEADLINE;
+        loop {
+            let pids = self.processes();
+            if pids.is_empty() || Instant::now() > end {
+                break;
+            }
+            for pid in pids {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            std::thread::yield_now();
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// What one attached pane has received.
+#[derive(Default)]
+pub struct Pane {
+    pub attached: Option<pb::Attached>,
+    /// How many `Attached` arrived.
+    pub attaches: usize,
+    pub snapshot: Vec<u8>,
+    pub in_snapshot: bool,
+    /// Output since the last `Attached`.
+    pub output: Vec<u8>,
+    /// Position after `output`.
+    pub seq: u64,
+    pub frames: Vec<usize>,
+    /// Each with the length of `output` when it arrived.
+    pub sizes: Vec<(usize, u32, u32)>,
+    pub exited: Option<i32>,
+}
+
+pub struct Client {
+    pub stream: UnixStream,
+    decoder: Decoder,
+    encoder: Encoder,
+    next_id: u32,
+    pub ack: bool,
+    pub panes: BTreeMap<u32, Pane>,
+    /// Every control message, in order.
+    pub messages: Vec<pb::ServerMessage>,
+    pub hello: pb::HelloReply,
+    pub received: usize,
+}
+
+impl Client {
+    pub fn raw(socket: &std::path::Path) -> Self {
+        let stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(DEADLINE)).unwrap();
+        Client {
+            stream,
+            decoder: Decoder::new(),
+            encoder: Encoder::new(false),
+            next_id: 0,
+            ack: true,
+            panes: BTreeMap::new(),
+            messages: Vec::new(),
+            hello: Default::default(),
+            received: 0,
+        }
+    }
+
+    pub fn new(socket: &std::path::Path, commit: &str, compression: bool) -> Self {
+        let mut client = Self::raw(socket);
+        let Reply::HelloReply(hello) = client.request(Request::Hello(pb::Hello {
+            min_version: 1,
+            max_version: 1,
+            client_id: "test".into(),
+            compression,
+            ghostty_commit: commit.into(),
+        })) else {
+            panic!("no HelloReply")
+        };
+        client.hello = hello;
+        client
+    }
+
+    pub fn write_frame(&mut self, frame: Frame) {
+        let mut out = BytesMut::new();
+        self.encoder.encode(&frame, &mut out).unwrap();
+        self.stream.write_all(&out).unwrap();
+    }
+
+    pub fn send(&mut self, body: Request) -> u32 {
+        self.next_id += 1;
+        let message = pb::ClientMessage {
+            id: self.next_id,
+            body: Some(body),
+        };
+        self.write_frame(Frame::control(&message));
+        self.next_id
+    }
+
+    pub fn request(&mut self, body: Request) -> Reply {
+        let id = self.send(body);
+        self.until("a reply", |c| c.reply(id))
+    }
+
+    pub fn reply(&self, id: u32) -> Option<Reply> {
+        self.messages
+            .iter()
+            .find(|m| m.id == id && !matches!(m.body, Some(Reply::PolicyRequest(_))))
+            .and_then(|m| m.body.clone())
+    }
+
+    /// Read one frame. False at end of file.
+    pub fn step(&mut self) -> bool {
+        loop {
+            if let Some(frame) = self.decoder.next().unwrap() {
+                self.take(frame);
+                return true;
+            }
+            let mut buf = [0; 64 * 1024];
+            match self.stream.read(&mut buf) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    self.received += n;
+                    self.decoder.push(&buf[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return false,
+                Err(e) => panic!("read: {e}; {}", self.summary()),
+            }
+        }
+    }
+
+    fn summary(&self) -> String {
+        let panes: Vec<String> = self
+            .panes
+            .iter()
+            .map(|(id, p)| {
+                let tail = &p.output[p.output.len().saturating_sub(200)..];
+                format!(
+                    "pane {id}: seq {} attaches {} tail {:?}",
+                    p.seq,
+                    p.attaches,
+                    String::from_utf8_lossy(tail)
+                )
+            })
+            .collect();
+        format!("{panes:?}")
+    }
+
+    fn take(&mut self, frame: Frame) {
+        match frame.kind {
+            Kind::Control => {
+                let message = pb::ServerMessage::decode(frame.payload).unwrap();
+                match &message.body {
+                    Some(Reply::Attached(a)) => {
+                        let pane = self.panes.entry(a.pane).or_default();
+                        pane.attached = Some(*a);
+                        pane.attaches += 1;
+                        pane.seq = a.start_seq;
+                        pane.output.clear();
+                        pane.sizes.clear();
+                        pane.snapshot.clear();
+                        pane.in_snapshot = a.mode() != Mode::Replay;
+                    }
+                    Some(Reply::Event(e)) => {
+                        let pane = self.panes.entry(e.pane).or_default();
+                        match e.kind {
+                            Some(Event::Exited(status)) => pane.exited = Some(status),
+                            Some(Event::Resized(s)) => {
+                                pane.sizes.push((pane.output.len(), s.cols, s.rows));
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                self.messages.push(message);
+            }
+            Kind::Output => {
+                let pane = self.panes.get_mut(&frame.channel).expect("not attached");
+                assert!(!pane.in_snapshot, "output inside a snapshot");
+                assert!(pane.exited.is_none(), "output after exit");
+                pane.seq += frame.payload.len() as u64;
+                pane.frames.push(frame.payload.len());
+                pane.output.extend_from_slice(&frame.payload);
+                let seq = pane.seq;
+                if self.ack {
+                    self.ack(frame.channel, seq);
+                }
+            }
+            Kind::Snapshot => {
+                let pane = self.panes.get_mut(&frame.channel).expect("not attached");
+                assert!(pane.in_snapshot, "snapshot without Attached");
+                if frame.payload.is_empty() {
+                    pane.in_snapshot = false;
+                    let seq = pane.seq;
+                    if self.ack {
+                        self.ack(frame.channel, seq);
+                    }
+                } else {
+                    pane.snapshot.extend_from_slice(&frame.payload);
+                }
+            }
+            Kind::Input => panic!("input from the server"),
+        }
+    }
+
+    pub fn ack(&mut self, pane: u32, seq: u64) {
+        let message = pb::ClientMessage {
+            id: 0,
+            body: Some(Request::Ack(pb::Ack { pane, seq })),
+        };
+        self.write_frame(Frame::control(&message));
+    }
+
+    pub fn until<T>(&mut self, what: &str, mut f: impl FnMut(&Self) -> Option<T>) -> T {
+        let end = Instant::now() + DEADLINE;
+        loop {
+            if let Some(v) = f(self) {
+                return v;
+            }
+            assert!(
+                Instant::now() < end,
+                "timed out: {what}; {}",
+                self.summary()
+            );
+            assert!(self.step(), "closed while waiting for {what}");
+        }
+    }
+
+    pub fn create(&mut self, script: &str) -> u32 {
+        self.create_argv("p", &["/bin/sh", "-c", script])
+    }
+
+    pub fn create_argv(&mut self, name: &str, argv: &[&str]) -> u32 {
+        let reply = self.request(Request::Create(pb::Create {
+            name: name.into(),
+            cwd: "/".into(),
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            cols: 80,
+            rows: 24,
+        }));
+        match reply {
+            Reply::CreateReply(r) => r.pane,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn list(&mut self) -> Vec<pb::PaneInfo> {
+        match self.request(Request::List(pb::List {})) {
+            Reply::ListReply(l) => l.panes,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn attach_with(&mut self, attach: pb::Attach) -> pb::Attached {
+        let pane = attach.pane;
+        let before = self.panes.entry(pane).or_default().attaches;
+        let id = self.send(Request::Attach(attach));
+        let attached = self.until("Attached", |c| match c.reply(id) {
+            Some(Reply::Attached(a)) => Some(a),
+            Some(other) => panic!("{other:?}"),
+            None => None,
+        });
+        assert!(self.panes[&pane].attaches > before);
+        self.until("the snapshot", |c| {
+            (!c.panes[&pane].in_snapshot).then_some(())
+        });
+        attached
+    }
+
+    pub fn attach(&mut self, pane: u32) -> pb::Attached {
+        self.attach_with(attach(pane))
+    }
+
+    pub fn input(&mut self, pane: u32, bytes: &[u8]) {
+        self.write_frame(Frame {
+            kind: Kind::Input,
+            channel: pane,
+            payload: bytes.to_vec().into(),
+        });
+    }
+
+    /// Wait until the snapshot or output holds `text`.
+    pub fn see(&mut self, pane: u32, text: &str) {
+        let needle = text.as_bytes();
+        let has = move |d: &[u8]| d.windows(needle.len()).any(|w| w == needle);
+        self.until(text, |c| {
+            let p = c.panes.get(&pane)?;
+            (has(&p.output) || !p.in_snapshot && screen_text(p).is_some_and(|t| t.contains(text)))
+                .then_some(())
+        });
+    }
+
+    pub fn exit(&mut self, pane: u32) -> i32 {
+        self.until("the exit", |c| c.panes.get(&pane)?.exited)
+    }
+}
+
+pub fn attach(pane: u32) -> pb::Attach {
+    pb::Attach {
+        pane,
+        cols: 80,
+        rows: 24,
+        ..Default::default()
+    }
+}
+
+/// The text of a snapshot in the form it arrived.
+pub fn screen_text(pane: &Pane) -> Option<String> {
+    if pane.snapshot.is_empty() {
+        return None;
+    }
+    if pane.attached.as_ref()?.mode() == Mode::ScreenText {
+        return Some(String::from_utf8_lossy(&pane.snapshot).into_owned());
+    }
+    let mut term = foo_vt::Terminal::from_snapshot(&pane.snapshot, Default::default()).ok()?;
+    Some(String::from_utf8_lossy(&term.text().unwrap()).into_owned())
+}

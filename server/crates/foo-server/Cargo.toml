@@ -1,0 +1,24 @@
+[package]
+name = "foo-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+foo-hold = { path = "../foo-hold" }
+foo-proto = { path = "../foo-proto" }
+foo-screen = { path = "../foo-screen" }
+libc.workspace = true
+prost.workspace = true
+rustix.workspace = true
+tokio.workspace = true
+
+# The server with its helper processes, for tests and measurements.
+[[bin]]
+name = "foo-server-test"
+
+[dev-dependencies]
+foo-vt = { path = "../foo-vt" }
+rustix.workspace = true

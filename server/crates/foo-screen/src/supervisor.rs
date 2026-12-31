@@ -154,6 +154,7 @@ pub struct Closed;
 enum Ask {
     Snapshot(u64, oneshot::Sender<Snapshot>),
     Checkpoint(oneshot::Sender<Option<u64>>),
+    Text(u64, oneshot::Sender<Snapshot>),
 }
 
 enum Item {
@@ -177,6 +178,8 @@ struct Inbox {
     /// Requests, each with the position it must reflect.
     asks: Vec<(u64, Ask)>,
     closed: bool,
+    /// A new history budget to pass on.
+    limit: Option<usize>,
 }
 
 struct Shared {
@@ -270,6 +273,20 @@ impl Screen {
         let (tx, rx) = oneshot::channel();
         self.ask(Ask::Checkpoint(tx));
         rx.await.map_err(|_| Closed)
+    }
+
+    /// Text that redraws the screen after roughly `history_lines` of history
+    /// on a reset terminal, for a client that cannot import a snapshot.
+    pub async fn text(&self, history_lines: usize) -> Result<Snapshot, Closed> {
+        let (tx, rx) = oneshot::channel();
+        self.ask(Ask::Text(history_lines as u64, tx));
+        rx.await.map_err(|_| Closed)
+    }
+
+    /// Change `Limits::scrollback_bytes` of this screen and its successors.
+    pub fn set_scrollback_bytes(&self, bytes: usize) {
+        self.shared.inbox().limit = Some(bytes);
+        self.shared.wake.notify_one();
     }
 
     /// Output before this has been parsed.
@@ -373,9 +390,11 @@ enum Sent {
         reply: Option<oneshot::Sender<Option<u64>>>,
     },
     Text {
+        history: u64,
         seq: u64,
         reply: oneshot::Sender<Snapshot>,
     },
+    Limit,
 }
 
 type Frame = ([u8; 5], Bytes);
@@ -588,7 +607,17 @@ impl Supervisor {
             });
         }
         self.asks.append(&mut inbox.asks);
-        !inbox.closed
+        let closed = inbox.closed;
+        let limit = inbox.limit.take();
+        drop(inbox);
+        if let Some(bytes) = limit {
+            self.spec.limits.scrollback_bytes = bytes;
+            if let Some(process) = &mut self.process {
+                let payload = (bytes as u64).to_le_bytes().to_vec();
+                process.send(wire::LIMIT, payload.into(), Sent::Limit);
+            }
+        }
+        !closed
     }
 
     /// Send whatever can be sent now.
@@ -703,6 +732,7 @@ impl Supervisor {
                     }
                 }
                 Ask::Checkpoint(reply) => self.send_checkpoint(true, Some(reply)),
+                Ask::Text(history, reply) => self.send_text(history, reply),
             }
         }
     }
@@ -809,9 +839,9 @@ impl Supervisor {
                     // An older exact state beats a newer approximate one.
                     wire::DATA_UNAVAILABLE => match self.checkpoint_state(history) {
                         Some(state) => drop(reply.send(state)),
-                        None => self.send_text(reply),
+                        None => self.send_text(0, reply),
                     },
-                    _ => self.send_text(reply),
+                    _ => self.send_text(0, reply),
                 }
             }
             Sent::Checkpoint {
@@ -843,7 +873,8 @@ impl Supervisor {
                     }
                 }
             }
-            Sent::Text { seq, reply } => {
+            Sent::Limit => (kind == wire::DONE).then_some(())?,
+            Sent::Text { seq, reply, .. } => {
                 (kind == wire::DATA && body.first() == Some(&wire::DATA_OK)).then_some(())?;
                 let _ = reply.send(Snapshot::Text {
                     seq,
@@ -897,13 +928,14 @@ impl Supervisor {
         }
     }
 
-    fn send_text(&mut self, reply: oneshot::Sender<Snapshot>) {
+    fn send_text(&mut self, history: u64, reply: oneshot::Sender<Snapshot>) {
         if let Some(process) = &mut self.process {
             let what = Sent::Text {
+                history,
                 seq: self.pos,
                 reply,
             };
-            process.send(wire::TEXT, Bytes::new(), what);
+            process.send(wire::TEXT, history.to_le_bytes().to_vec().into(), what);
         }
     }
 
@@ -995,7 +1027,13 @@ impl Supervisor {
                 }
             }
             // The same request again fails the same way: answer nothing.
-            Some(Sent::Text { seq, reply }) => drop(reply.send(Snapshot::Text {
+            // History is what made it fail: the screen alone, once.
+            Some(Sent::Text {
+                history,
+                seq,
+                reply,
+            }) if history > 0 => self.asks.push((seq, Ask::Text(0, reply))),
+            Some(Sent::Text { seq, reply, .. }) => drop(reply.send(Snapshot::Text {
                 seq,
                 data: Bytes::new(),
             })),
@@ -1035,7 +1073,11 @@ impl Supervisor {
                 seq,
                 reply,
             } => self.asks.push((seq, Ask::Snapshot(history, reply))),
-            Sent::Text { seq, reply } => self.asks.push((seq, Ask::Snapshot(0, reply))),
+            Sent::Text {
+                history,
+                seq,
+                reply,
+            } => self.asks.push((seq, Ask::Text(history, reply))),
             Sent::Checkpoint {
                 seq,
                 reply: Some(reply),
@@ -1087,6 +1129,10 @@ impl Supervisor {
                     let _ = reply.send(state);
                 }
                 Ask::Checkpoint(reply) => drop(reply.send(None)),
+                Ask::Text(_, reply) => drop(reply.send(Snapshot::Text {
+                    seq: next,
+                    data: Bytes::new(),
+                })),
             }
         }
     }

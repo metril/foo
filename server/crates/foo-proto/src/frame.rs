@@ -86,6 +86,54 @@ impl Encoder {
         }
     }
 
+    /// For a frame whose payload is `chunks` end to end, written without
+    /// copying: appends the header to `out` and returns `None`, and the caller
+    /// sends the chunks after it. When compression pays, appends nothing but
+    /// the header and returns the compressed payload to send instead.
+    pub fn encode_header(
+        &mut self,
+        kind: Kind,
+        channel: u32,
+        chunks: &[Bytes],
+        out: &mut BytesMut,
+    ) -> Result<Option<Bytes>, ProtocolError> {
+        let total: usize = chunks.iter().map(Bytes::len).sum();
+        if total > MAX_PAYLOAD_LEN {
+            return Err(ProtocolError::PayloadTooLarge);
+        }
+        let mut compressed = None;
+        if let Some(zstd) = &mut self.zstd
+            && total > COMPRESS_THRESHOLD
+        {
+            let joined;
+            let body: &[u8] = match chunks {
+                [one] => one,
+                _ => {
+                    joined = chunks.concat();
+                    &joined
+                }
+            };
+            let limit = total * 9 / 10;
+            self.scratch.clear();
+            self.scratch.reserve(limit);
+            if let Ok(n) = zstd.compress_to_buffer(body, &mut self.scratch)
+                && n <= limit
+            {
+                compressed = Some(Bytes::copy_from_slice(&self.scratch));
+            }
+        }
+        let body = compressed.as_ref().map_or(total, Bytes::len);
+        let len = 1 + varint_len(channel) + body;
+        if len > MAX_FRAME_LEN {
+            return Err(ProtocolError::FrameTooLarge);
+        }
+        put_varint(out, len as u32);
+        let flag = if compressed.is_some() { COMPRESSED } else { 0 };
+        out.put_u8(kind as u8 | flag);
+        put_varint(out, channel);
+        Ok(compressed)
+    }
+
     /// Appends one frame to `out`, which is left untouched on error.
     pub fn encode(&mut self, frame: &Frame, out: &mut BytesMut) -> Result<(), ProtocolError> {
         let mut body = &frame.payload[..];

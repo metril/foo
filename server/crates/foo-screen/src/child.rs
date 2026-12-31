@@ -68,6 +68,20 @@ fn send(mut socket: &UnixStream, kind: u8, parts: &[&[u8]]) -> io::Result<()> {
     parts.iter().try_for_each(|p| socket.write_all(p))
 }
 
+/// The screen after roughly `lines` of history, as text: from a copy of the
+/// terminal holding only that much. `None` when that is not possible.
+fn with_history(term: &mut Terminal, lines: usize, init: &Init) -> Option<Vec<u8>> {
+    if lines == 0 {
+        return None;
+    }
+    let trimmed = term.snapshot(lines).ok()?;
+    let text = Terminal::from_snapshot(&trimmed, init.limits)
+        .ok()?
+        .vt_text()
+        .ok()?;
+    (text.len() <= init.max_snapshot).then_some(text)
+}
+
 fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
     let mut body = Vec::new();
     if wire::read(&mut socket, &mut body)? != wire::INIT {
@@ -108,6 +122,16 @@ fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
     loop {
         let kind = wire::read(&mut socket, &mut body)?;
         match kind {
+            wire::LIMIT => {
+                let bytes = wire::Fields(&body).u64().ok_or_else(invalid)?;
+                // A screen without history keeps none.
+                if init.limits.scrollback_lines > 0 {
+                    term.set_scrollback_bytes(bytes as usize)
+                        .map_err(io::Error::other)?;
+                }
+                let none = 0u32.to_le_bytes();
+                send(socket, wire::DONE, &[&none, &none])?;
+            }
             wire::OUTPUT | wire::RESIZE => {
                 replies.clear();
                 if kind == wire::OUTPUT {
@@ -154,9 +178,12 @@ fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
                 }
             }
             wire::TEXT => {
-                let text = sys::with_cpu_budget(whole, || term.screen_vt())
-                    .0
-                    .map_err(io::Error::other)?;
+                let lines = wire::Fields(&body).u64().ok_or_else(invalid)? as usize;
+                let text = sys::with_cpu_budget(whole, || {
+                    with_history(&mut term, lines, &init).map_or_else(|| term.screen_vt(), Ok)
+                })
+                .0
+                .map_err(io::Error::other)?;
                 send(socket, wire::DATA, &[&[wire::DATA_OK], &text])?;
             }
             _ => return Err(invalid()),

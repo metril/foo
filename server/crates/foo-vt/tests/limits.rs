@@ -170,3 +170,20 @@ fn base64(data: &[u8]) -> String {
     }
     out
 }
+
+#[test]
+fn the_history_budget_can_be_lowered_later() {
+    let mut term = foo_vt::Terminal::new(80, 24, foo_vt::Limits::default()).unwrap();
+    let line = [b'x'; 79];
+    let write = |term: &mut foo_vt::Terminal| {
+        for _ in 0..20_000 {
+            term.write(&line);
+            term.write(b"\r\n");
+        }
+    };
+    write(&mut term);
+    let before = term.scrollback_rows();
+    term.set_scrollback_bytes(1 << 20).unwrap();
+    write(&mut term);
+    assert!(term.scrollback_rows() < before / 2);
+}

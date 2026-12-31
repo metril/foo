@@ -637,6 +637,10 @@ impl Raw {
         self.set(opt::TERMINFO_NAME, &name)
     }
 
+    pub fn set_scrollback_bytes(&mut self, bytes: usize) -> Result<(), Error> {
+        self.set(opt::SCROLLBACK_MAX_BYTES, &bytes)
+    }
+
     pub fn compress(&mut self) -> bool {
         let mut result = 0;
         // SAFETY: the handle is live and `result` is a valid out pointer.

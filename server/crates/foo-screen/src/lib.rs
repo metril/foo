@@ -16,4 +16,6 @@ mod sys;
 mod wire;
 
 pub use child::{Hook, run, run_with};
+/// The types of [`Output::Event`].
+pub use foo_vt as vt;
 pub use supervisor::{Closed, Notice, Output, Screen, Size, Snapshot, Spec, spawn};

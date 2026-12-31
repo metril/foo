@@ -1,0 +1,25 @@
+[package]
+name = "foo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+foo-hold = { path = "../foo-hold" }
+foo-proto = { path = "../foo-proto" }
+foo-screen = { path = "../foo-screen" }
+foo-server = { path = "../foo-server" }
+libc.workspace = true
+prost.workspace = true
+rustix.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "foo"
+path = "src/main.rs"
+
+[dev-dependencies]
+libc.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,403 @@
+//! Parsing and running everything but the helpers. With `--json`, results go
+//! to standard output and errors to standard error, as `docs/protocol.md`
+//! describes.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::AsFd;
+use std::path::Path;
+use std::process::ExitCode;
+
+use foo_proto::{VERSION as PROTOCOL, pb};
+use foo_server::text::{MAX_PATH, clean};
+use foo_server::{GHOSTTY_COMMIT, VERSION, paths};
+use pb::client_message::Body as Request;
+use pb::server_message::Body as Reply;
+use serde_json::{Value, json};
+
+use crate::conn::{self, Conn};
+use crate::{daemon, install};
+
+const USAGE: &str = "\
+usage: foo server start [--scrollback-lines N] | stop | status
+       foo server install [--service] | uninstall
+       foo new [NAME] [--cwd DIR] [-- COMMAND...]
+       foo ls
+       foo kill PANE
+       foo connect
+       foo version
+All commands accept --json.
+";
+
+/// No server is running.
+const NO_SERVER: u8 = 3;
+
+struct Failure {
+    code: u8,
+    name: &'static str,
+    message: String,
+}
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Failure {
+            code: 1,
+            name: "failed",
+            message: e.to_string(),
+        }
+    }
+}
+
+fn usage(message: &str) -> Failure {
+    Failure {
+        code: 2,
+        name: "usage",
+        message: message.to_owned(),
+    }
+}
+
+fn no_server() -> Failure {
+    Failure {
+        code: NO_SERVER,
+        name: "no_server",
+        message: "no server is running; start one with: foo server start".into(),
+    }
+}
+
+/// Safe to show on a terminal, whatever a program put in it.
+fn shown(text: &str) -> String {
+    clean(text, MAX_PATH)
+}
+
+/// Text to print, or the same as JSON.
+struct Output {
+    text: String,
+    json: Value,
+    code: u8,
+}
+
+fn done(text: impl Into<String>, json: Value) -> Result<Output, Failure> {
+    Ok(Output {
+        text: text.into(),
+        json,
+        code: 0,
+    })
+}
+
+struct Args {
+    words: Vec<String>,
+    /// Everything after `--`.
+    command: Vec<String>,
+    json: bool,
+    service: bool,
+    report: bool,
+    cwd: Option<String>,
+    scrollback: Option<usize>,
+}
+
+fn parse(args: Vec<OsString>) -> Result<Args, Failure> {
+    let mut out = Args {
+        words: Vec::new(),
+        command: Vec::new(),
+        json: false,
+        service: false,
+        report: false,
+        cwd: None,
+        scrollback: None,
+    };
+    let mut args = args.into_iter().map(|a| {
+        a.into_string()
+            .map_err(|_| usage("arguments must be UTF-8"))
+    });
+    while let Some(arg) = args.next() {
+        let arg = arg?;
+        let mut value = || {
+            args.next()
+                .unwrap_or_else(|| Err(usage(&format!("{arg} needs a value"))))
+        };
+        match arg.as_str() {
+            "--" => {
+                out.command = args.by_ref().collect::<Result<_, _>>()?;
+            }
+            "--json" => out.json = true,
+            "--service" => out.service = true,
+            "--report" => out.report = true,
+            "--cwd" => out.cwd = Some(value()?),
+            "--scrollback-lines" => {
+                out.scrollback = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| usage("not a number of lines"))?,
+                );
+            }
+            "--help" | "-h" => out.words.insert(0, "help".into()),
+            other if other.starts_with('-') => {
+                return Err(usage(&format!("unknown option {}", shown(other))));
+            }
+            _ => out.words.push(arg),
+        }
+    }
+    Ok(out)
+}
+
+pub fn run(args: Vec<OsString>) -> ExitCode {
+    let json = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--json");
+    let result = parse(args).and_then(|args| {
+        let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
+        if !args.command.is_empty() && words.first() != Some(&"new") {
+            return Err(usage("only `new` takes a command"));
+        }
+        match words.as_slice() {
+            ["server", "run"] => std::process::exit(match daemon::run(args.report) {
+                c if c == ExitCode::SUCCESS => 0,
+                _ => 1,
+            }),
+            ["server", "start"] => start(&args),
+            ["server", "stop"] => stop(),
+            ["server", "status"] => status(),
+            ["server", "install"] => install::install(args.service)
+                .map_err(Failure::from)
+                .and_then(|r| done(r.text, r.json)),
+            ["server", "uninstall"] => install::uninstall()
+                .map_err(Failure::from)
+                .and_then(|r| done(r.text, r.json)),
+            ["connect"] => connect(),
+            ["ls"] => list(),
+            ["new", rest @ ..] if rest.len() <= 1 => new(&args, rest.first().copied()),
+            ["kill", pane] => kill(pane),
+            ["version"] => done(
+                format!("foo {VERSION} (protocol {PROTOCOL}, ghostty {GHOSTTY_COMMIT})"),
+                json!({"version": VERSION, "protocol": PROTOCOL, "ghostty_commit": GHOSTTY_COMMIT}),
+            ),
+            ["help"] => done(USAGE.trim_end(), json!({"usage": USAGE})),
+            _ => Err(usage(USAGE.trim_end())),
+        }
+    });
+    match result {
+        Ok(result) => {
+            let text = if json {
+                result.json.to_string()
+            } else {
+                result.text
+            };
+            // A closed pipe is not an error worth reporting.
+            if !text.is_empty() {
+                let _ = writeln!(io::stdout(), "{text}");
+            }
+            ExitCode::from(result.code)
+        }
+        Err(e) => {
+            let text = if json {
+                json!({"error": {"code": e.name, "message": e.message}}).to_string()
+            } else {
+                format!("foo: {}", e.message)
+            };
+            let _ = writeln!(io::stderr(), "{text}");
+            ExitCode::from(e.code)
+        }
+    }
+}
+
+fn open() -> Result<Conn, Failure> {
+    let socket = paths::socket(&paths::runtime_dir()?);
+    Conn::connect(&socket).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => no_server(),
+        _ => e.into(),
+    })
+}
+
+fn start(args: &Args) -> Result<Output, Failure> {
+    let started = daemon::start(args.scrollback)?;
+    let text = if started.already {
+        format!("already running (pid {})", started.pid)
+    } else {
+        format!("started (pid {})", started.pid)
+    };
+    done(
+        text,
+        json!({"running": true, "pid": started.pid, "already_running": started.already}),
+    )
+}
+
+fn stop() -> Result<Output, Failure> {
+    match daemon::stop()? {
+        None => done("not running", json!({"stopped": false, "panes_left": 0})),
+        Some(panes) => done(
+            format!("server stopped; programs in {panes} pane(s) keep running"),
+            json!({"stopped": true, "panes_left": panes}),
+        ),
+    }
+}
+
+fn status() -> Result<Output, Failure> {
+    let dir = paths::runtime_dir()?;
+    let linger = daemon::has_linger();
+    let reason = if std::env::var_os("FOO_RUNTIME_DIR").is_some_and(|v| !v.is_empty()) {
+        "set by FOO_RUNTIME_DIR"
+    } else if dir.starts_with("/tmp") {
+        "in /tmp, which logout leaves alone"
+    } else {
+        "in XDG_RUNTIME_DIR, which linger keeps"
+    };
+    let kills = daemon::kills_user_processes(Path::new("/"));
+    let mut warnings = Vec::new();
+    if kills {
+        warnings.push(if linger {
+            "logind kills user processes at logout; panes survive only in their own user scopes"
+        } else {
+            "logind kills user processes at logout, and linger is off: logging out ends every pane"
+        });
+    }
+    let mut server = Conn::connect(&paths::socket(&dir)).ok();
+    let panes = server
+        .as_mut()
+        .map(Conn::list)
+        .transpose()?
+        .map(|p| p.len());
+    let mut text = match &server {
+        Some(s) => format!(
+            "running: pid {}, version {}, {} pane(s)",
+            s.server_pid,
+            shown(&s.server_version),
+            panes.unwrap_or(0)
+        ),
+        None => "not running".to_owned(),
+    };
+    text += &format!(
+        "\nruntime directory: {} ({reason})\nlinger: {}",
+        shown(&dir.to_string_lossy()),
+        if linger { "on" } else { "off" }
+    );
+    for warning in &warnings {
+        text += &format!("\nwarning: {warning}");
+    }
+    Ok(Output {
+        text,
+        code: if server.is_some() { 0 } else { NO_SERVER },
+        json: json!({
+            "running": server.is_some(),
+            "pid": server.as_ref().map(|s| s.server_pid),
+            "version": server.as_ref().map(|s| &s.server_version),
+            "panes": panes,
+            "runtime_dir": dir.to_string_lossy(),
+            "runtime_dir_reason": reason,
+            "linger": linger,
+            "kill_user_processes": kills,
+            "warnings": warnings,
+        }),
+    })
+}
+
+fn pane_json(p: &pb::PaneInfo) -> Value {
+    json!({
+        "pane": p.pane, "session": p.session, "tab": p.tab, "name": p.name,
+        "title": p.title, "cwd": p.cwd, "cols": p.cols, "rows": p.rows,
+    })
+}
+
+fn list() -> Result<Output, Failure> {
+    let panes = open()?.list()?;
+    let json = json!({"panes": panes.iter().map(pane_json).collect::<Vec<_>>()});
+    let text = panes
+        .iter()
+        .map(|p| {
+            format!(
+                "{}\t{}\t{}x{}\t{}\t{}",
+                p.pane,
+                shown(&p.name),
+                p.cols,
+                p.rows,
+                shown(&p.cwd),
+                shown(&p.title)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    done(text, json)
+}
+
+fn new(args: &Args, name: Option<&str>) -> Result<Output, Failure> {
+    // Typing this is the explicit request to have a server.
+    daemon::start(args.scrollback)?;
+    let size = rustix::termios::tcgetwinsize(io::stdin()).ok();
+    let cwd = match &args.cwd {
+        Some(dir) => std::path::absolute(dir)?,
+        None => std::env::current_dir()?,
+    };
+    let create = pb::Create {
+        name: name.unwrap_or_default().into(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        argv: args.command.clone(),
+        cols: size.map_or(0, |s| s.ws_col.into()),
+        rows: size.map_or(0, |s| s.ws_row.into()),
+    };
+    match open()?.request(Request::Create(create))? {
+        Reply::CreateReply(reply) => done(
+            format!("created pane {}", reply.pane),
+            json!({"pane": reply.pane}),
+        ),
+        _ => Err(io::Error::other("unexpected answer").into()),
+    }
+}
+
+/// `pane` is a number, or the name of exactly one pane.
+fn kill(pane: &str) -> Result<Output, Failure> {
+    let mut conn = open()?;
+    let id = match pane.parse::<u32>() {
+        Ok(id) => id,
+        Err(_) => {
+            let named: Vec<u32> = conn
+                .list()?
+                .iter()
+                .filter(|p| p.name == pane)
+                .map(|p| p.pane)
+                .collect();
+            match named.as_slice() {
+                [id] => *id,
+                [] => return Err(io::Error::other(format!("no pane {}", shown(pane))).into()),
+                _ => return Err(usage("several panes have that name; give a number")),
+            }
+        }
+    };
+    conn.request(Request::Kill(pb::Kill { pane: id }))?;
+    done(format!("killing pane {id}"), json!({"killed": id}))
+}
+
+/// Copy until end of file. Not `io::copy`, which would `splice` the socket into
+/// a pipe: that holds the pipe's lock while it waits for the socket, so whoever
+/// reads the pipe (here sshd) can stall with data already in it.
+fn relay(from: &mut impl Read, to: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => to.write_all(&buf[..n])?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Bridge standard input and output to the server. Never starts one.
+fn connect() -> Result<Output, Failure> {
+    let socket = paths::socket(&paths::runtime_dir()?);
+    let (server, _) = conn::socket(&socket).map_err(|_| no_server())?;
+    // The descriptors themselves: the standard handles would buffer by lines.
+    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let mut output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    output.write_all(b"FOO1\n")?;
+    let mut to_server = server.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = relay(&mut input, &mut to_server);
+        let _ = to_server.shutdown(Shutdown::Write);
+    });
+    let mut from_server = server;
+    let _ = relay(&mut from_server, &mut output);
+    // The other thread may be waiting for input that will never matter.
+    done("", Value::Null)
+}

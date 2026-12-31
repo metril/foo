@@ -16,8 +16,11 @@ pub const OUTPUT: u8 = 2;
 pub const RESIZE: u8 = 3;
 /// Payload: `u64` history lines. Answered by `DATA`.
 pub const SNAPSHOT: u8 = 4;
-/// Answered by `DATA` holding the visible screen.
+/// Payload: `u64` history lines. Answered by `DATA` holding text that redraws
+/// the screen, after that much history.
 pub const TEXT: u8 = 5;
+/// Payload: `u64` history bytes allowed. Answered by `DONE`.
+pub const LIMIT: u8 = 6;
 
 /// Payload: `u8` sandboxed, `u8` restored.
 pub const READY: u8 = 0x81;

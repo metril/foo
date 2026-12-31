@@ -237,6 +237,11 @@ impl Terminal {
         self.raw.screen_vt()
     }
 
+    /// Change `Limits::scrollback_bytes`. Older pages go as output arrives.
+    pub fn set_scrollback_bytes(&mut self, bytes: usize) -> Result<(), Error> {
+        self.raw.set_scrollback_bytes(bytes)
+    }
+
     /// Do one bounded step of history compression, for idle time. True while
     /// more remains.
     pub fn compress(&mut self) -> bool {
