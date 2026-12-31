@@ -129,6 +129,12 @@ Send only what the user can see or asks for, and never add delay to typing to sa
 - **Lean code.** Bounded buffers, no copies or per-chunk allocations on the output path, no work for hidden panes on the Mac.
 - **Enforced in CI.** Scripted scenarios (idle, typing, build log, flood, hidden panes, reattach, reconnect) record bytes on the wire, latency, CPU and memory. Exceeding a stored budget fails the build.
 
+## Resizing
+A remote full-screen program redraws after every size change, and showing half-finished redraws looks like flicker.
+- While dragging, the Mac redraws at every step, but the host gets a new size at most every 50 ms, plus the final one.
+- After a size change the server holds that pane's output until it pauses for 5 ms, for 50 ms at most, and sends it as one update, so a redraw appears whole. Typing in the pane ends the hold.
+- A program's own synchronized output (mode 2026) is respected. These numbers are starting points, tuned against recorded `htop` and `vim` resizes.
+
 ## Permissions
 One policy engine in the Mac app; every host-initiated request passes through it. Things you do yourself (pressing Copy, dragging a file) do not prompt.
 
