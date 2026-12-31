@@ -28,7 +28,7 @@ if [ ! -f "$out/lib/libghostty-vt.a" ]; then
     tar -C "$src" --exclude=./.git --exclude=./.zig-cache --exclude=./zig-out -cf - . | tar -C "$work/src" -xf -
     zig_image
     zig_run "$work/src" -v "$work/out:/out" -- \
-        zig build -j"${FOO_ZIG_JOBS:-3}" -Demit-lib-vt=true -Doptimize=ReleaseFast \
+        zig build -j"${FOO_ZIG_JOBS:-3}" -Demit-lib-vt=true -Doptimize=ReleaseSafe \
         -Dtarget="$zig_target" -Dcpu=baseline --prefix /out >&2
     rm -rf "$out"
     mv "$work/out" "$out"
