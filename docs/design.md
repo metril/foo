@@ -57,6 +57,15 @@ Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that ses
 - **Hosts already connected in the app:** new sessions appear in the sidebar at once over the existing connection, and `foo attach` in one of their panes opens the session as a tab.
 - **Save host** on the connection tab adds it to the sidebar from the `ssh` command you typed. File copy, port forwarding and automatic reconnecting need a saved host, because they need a connection Foo can open itself.
 
+## Open in another app
+A shortcut opens the current pane's remote folder in a Mac app, for example as a VS Code Remote-SSH project.
+- **Openers** are entries in the Mac config: a name, a shortcut, and either a command as an argument list or a URL template. Variables: `{host}`, `{user}`, `{port}`, `{path}`, `{file}`, `{line}`. Built-in presets, tested before release: VS Code, Cursor, Zed. Each host can choose its default opener and override the `{host}` name.
+- **Folder:** the Foo server reads the foreground process's working directory; tmux hosts use `pane_current_path`; plain SSH tabs use OSC 7 when shell integration is on. `folder = "project"` opens the enclosing Git root instead, falling back to the current folder.
+- **Host name:** the alias from `ssh_config` or the saved host, so the other app uses the same SSH settings. It makes its own connection.
+- **From the host:** `foo open [PATH[:LINE]] [--with NAME]` asks the Mac to open a file or folder. It is subject to the "open in apps" permission. The shortcut is your own action and never prompts.
+- **Safety:** openers are defined only on the Mac; hosts can name one but never supply a command. Paths come from the host, so they must be absolute, contain no control characters, and are passed as single arguments without a shell, or percent-encoded in URLs.
+- App commands are found through the app's bundle, since apps started from the Dock do not see the shell's `PATH`.
+
 ## Reconnecting
 - **`auto_reconnect` is off by default.** Set it globally or per host in config, or with a toggle on the host in the sidebar.
 - **Off:** panes stay readable, marked Disconnected; Return or a click reconnects. Nothing retries in the background. Sessions keep running on the host.
@@ -99,7 +108,7 @@ One policy engine in the Mac app; every host-initiated request passes through it
 | Group | Categories |
 |---|---|
 | Data | clipboard read, clipboard write, send files to Mac, read files from Mac |
-| Network | open links, port forwarding, SSH agent forwarding |
+| Network | open links, open in apps, port forwarding, SSH agent forwarding |
 | Attention | notifications, focus/raise window |
 | Automation | attach sessions from a tab, control app layout, type into other panes, reach other hosts |
 
@@ -139,7 +148,7 @@ Each gets its own detailed plan and ends with a build you can install.
 1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, reconnect with resume (automatic retry optional, off by default), configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
 2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
 3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
-4. **VS Code.** `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
+4. **Editors.** Openers with the VS Code, Cursor and Zed presets, and `foo open`. For Foo sessions inside VS Code: `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
 5. **Files and network.** Copy both ways, open links, port forwarding, image paste/drag with the remote path typed for you.
 6. **1Password.** Provider interface, 1Password provider, fill picker with host bindings, per-host SSH agent choice.
 7. **Restore and agents.** Layout and folder after reboot, plus scrollback where disk history is on; approved commands rerun. Agent hooks report working/waiting/done; approved agents resume their conversation. Broadcast input.
@@ -159,6 +168,7 @@ Each gets its own detailed plan and ends with a build you can install.
 - **Local, on Linux:** `cargo nextest run`; `swift test` for FooCore in the Swift container. Every test gets its own socket, state directory and `tmux -L` server.
 - **Integration:** real SSH to a container; kill the link mid-output and compare screens; kill and `systemctl --user restart` the server and confirm shells live; log out with and without linger; restart the container and confirm restore; old client against new server.
 - **SSH-tab attach:** through a jump host, nested `ssh`, `sudo` and a container; `~` sequences in the data; request text printed by `cat` or a hostile program sends nothing executable to the shell; denial and timeout leave a usable prompt.
+- **Openers:** paths with spaces, quotes, `$`, leading dashes and non-ASCII characters arrive intact and run nothing; folder detection on all three connection types; an unknown opener or missing app gives a clear error.
 - **Reconnect:** with it off, no connection attempts after a drop, sleep or launch; with it on, resumes after each and stops for authentication.
 - **History modes:** memory mode writes nothing under the state directory; switch modes mid-session; hit each limit; fill the filesystem; crash the server; reboot in both modes.
 - **Scrollback and mouse:** fill a pane past its limit, reattach, load older lines and search them; attach to an already running vim and htop on both backends and confirm clicks, scrolling and Shift-select; copy wrapped and wide-character text.
