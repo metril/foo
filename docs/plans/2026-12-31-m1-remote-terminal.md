@@ -66,9 +66,10 @@
 
 ### Task 4: Server
 **Files:** `server/crates/foo-server/`.
-- [ ] Sessions, tabs and panes with stable IDs; adopts running holders at start; checkpoints snapshots to the runtime directory at most every 5 s while output flows.
+- [ ] Sessions, tabs and panes with stable IDs; adopts running holders at start; checkpoints a pane's snapshot to the runtime directory after every 2 MiB of its output, never on a timer: the holder's 4 MiB ring replays the rest. Encoding 100,000 lines takes 22-97 ms, so it must not delay other panes.
 - [ ] Attach picks replay when `have_seq` is in the ring and the gap is smaller than the snapshot, otherwise a snapshot with the last 10,000 lines.
-- [ ] `scrollback_lines` (default 100,000) and the 512 MiB host total, using Ghostty's own history compression. Disk history is milestone 7.
+- [ ] `scrollback_lines` (default 100,000) and the 512 MiB host total, using Ghostty's own history compression, which the server has to run itself (`Terminal::compress`) once a pane goes quiet. Disk history is milestone 7.
+- [ ] Survives the runtime directory being removed at logout on hosts without linger: holders and server recreate their sockets or exit cleanly, and `foo server status` explains it.
 - [ ] Scheduling: input and control first, then focused-pane output, then the rest. Output goes out at once when idle and is combined for at most 4 ms under load.
 - [ ] Resize smoothing as in the design. Several clients: last active sets the size.
 - [ ] Clipboard, link and notification events become `PolicyRequest` to the active client only; no reply means deny.
