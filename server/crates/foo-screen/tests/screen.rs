@@ -287,7 +287,7 @@ async fn an_oversized_snapshot_falls_back_to_the_screen() {
     });
     pane.feed(&lines(2000));
     let state = pane.snapshot(usize::MAX).await;
-    let Snapshot::Text { seq, data } = state else {
+    let Snapshot::Text { seq, data, .. } = state else {
         panic!("{state:?}");
     };
     assert_eq!(seq, pane.log.len() as u64);
@@ -305,7 +305,10 @@ async fn the_process_is_confined_and_inherits_nothing() {
     pane.settle().await;
     drop(leaked);
     let replies = String::from_utf8_lossy(&pane.replies).into_owned();
-    assert_eq!(replies, "file=false net=false exec=false fds=0");
+    assert_eq!(
+        replies,
+        "file=false net=false exec=false fds=0 own=true signal=false owner=false affinity=false"
+    );
 }
 
 /// Voluntary and involuntary context switches of every thread of `pid`.

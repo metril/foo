@@ -168,6 +168,7 @@ fn a_server_told_to_stop_leaves_programs_running() {
         while c.step() {}
         fx.socket().exists() && std::os::unix::net::UnixStream::connect(fx.socket()).is_ok()
     });
+    fx.wait_exit();
     fx.start();
     assert_eq!(fx.connect().list()[0].pane, pane);
 }

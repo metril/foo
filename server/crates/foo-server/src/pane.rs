@@ -11,7 +11,7 @@ use foo_hold::proto::{self, Reply, Status};
 use foo_hold::{Hello, WinSize};
 use foo_proto::pb;
 use foo_screen::vt::Event;
-use foo_screen::{Notice, Output, Screen};
+use foo_screen::{Notice, Output, Screen, Snapshot};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -46,10 +46,36 @@ pub struct Pane {
     pub info: RefCell<pb::PaneInfo>,
     screen: RefCell<Option<Rc<Screen>>>,
     pub io: RefCell<Io>,
+    /// Apart from `io`, which is never borrowed across a call into a client.
+    pub viewers: RefCell<Vec<Rc<Client>>>,
     write_wake: Notify,
     read_wake: Notify,
     /// Kinds of screen notice already logged.
     logged: Cell<u8>,
+}
+
+impl Hold {
+    fn new(now: Instant) -> Self {
+        Hold {
+            end: now + HOLD_MAX,
+            quiet: None,
+            data: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    /// Keep output that arrived `now`. True once too much is held.
+    fn add(&mut self, now: Instant, seq: u64, data: Bytes) -> bool {
+        self.bytes += data.len();
+        self.data.push((seq, data));
+        self.quiet = Some(now + HOLD_QUIET);
+        self.bytes >= HOLD_BYTES
+    }
+
+    /// When to send what is held if nothing more arrives.
+    fn due(&self) -> Instant {
+        self.quiet.map_or(self.end, |q| q.min(self.end))
+    }
 }
 
 struct Hold {
@@ -76,7 +102,6 @@ pub struct Io {
     input_bytes: usize,
     /// Input the holder has not taken yet.
     window_used: usize,
-    pub viewers: Vec<Rc<Client>>,
     /// The client that last used the pane.
     pub active: Option<u64>,
     pub size: WinSize,
@@ -200,7 +225,6 @@ impl Pane {
                 input: VecDeque::new(),
                 input_bytes: 0,
                 window_used: 0,
-                viewers: Vec::new(),
                 active: None,
                 size,
                 log: VecDeque::new(),
@@ -210,6 +234,7 @@ impl Pane {
                 hold: None,
                 ended: false,
             }),
+            viewers: RefCell::default(),
             write_wake: Notify::new(),
             read_wake: Notify::new(),
             logged: Cell::new(0),
@@ -224,6 +249,11 @@ impl Pane {
 
     pub fn screen(&self) -> Option<Rc<Screen>> {
         self.screen.borrow().clone()
+    }
+
+    /// Whether the screen process is confined; `None` before it has started.
+    pub fn sandboxed(&self) -> Option<bool> {
+        self.screen.borrow().as_ref()?.sandboxed()
     }
 
     pub fn set_history_budget(&self, bytes: usize) {
@@ -292,22 +322,17 @@ impl Pane {
                 {
                     (io.floor, io.floor_size) = (pos, (cols, rows));
                 }
-                for client in &io.viewers {
-                    client.resized(self.id, pos, resized(self.id, size.cols, size.rows));
-                }
-                if io.hold.is_none() && !io.viewers.is_empty() {
-                    io.hold = Some(Hold {
-                        end: Instant::now() + HOLD_MAX,
-                        quiet: None,
-                        data: Vec::new(),
-                        bytes: 0,
-                    });
+                if io.hold.is_none() && !self.viewers.borrow().is_empty() {
+                    io.hold = Some(Hold::new(Instant::now()));
                     self.read_wake.notify_one();
                 }
             }
-            changed
+            changed.then_some(io.end)
         };
-        if changed_grid {
+        if let Some(pos) = changed_grid {
+            for client in self.viewers.borrow().iter() {
+                client.resized(self.id, pos, resized(self.id, size.cols, size.rows));
+            }
             let mut info = self.info.borrow_mut();
             (info.cols, info.rows) = (size.cols.into(), size.rows.into());
             drop(info);
@@ -337,9 +362,11 @@ impl Pane {
     }
 
     fn deliver(&self, seq: u64, bytes: &Bytes) {
-        let mut io = self.io.borrow_mut();
-        io.delivered = io.delivered.max(seq + bytes.len() as u64);
-        for client in &io.viewers {
+        {
+            let mut io = self.io.borrow_mut();
+            io.delivered = io.delivered.max(seq + bytes.len() as u64);
+        }
+        for client in self.viewers.borrow().iter() {
             client.output(self.id, seq, bytes);
         }
     }
@@ -357,10 +384,7 @@ impl Pane {
         }
         match &mut io.hold {
             Some(hold) => {
-                hold.bytes += bytes.len();
-                hold.data.push((seq, bytes));
-                hold.quiet = Some(Instant::now() + HOLD_QUIET);
-                if hold.bytes >= HOLD_BYTES {
+                if hold.add(Instant::now(), seq, bytes) {
                     drop(io);
                     self.release();
                 }
@@ -392,12 +416,7 @@ impl Pane {
         let mut unyielded = 0;
         'connection: loop {
             buf.reserve(READ_SPACE);
-            let deadline = self
-                .io
-                .borrow()
-                .hold
-                .as_ref()
-                .map(|h| h.quiet.map_or(h.end, |q| q.min(h.end)));
+            let deadline = self.io.borrow().hold.as_ref().map(Hold::due);
             let n = tokio::select! {
                 n = read.read_buf(&mut buf) => n,
                 () = self.read_wake.notified() => continue,
@@ -515,7 +534,7 @@ impl Pane {
                     eprintln!("pane {}: screen: {notice:?}", self.id);
                 }
                 let Some(code) = code else { return };
-                for client in &self.io.borrow().viewers {
+                for client in self.viewers.borrow().iter() {
                     client.error(0, code, &format!("pane {}", self.id));
                 }
             }
@@ -567,9 +586,33 @@ impl Pane {
 
     /// Ask the active client only. With none, the answer is no.
     fn ask(&self, category: &str, detail: String) {
-        let io = self.io.borrow();
-        if let Some(client) = io.viewers.iter().find(|c| Some(c.id) == io.active) {
+        let active = self.io.borrow().active;
+        let viewers = self.viewers.borrow();
+        if let Some(client) = viewers.iter().find(|c| Some(c.id) == active) {
             self.server.ask(client, self.id, category, detail);
+        }
+    }
+
+    /// Show a client that is behind the screen as the program left it.
+    async fn last_screen(&self, screen: &Screen, client: &Client) {
+        let end = self.io.borrow().end;
+        let Some((history, exact)) = client.behind(self.id, end) else {
+            return;
+        };
+        // A screen that was outrun asks for the output again, so it may take
+        // a few answers to reach the end.
+        for attempt in 1.. {
+            let snapshot = if exact {
+                screen.snapshot(history).await
+            } else {
+                screen.text(history).await
+            };
+            let Ok(snapshot) = snapshot else { return };
+            let (Snapshot::State { seq, .. } | Snapshot::Text { seq, .. }) = snapshot;
+            if seq >= end || attempt == 64 {
+                client.last_screen(self, snapshot);
+                return;
+            }
         }
     }
 
@@ -577,12 +620,21 @@ impl Pane {
     async fn end(self: Rc<Self>, status: i32, screen_task: JoinHandle<()>, acknowledge: bool) {
         self.release();
         self.server.remove(self.id);
-        let viewers = std::mem::take(&mut self.io.borrow_mut().viewers);
-        self.server.exited(self.id, status, &viewers);
+        let viewers = std::mem::take(&mut *self.viewers.borrow_mut());
+        let end = self.io.borrow().end;
+        let behind = viewers.iter().any(|c| c.behind(self.id, end).is_some());
+        if !behind {
+            self.server.exited(self.id, status, &viewers);
+        }
         // Let the last output be parsed, for events it asked for.
-        let screen = self.screen();
-        if let Some(screen) = screen {
+        if let Some(screen) = self.screen() {
             let _ = screen.checkpoint().await;
+            for client in &viewers {
+                self.last_screen(&screen, client).await;
+            }
+        }
+        if behind {
+            self.server.exited(self.id, status, &viewers);
         }
         self.screen.borrow_mut().take();
         let _ = screen_task.await;
@@ -595,5 +647,27 @@ impl Pane {
             proto::encode_ack_exit(&mut self.io.borrow_mut().control);
         }
         self.write_wake.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hold_ends_after_a_pause_at_its_cap_or_when_full() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let byte = || Bytes::from_static(b"x");
+        let mut hold = Hold::new(start);
+        assert_eq!(hold.due(), after(50), "no output yet");
+        assert!(!hold.add(after(1), 0, byte()));
+        assert_eq!(hold.due(), after(6), "a 5 ms pause");
+        // Output that never pauses runs into the cap.
+        for ms in 2..60 {
+            hold.add(after(ms), ms, byte());
+        }
+        assert_eq!(hold.due(), after(50));
+        assert!(hold.add(after(60), 60, vec![0; HOLD_BYTES].into()));
     }
 }

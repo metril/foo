@@ -8,7 +8,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -142,10 +142,12 @@ pub enum Snapshot {
         seq: u64,
         data: Bytes,
         resizes: Vec<(u64, Size)>,
+        /// The size of the terminal in `data`.
+        size: Size,
     },
     /// The visible screen as escape sequences; approximate. Empty if there is
     /// no process to ask.
-    Text { seq: u64, data: Bytes },
+    Text { seq: u64, data: Bytes, size: Size },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -187,6 +189,8 @@ struct Shared {
     wake: Notify,
     applied: AtomicU64,
     pid: AtomicU32,
+    /// 0 until a process reports; then 1 if it is confined, 2 if not.
+    confined: AtomicU8,
     limit: usize,
 }
 
@@ -294,6 +298,15 @@ impl Screen {
         self.shared.applied.load(Ordering::Acquire)
     }
 
+    /// Whether the kernel confines the screen process; `None` until one has
+    /// started.
+    pub fn sandboxed(&self) -> Option<bool> {
+        match self.shared.confined.load(Ordering::Acquire) {
+            0 => None,
+            state => Some(state == 1),
+        }
+    }
+
     /// The current process, or 0.
     pub fn pid(&self) -> u32 {
         self.shared.pid.load(Ordering::Acquire)
@@ -328,6 +341,7 @@ pub fn spawn(spec: Spec) -> (Screen, mpsc::Receiver<Output>) {
         wake: Notify::new(),
         applied: AtomicU64::new(checkpoint.seq),
         pid: AtomicU32::new(0),
+        confined: AtomicU8::new(0),
         limit: spec.queue_bytes,
     });
     let (tx, rx) = mpsc::channel(64);
@@ -379,6 +393,7 @@ enum Sent {
     Snapshot {
         history: u64,
         seq: u64,
+        size: Size,
         reply: oneshot::Sender<Snapshot>,
     },
     /// `covered`: resizes the snapshot already includes.
@@ -392,6 +407,7 @@ enum Sent {
     Text {
         history: u64,
         seq: u64,
+        size: Size,
         reply: oneshot::Sender<Snapshot>,
     },
     Limit,
@@ -694,12 +710,7 @@ impl Supervisor {
 
     fn send_checkpoint(&mut self, full: bool, reply: Option<oneshot::Sender<Option<u64>>>) {
         let history = if full { u64::MAX } else { SHORT_HISTORY };
-        let size = self
-            .resizes
-            .iter()
-            .rev()
-            .find(|r| r.sent)
-            .map_or(self.ck.size, |r| r.size);
+        let size = self.sent_size();
         let covered = self.resizes.iter().take_while(|r| r.sent).count();
         if let Some(process) = &mut self.process {
             let what = Sent::Checkpoint {
@@ -725,6 +736,7 @@ impl Supervisor {
                     let what = Sent::Snapshot {
                         history,
                         seq: self.pos,
+                        size: self.sent_size(),
                         reply,
                     };
                     if let Some(process) = &mut self.process {
@@ -735,6 +747,15 @@ impl Supervisor {
                 Ask::Text(history, reply) => self.send_text(history, reply),
             }
         }
+    }
+
+    /// The size of the terminal once it has read all that was sent.
+    fn sent_size(&self) -> Size {
+        self.resizes
+            .iter()
+            .rev()
+            .find(|r| r.sent)
+            .map_or(self.ck.size, |r| r.size)
     }
 
     /// Send one piece of output; false if there is none.
@@ -788,6 +809,8 @@ impl Supervisor {
             Sent::Ready => {
                 (kind == wire::READY).then_some(())?;
                 self.restore_failed = false;
+                let confined = if body.first() == Some(&1) { 1 } else { 2 };
+                self.shared.confined.store(confined, Ordering::Release);
                 if !self.ck.data.is_empty() && body.get(1) != Some(&1) {
                     // The checkpoint does not restore; carry on without it.
                     self.ck.data = Bytes::new();
@@ -825,6 +848,7 @@ impl Supervisor {
             Sent::Snapshot {
                 history,
                 seq,
+                size,
                 reply,
             } => {
                 (kind == wire::DATA).then_some(())?;
@@ -834,6 +858,7 @@ impl Supervisor {
                             seq,
                             data: body.slice(1..),
                             resizes: Vec::new(),
+                            size,
                         });
                     }
                     // An older exact state beats a newer approximate one.
@@ -874,9 +899,12 @@ impl Supervisor {
                 }
             }
             Sent::Limit => (kind == wire::DONE).then_some(())?,
-            Sent::Text { seq, reply, .. } => {
+            Sent::Text {
+                seq, size, reply, ..
+            } => {
                 (kind == wire::DATA && body.first() == Some(&wire::DATA_OK)).then_some(())?;
                 let _ = reply.send(Snapshot::Text {
+                    size,
                     seq,
                     data: body.slice(1..),
                 });
@@ -929,10 +957,12 @@ impl Supervisor {
     }
 
     fn send_text(&mut self, history: u64, reply: oneshot::Sender<Snapshot>) {
+        let size = self.sent_size();
         if let Some(process) = &mut self.process {
             let what = Sent::Text {
                 history,
                 seq: self.pos,
+                size,
                 reply,
             };
             process.send(wire::TEXT, history.to_le_bytes().to_vec().into(), what);
@@ -949,6 +979,7 @@ impl Supervisor {
         (data.len() <= self.spec.max_snapshot).then(|| Snapshot::State {
             seq: self.ck.seq,
             data: data.into(),
+            size: self.ck.size,
             resizes: self.resizes.iter().map(|r| (r.seq, r.size)).collect(),
         })
     }
@@ -1016,6 +1047,7 @@ impl Supervisor {
                 history,
                 seq,
                 reply,
+                ..
             }) => match self.checkpoint_state(history) {
                 Some(state) => drop(reply.send(state)),
                 None => self.asks.push((seq, Ask::Snapshot(history, reply))),
@@ -1032,8 +1064,12 @@ impl Supervisor {
                 history,
                 seq,
                 reply,
+                ..
             }) if history > 0 => self.asks.push((seq, Ask::Text(0, reply))),
-            Some(Sent::Text { seq, reply, .. }) => drop(reply.send(Snapshot::Text {
+            Some(Sent::Text {
+                seq, size, reply, ..
+            }) => drop(reply.send(Snapshot::Text {
+                size,
                 seq,
                 data: Bytes::new(),
             })),
@@ -1072,11 +1108,13 @@ impl Supervisor {
                 history,
                 seq,
                 reply,
+                ..
             } => self.asks.push((seq, Ask::Snapshot(history, reply))),
             Sent::Text {
                 history,
                 seq,
                 reply,
+                ..
             } => self.asks.push((seq, Ask::Text(history, reply))),
             Sent::Checkpoint {
                 seq,
@@ -1123,6 +1161,7 @@ impl Supervisor {
             match ask {
                 Ask::Snapshot(history, reply) => {
                     let state = self.checkpoint_state(history).unwrap_or(Snapshot::Text {
+                        size: self.size,
                         seq: next,
                         data: Bytes::new(),
                     });
@@ -1130,6 +1169,7 @@ impl Supervisor {
                 }
                 Ask::Checkpoint(reply) => drop(reply.send(None)),
                 Ask::Text(_, reply) => drop(reply.send(Snapshot::Text {
+                    size: self.size,
                     seq: next,
                     data: Bytes::new(),
                 })),

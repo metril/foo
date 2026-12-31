@@ -22,6 +22,9 @@ use prost::Message;
 pub const BIN: &str = env!("CARGO_BIN_EXE_foo-server-test");
 pub const COMMIT: &str = foo_server::GHOSTTY_COMMIT;
 pub const DEADLINE: Duration = Duration::from_secs(30);
+/// FooCore's `PaneStream.acknowledgeEvery` and `Connection.acknowledgeDelay`.
+const ACK_EVERY: u64 = 256 << 10;
+const ACK_DELAY: Duration = Duration::from_millis(500);
 
 pub fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     let end = Instant::now() + DEADLINE;
@@ -93,6 +96,19 @@ impl Fixture {
         self.server.as_ref().expect("running").id()
     }
 
+    /// Wait for a server told to stop. Its connections close before it has
+    /// let go of the runtime directory.
+    pub fn wait_exit(&mut self) {
+        assert!(
+            self.server
+                .take()
+                .expect("running")
+                .wait()
+                .unwrap()
+                .success()
+        );
+    }
+
     /// `kill -9`, as a crash would.
     pub fn kill_server(&mut self) {
         let mut child = self.server.take().expect("running");
@@ -155,9 +171,13 @@ pub struct Pane {
     pub in_snapshot: bool,
     /// Output since the last `Attached`.
     pub output: Vec<u8>,
-    /// Position after `output`.
+    /// Position after `output`, all of it consumed at once.
     pub seq: u64,
+    /// The last position acknowledged.
+    acked: u64,
     pub frames: Vec<usize>,
+    /// Bytes of output and snapshots, ever.
+    pub bytes: usize,
     /// Each with the length of `output` when it arrived.
     pub sizes: Vec<(usize, u32, u32)>,
     pub exited: Option<i32>,
@@ -168,7 +188,10 @@ pub struct Client {
     decoder: Decoder,
     encoder: Encoder,
     next_id: u32,
+    /// Acknowledge as FooCore does.
     pub ack: bool,
+    /// When the idle acknowledgement is due.
+    ack_due: Option<Instant>,
     pub panes: BTreeMap<u32, Pane>,
     /// Every control message, in order.
     pub messages: Vec<pb::ServerMessage>,
@@ -186,6 +209,7 @@ impl Client {
             encoder: Encoder::new(false),
             next_id: 0,
             ack: true,
+            ack_due: None,
             panes: BTreeMap::new(),
             messages: Vec::new(),
             hello: Default::default(),
@@ -244,6 +268,16 @@ impl Client {
                 return true;
             }
             let mut buf = [0; 64 * 1024];
+            let due = self
+                .ack_due
+                .map(|d| d.saturating_duration_since(Instant::now()));
+            if due == Some(Duration::ZERO) {
+                self.ack_idle();
+                continue;
+            }
+            self.stream
+                .set_read_timeout(Some(due.unwrap_or(DEADLINE).min(DEADLINE)))
+                .unwrap();
             match self.stream.read(&mut buf) {
                 Ok(0) => return false,
                 Ok(n) => {
@@ -251,6 +285,7 @@ impl Client {
                     self.decoder.push(&buf[..n]);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => return false,
+                Err(e) if due.is_some() && e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => panic!("read: {e}; {}", self.summary()),
             }
         }
@@ -283,6 +318,7 @@ impl Client {
                         pane.attached = Some(*a);
                         pane.attaches += 1;
                         pane.seq = a.start_seq;
+                        pane.acked = a.start_seq;
                         pane.output.clear();
                         pane.sizes.clear();
                         pane.snapshot.clear();
@@ -308,26 +344,51 @@ impl Client {
                 assert!(pane.exited.is_none(), "output after exit");
                 pane.seq += frame.payload.len() as u64;
                 pane.frames.push(frame.payload.len());
+                pane.bytes += frame.payload.len();
                 pane.output.extend_from_slice(&frame.payload);
-                let seq = pane.seq;
-                if self.ack {
-                    self.ack(frame.channel, seq);
+                let (seq, unacked) = (pane.seq, pane.seq - pane.acked);
+                if unacked >= ACK_EVERY {
+                    self.consumed(frame.channel, seq);
+                } else {
+                    self.ack_due
+                        .get_or_insert_with(|| Instant::now() + ACK_DELAY);
                 }
             }
             Kind::Snapshot => {
                 let pane = self.panes.get_mut(&frame.channel).expect("not attached");
                 assert!(pane.in_snapshot, "snapshot without Attached");
+                pane.bytes += frame.payload.len();
                 if frame.payload.is_empty() {
+                    // The server waits for this one: at once, although the
+                    // position counts no new bytes.
                     pane.in_snapshot = false;
                     let seq = pane.seq;
-                    if self.ack {
-                        self.ack(frame.channel, seq);
-                    }
+                    self.consumed(frame.channel, seq);
                 } else {
                     pane.snapshot.extend_from_slice(&frame.payload);
                 }
             }
             Kind::Input => panic!("input from the server"),
+        }
+    }
+
+    fn consumed(&mut self, pane: u32, seq: u64) {
+        self.panes.get_mut(&pane).expect("not attached").acked = seq;
+        if self.ack {
+            self.ack(pane, seq);
+        }
+    }
+
+    fn ack_idle(&mut self) {
+        self.ack_due = None;
+        let owed: Vec<(u32, u64)> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| !p.in_snapshot && p.seq > p.acked)
+            .map(|(&id, p)| (id, p.seq))
+            .collect();
+        for (pane, seq) in owed {
+            self.consumed(pane, seq);
         }
     }
 

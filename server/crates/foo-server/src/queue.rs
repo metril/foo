@@ -7,6 +7,9 @@ use tokio::time::Instant;
 
 /// Most output a client may have unacknowledged.
 pub const WINDOW: u64 = 1 << 20;
+/// How much a client consumes before it acknowledges. One that owes less than
+/// this may have nothing more to say for a while.
+pub const ACK_EVERY: u64 = 256 << 10;
 /// Items queued for one pane before the backlog is dropped.
 const MAX_ITEMS: usize = 4096;
 
@@ -59,6 +62,9 @@ pub struct Queue {
     pub last_flush: Option<Instant>,
     /// Restart only once the client has processed the last snapshot.
     await_ack: bool,
+    /// Sent before the last restart and not acknowledged. It still counts
+    /// against the client until it next acknowledges.
+    pub debt: u64,
 }
 
 impl Queue {
@@ -74,6 +80,7 @@ impl Queue {
             resizes: VecDeque::new(),
             last_flush: None,
             await_ack: false,
+            debt: 0,
         }
     }
 
@@ -164,24 +171,49 @@ impl Queue {
         self.state = State::Lagging;
     }
 
-    /// Lagging, and everything written has been processed.
+    /// What was written and not acknowledged.
+    pub fn unacknowledged(&self) -> u64 {
+        self.sent.saturating_sub(self.acked)
+    }
+
+    /// Lagging, and the client owes too little to be sure to say more.
     pub fn caught_up(&self) -> bool {
         self.state == State::Lagging
             && !self.await_ack
             && self.items.is_empty()
-            && self.acked >= self.sent
+            && self.unacknowledged() < ACK_EVERY
     }
 
     pub fn ack(&mut self, seq: u64) {
+        self.debt = 0;
         self.acked = self.acked.max(seq.min(self.sent));
         self.await_ack &= seq < self.sent;
+    }
+
+    /// The pane has ended and this client is behind: all that is left to
+    /// show it is the screen as it ended.
+    pub fn finish(&mut self, attached: Bytes, data: Bytes, seq: u64) {
+        self.drop_output();
+        self.resizes.clear();
+        (self.next, self.sent, self.acked) = (seq, seq, seq);
+        self.await_ack = false;
+        self.state = State::Live;
+        self.items.push_back(Item::Attached(attached));
+        self.items.extend(snapshot_items(data, seq));
     }
 
     /// The snapshot a pending queue waited for: its `Attached`, its data and
     /// the position after it, with `end` the newest output there is. Returns
     /// where output must be read again from, if what was collected does not
     /// reach back that far.
-    pub fn snapshot(&mut self, attached: Bytes, data: Bytes, seq: u64, end: u64) -> Option<u64> {
+    pub fn snapshot(
+        &mut self,
+        attached: Bytes,
+        data: Bytes,
+        seq: u64,
+        end: u64,
+        resized: Option<Bytes>,
+    ) -> Option<u64> {
         let State::Pending { from, truncated } = self.state else {
             return None;
         };
@@ -219,13 +251,13 @@ impl Queue {
                 _ => 0,
             })
             .sum();
-        (self.sent, self.acked) = (seq, seq);
+        (self.sent, self.acked) = (seq, seq.saturating_sub(self.debt));
         let mut head = vec![Item::Attached(attached)];
-        let mut rest = data;
-        while !rest.is_empty() {
-            head.push(Item::Snapshot(rest.split_to(rest.len().min(256 << 10))));
+        head.extend(snapshot_items(data, seq));
+        // The size changed where the snapshot ends, and it does not show it.
+        if let Some(message) = resized {
+            head.push(Item::Resized { pos: seq, message });
         }
-        head.push(Item::SnapshotEnd(seq));
         for item in head.into_iter().rev() {
             self.items.push_front(item);
         }
@@ -236,6 +268,13 @@ impl Queue {
         };
         (!truncated && !covered).then_some(seq)
     }
+}
+
+fn snapshot_items(mut data: Bytes, seq: u64) -> impl Iterator<Item = Item> {
+    std::iter::from_fn(move || {
+        (!data.is_empty()).then(|| Item::Snapshot(data.split_to(data.len().min(256 << 10))))
+    })
+    .chain([Item::SnapshotEnd(seq)])
 }
 
 #[cfg(test)]
@@ -283,13 +322,13 @@ mod tests {
     fn a_client_a_window_behind_loses_its_backlog_until_it_catches_up() {
         let mut q = Queue::new(0, State::Live);
         q.push(0, &bytes(1000));
-        q.sent = 1000;
+        q.sent = ACK_EVERY;
         q.push(1000, &bytes(WINDOW as usize));
         assert_eq!(q.state, State::Lagging);
         assert!(q.items.is_empty());
         assert!(!q.caught_up());
         q.ack(u64::MAX);
-        assert_eq!(q.acked, 1000, "cannot acknowledge what was not sent");
+        assert_eq!(q.acked, ACK_EVERY, "cannot acknowledge what was not sent");
         assert!(q.caught_up());
     }
 
@@ -301,19 +340,19 @@ mod tests {
         };
         let mut q = Queue::new(100, pending);
         q.push(100, &bytes(50));
-        assert_eq!(q.snapshot(bytes(1), bytes(3), 120, 200), None);
+        assert_eq!(q.snapshot(bytes(1), bytes(3), 120, 200, None), None);
         assert_eq!(output(&q), [(120, 150)]);
         assert!(matches!(q.items[0], Item::Attached(_)));
         assert!(matches!(q.items[2], Item::SnapshotEnd(120)));
         // An older snapshot: everything from it has to be read again.
         let mut q = Queue::new(100, pending);
         q.push(100, &bytes(50));
-        assert_eq!(q.snapshot(bytes(1), bytes(3), 80, 200), Some(80));
+        assert_eq!(q.snapshot(bytes(1), bytes(3), 80, 200, None), Some(80));
         assert_eq!((output(&q), q.next), (vec![], 80));
         // More arrived than fits: show the snapshot, then take another.
         let mut q = Queue::new(100, pending);
         q.push(100, &bytes(2 * WINDOW as usize));
-        assert_eq!(q.snapshot(bytes(1), bytes(3), 120, 200), None);
+        assert_eq!(q.snapshot(bytes(1), bytes(3), 120, 200, None), None);
         assert_eq!(q.state, State::Lagging);
         assert_eq!(q.items.len(), 3);
         // A screen far behind: show it, and wait for the client.
@@ -324,7 +363,7 @@ mod tests {
                 truncated: false,
             },
         );
-        assert_eq!(q.snapshot(bytes(1), bytes(3), 0, 3 * WINDOW), None);
+        assert_eq!(q.snapshot(bytes(1), bytes(3), 0, 3 * WINDOW, None), None);
         q.items.clear();
         assert!(!q.caught_up());
         q.ack(0);

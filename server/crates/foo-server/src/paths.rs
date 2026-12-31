@@ -5,6 +5,9 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// `on` or `off`: whether screen processes are confined.
+pub const SANDBOX: &str = "sandbox";
+
 pub fn socket(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("server.sock")
 }

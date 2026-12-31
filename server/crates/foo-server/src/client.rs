@@ -20,22 +20,28 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::Notify;
 use tokio::task::spawn_local;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::pane::{Pane, resized};
-use crate::queue::{Item, Queue, State};
+use crate::queue::{Item, Queue, State, WINDOW};
 use crate::server::{Server, message};
 
+/// A connection that has not said Hello by now is closed.
+const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 /// Under load, a pane's output is combined for this long...
 const COMBINE: Duration = Duration::from_millis(4);
 /// ...unless this much is waiting.
 const COMBINE_BYTES: usize = 32 << 10;
+/// A busy focused pane gets this many bytes for each one of the others'.
+const BACKGROUND_SHARE: i64 = 4;
+/// ...but wait no longer than this for it.
+const BACKGROUND_WAIT: Duration = Duration::from_millis(500);
 /// Largest output frame.
 const OUTPUT_FRAME: usize = 64 << 10;
 /// Output replayed without first weighing it against a snapshot.
 const CHEAP_REPLAY: u64 = 16 << 10;
 /// History in a snapshot when the client names none, and the most it may ask.
-const HISTORY: u32 = 10_000;
+const HISTORY: u32 = 2_000;
 const MAX_HISTORY: u32 = 100_000;
 /// Replies and events waiting for a client that is not reading.
 const CONTROL_ITEMS: usize = 4096;
@@ -50,6 +56,8 @@ struct Attach {
     history: usize,
     /// Tells a late snapshot that it is no longer wanted.
     generation: u64,
+    /// The `Attach` still to be answered, or 0.
+    request: u32,
     input_dropped: bool,
 }
 
@@ -64,12 +72,17 @@ struct Out {
     panes: BTreeMap<u32, Attach>,
     focused: u32,
     last_served: u32,
+    /// Bytes the other panes may send while the focused one is busy.
+    credit: i64,
+    /// When the focused pane was last given something.
+    focus_sent: Option<Instant>,
     /// Close once everything queued is written.
     closing: bool,
 }
 
 pub struct Client {
     pub id: u64,
+    /// Panes call back into this. Never call into a pane while it is borrowed.
     out: RefCell<Out>,
     wake: Notify,
     dead: Notify,
@@ -108,13 +121,41 @@ impl Out {
         }
         let now = Instant::now();
         let mut wake: Option<Instant> = None;
-        let mut ready = |attach: &Attach| {
+        // While the focused pane has a backlog or is being restarted, the
+        // others share what it leaves them, so that it comes first even though
+        // a flood keeps dropping its own backlog. Never for longer than
+        // `BACKGROUND_WAIT` without a frame of it: a client that has stopped
+        // consuming it must not stall the rest.
+        let waiting = self.panes.get(&self.focused).is_some_and(|a| {
+            a.queue.state != State::Live
+                || a.queue.output_bytes >= COMBINE_BYTES
+                || matches!(
+                    a.queue.items.front(),
+                    Some(Item::Snapshot(_) | Item::SnapshotEnd(_))
+                )
+        });
+        let until = self
+            .focus_sent
+            .map(|at| at + BACKGROUND_WAIT)
+            .filter(|&until| waiting && now < until);
+        if until.is_none() {
+            self.credit = 0;
+        }
+        let held = until.filter(|_| self.credit <= 0);
+        let focused = self.focused;
+        let mut ready = |id: u32, attach: &Attach| {
             let queue = &attach.queue;
             if matches!(queue.state, State::Pending { .. }) {
                 return false;
             }
             match queue.items.front() {
                 None => false,
+                Some(Item::Output { .. } | Item::Snapshot(_))
+                    if held.is_some() && id != focused =>
+                {
+                    wake = wake.into_iter().chain(held).min();
+                    false
+                }
                 Some(Item::Output { .. }) => {
                     if queue.output_bytes < COMBINE_BYTES
                         && let Some(at) = queue.last_flush.map(|t| t + COMBINE)
@@ -135,7 +176,7 @@ impl Out {
             .into_iter()
             .chain(self.panes.range(self.last_served + 1..))
             .chain(self.panes.range(..=self.last_served))
-            .find(|(_, attach)| ready(attach))
+            .find(|&(&id, attach)| ready(id, attach))
             .map(|(&id, _)| id);
         if let Some(id) = next
             && let Some(attach) = self.panes.get_mut(&id)
@@ -150,7 +191,7 @@ impl Out {
                 chunks: data,
                 sent,
             };
-            return match queue.items.pop_front().expect("front") {
+            let job = match queue.items.pop_front().expect("front") {
                 Item::Attached(bytes) | Item::Resized { message: bytes, .. } => control(bytes),
                 Item::Snapshot(data) => snapshot(vec![data], None),
                 Item::SnapshotEnd(seq) => snapshot(Vec::new(), Some((id, seq))),
@@ -191,6 +232,19 @@ impl Out {
                     }
                 }
             };
+            if let Job::Write { kind, chunks, .. } = &job
+                && *kind != Kind::Control
+            {
+                let bytes = chunks.iter().map(Bytes::len).sum::<usize>() as i64;
+                if id == self.focused {
+                    let share = self.credit + bytes / BACKGROUND_SHARE;
+                    self.credit = share.min(OUTPUT_FRAME as i64);
+                    self.focus_sent = Some(now);
+                } else if until.is_some() {
+                    self.credit = (self.credit - bytes).max(-(WINDOW as i64));
+                }
+            }
+            return job;
         }
         match wake {
             Some(at) => Job::Sleep(at),
@@ -295,10 +349,31 @@ impl Client {
         }
     }
 
+    /// What a last snapshot of an ended pane must be like, if this client
+    /// has not been given output up to `end`: history, and whether exact.
+    pub fn behind(&self, pane: u32, end: u64) -> Option<(usize, bool)> {
+        let out = self.out.borrow();
+        let attach = out.panes.get(&pane)?;
+        (attach.queue.state != State::Live || attach.queue.next < end)
+            .then_some((attach.history, self.same_commit.get()))
+    }
+
+    /// The screen an ended pane left, for a client that is behind.
+    pub fn last_screen(&self, pane: &Pane, snapshot: Snapshot) {
+        let (mode, seq, data, size) = parts(snapshot);
+        let generation = self.next_generation();
+        if let Some(attach) = self.out.borrow_mut().panes.get_mut(&pane.id) {
+            attach.generation = generation;
+            let request = std::mem::take(&mut attach.request);
+            let attached = Self::attached(pane, request, mode, seq, size);
+            attach.queue.finish(attached, data, seq);
+            self.wake.notify_one();
+        }
+    }
+
     // Attaching.
 
-    fn attached(pane: &Pane, id: u32, mode: Mode, seq: u64) -> Bytes {
-        let (cols, rows) = pane.io.borrow().size_at(seq);
+    fn attached(pane: &Pane, id: u32, mode: Mode, seq: u64, (cols, rows): (u16, u16)) -> Bytes {
         message(
             id,
             Reply::Attached(pb::Attached {
@@ -316,11 +391,13 @@ impl Client {
     /// A queue that replays from `seq`, size changes included.
     fn replay(pane: &Pane, request: u32, seq: u64) -> Queue {
         let mut queue = Queue::new(seq, State::Live);
+        let size = pane.io.borrow().size_at(seq);
         queue.items.push_back(Item::Attached(Self::attached(
             pane,
             request,
             Mode::Replay,
             seq,
+            size,
         )));
         for &(pos, cols, rows) in pane.io.borrow().log.iter().filter(|r| r.0 > seq) {
             queue.resize(pos, resized(pane.id, cols, rows));
@@ -379,10 +456,11 @@ impl Client {
                 size,
                 history,
                 generation,
+                request: if now.is_some() { 0 } else { request },
                 input_dropped: false,
             },
         );
-        pane.io.borrow_mut().viewers.push(Rc::clone(self));
+        pane.viewers.borrow_mut().push(Rc::clone(self));
         match now {
             Some(seq) => pane.rewind(seq),
             None => {
@@ -394,17 +472,19 @@ impl Client {
 
     /// Restart a dropped pane once the client has caught up.
     fn resume(self: &Rc<Self>, pane: u32) {
-        let (pane, generation) = {
-            let mut out = self.out.borrow_mut();
-            let Some(attach) = out.panes.get_mut(&pane) else {
-                return;
-            };
-            attach.generation = self.next_generation();
-            attach.pane.release();
-            (Rc::clone(&attach.pane), attach.generation)
+        let generation = self.next_generation();
+        let pane = match self.out.borrow_mut().panes.get_mut(&pane) {
+            Some(attach) => {
+                attach.generation = generation;
+                Rc::clone(&attach.pane)
+            }
+            None => return,
         };
+        // Outside the borrow: releasing calls back into this client.
+        pane.release();
         let from = pane.io.borrow().delivered;
         if let Some(attach) = self.out.borrow_mut().panes.get_mut(&pane.id) {
+            let debt = attach.queue.debt + attach.queue.unacknowledged();
             attach.queue = Queue::new(
                 from,
                 State::Pending {
@@ -412,6 +492,7 @@ impl Client {
                     truncated: false,
                 },
             );
+            attach.queue.debt = debt;
         }
         spawn_local(Rc::clone(self).snapshot(pane, generation, 0, None));
     }
@@ -434,10 +515,7 @@ impl Client {
         };
         drop(screen);
         let Ok(snapshot) = snapshot else { return };
-        let (mode, seq, data) = match snapshot {
-            Snapshot::State { seq, data, .. } => (Mode::Snapshot, seq, data),
-            Snapshot::Text { seq, data } => (Mode::ScreenText, seq, data),
-        };
+        let (mode, seq, data, size) = parts(snapshot);
         pane.release();
         let replay = replay.filter(|&from| {
             let io = pane.io.borrow();
@@ -451,15 +529,20 @@ impl Client {
             if attach.generation != generation {
                 return;
             }
+            attach.request = 0;
             match replay {
                 Some(from) => {
                     attach.queue = Self::replay(&pane, request, from);
                     Some(from)
                 }
                 None => {
-                    let attached = Self::attached(&pane, request, mode, seq);
-                    let end = pane.io.borrow().end;
-                    let again = attach.queue.snapshot(attached, data, seq, end);
+                    let attached = Self::attached(&pane, request, mode, seq, size);
+                    let (end, now) = {
+                        let io = pane.io.borrow();
+                        (io.end, io.size_at(seq))
+                    };
+                    let event = (now != size).then(|| resized(pane.id, now.0, now.1));
+                    let again = attach.queue.snapshot(attached, data, seq, end, event);
                     if let Some(from) = again {
                         for &(pos, cols, rows) in pane.io.borrow().log.iter() {
                             if pos > from {
@@ -481,8 +564,8 @@ impl Client {
         let Some(attach) = self.out.borrow_mut().panes.remove(&pane) else {
             return false;
         };
+        attach.pane.viewers.borrow_mut().retain(|c| c.id != self.id);
         let mut io = attach.pane.io.borrow_mut();
-        io.viewers.retain(|c| c.id != self.id);
         if io.active == Some(self.id) {
             io.active = None;
         }
@@ -710,6 +793,15 @@ async fn write_all(write: &mut OwnedWriteHalf, header: &[u8], chunks: &[Bytes]) 
     Ok(())
 }
 
+fn parts(snapshot: Snapshot) -> (Mode, u64, Bytes, (u16, u16)) {
+    match snapshot {
+        Snapshot::State {
+            seq, data, size, ..
+        } => (Mode::Snapshot, seq, data, (size.cols, size.rows)),
+        Snapshot::Text { seq, data, size } => (Mode::ScreenText, seq, data, (size.cols, size.rows)),
+    }
+}
+
 fn win_size(cols: u32, rows: u32, width_px: u32, height_px: u32) -> Option<WinSize> {
     let within = |v: u32, max: u16| u16::try_from(v).ok().filter(|v| (1..=max).contains(v));
     let pixels = |v: u32| u16::try_from(v).unwrap_or(u16::MAX);
@@ -721,14 +813,22 @@ fn win_size(cols: u32, rows: u32, width_px: u32, height_px: u32) -> Option<WinSi
     })
 }
 
-/// Serve one connection until it ends.
-pub async fn serve(server: Rc<Server>, id: u64, stream: UnixStream) {
+/// Serve one connection until it ends. It counts as a client from this call
+/// on, not from the future's first poll, so a burst cannot pass the limit.
+pub fn serve(server: Rc<Server>, id: u64, stream: UnixStream) -> impl Future<Output = ()> {
     let client = Rc::new(Client::new(id));
     server.add_client(Rc::clone(&client));
+    converse(server, client, stream)
+}
+
+async fn converse(server: Rc<Server>, client: Rc<Client>, stream: UnixStream) {
+    let id = client.id;
     let (mut read, write) = stream.into_split();
     let mut writer = spawn_local(Rc::clone(&client).write(write));
     let mut decoder = Decoder::new();
     let mut finish = false;
+    // Dropped after Hello, so that an idle client has no timer.
+    let mut hello = Some(Box::pin(sleep(HELLO_DEADLINE)));
     'connection: loop {
         decoder.read_buf().reserve(READ_SPACE);
         tokio::select! {
@@ -738,6 +838,10 @@ pub async fn serve(server: Rc<Server>, id: u64, stream: UnixStream) {
                 }
             }
             () = client.dead.notified() => break,
+            () = async { match &mut hello {
+                Some(deadline) => deadline.await,
+                None => std::future::pending().await,
+            } } => break,
             _ = &mut writer => break,
         }
         loop {
@@ -753,6 +857,9 @@ pub async fn serve(server: Rc<Server>, id: u64, stream: UnixStream) {
                 Ok(None) => break,
                 Err(_) => break 'connection,
             }
+        }
+        if client.greeted() {
+            hello = None;
         }
     }
     let panes: Vec<u32> = client.out.borrow().panes.keys().copied().collect();

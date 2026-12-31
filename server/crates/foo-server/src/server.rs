@@ -144,7 +144,30 @@ impl Server {
         );
     }
 
+    /// Leave in the runtime directory whether every screen is confined, for
+    /// `foo server status`.
+    fn record_sandbox(&self) {
+        let confined = self
+            .panes
+            .borrow()
+            .values()
+            .filter_map(|p| p.sandboxed())
+            .reduce(|a, b| a && b);
+        let path = self.config.runtime_dir.join(paths::SANDBOX);
+        let written = match confined {
+            Some(true) => write_private(&path, b"on"),
+            Some(false) => write_private(&path, b"off"),
+            None => std::fs::remove_file(&path),
+        };
+        if let Err(e) = written
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("cannot record the sandbox: {e}");
+        }
+    }
+
     pub fn list(&self) -> pb::ListReply {
+        self.record_sandbox();
         pb::ListReply {
             panes: self
                 .panes

@@ -4,7 +4,10 @@
 //! starts one, prints its pid and waits to be killed.
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
+
+static PARENT: AtomicI32 = AtomicI32::new(0);
 
 fn hook(bytes: &[u8]) -> Option<Vec<u8>> {
     let has = |mark: &str| bytes.windows(mark.len()).any(|w| w == mark.as_bytes());
@@ -39,13 +42,38 @@ fn probe() -> Vec<u8> {
         // SAFETY: only asks whether the descriptor is open.
         .filter(|&fd| unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0)
         .count();
-    format!("file={file} net={net} exec={exec} fds={fds}").into_bytes()
+    // Signals, ownership and questions that reach another process.
+    // SAFETY: signal 0 only asks for permission; the rest only read, or set
+    // the owner of a descriptor nothing else uses.
+    let (own, signal, owner, affinity) = unsafe {
+        let parent = PARENT.load(Ordering::Relaxed);
+        let pid = libc::getpid();
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        (
+            libc::syscall(libc::SYS_tgkill, pid, libc::syscall(libc::SYS_gettid), 0) == 0,
+            libc::syscall(libc::SYS_tgkill, parent, parent, 0) == 0,
+            libc::fcntl(0, libc::F_SETOWN, parent) == 0,
+            libc::sched_getaffinity(parent, size_of_val(&set), &mut set) == 0,
+        )
+    };
+    format!(
+        "file={file} net={net} exec={exec} fds={fds} own={own} signal={signal} \
+         owner={owner} affinity={affinity}"
+    )
+    .into_bytes()
 }
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        Some("screen") => foo_screen::run_with(hook),
+        Some("screen") => {
+            // Asked before the sandbox, which does not allow it.
+            PARENT.store(
+                std::os::unix::process::parent_id() as i32,
+                Ordering::Relaxed,
+            );
+            foo_screen::run_with(hook)
+        }
         Some("server") => server(args.next().expect("checkpoint path")),
         _ => ExitCode::from(2),
     }

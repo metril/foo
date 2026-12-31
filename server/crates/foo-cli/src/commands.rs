@@ -228,7 +228,10 @@ fn stop() -> Result<Output, Failure> {
     match daemon::stop()? {
         None => done("not running", json!({"stopped": false, "panes_left": 0})),
         Some(panes) => done(
-            format!("server stopped; programs in {panes} pane(s) keep running"),
+            match panes {
+                Some(n) => format!("server stopped; programs in {n} pane(s) keep running"),
+                None => "server stopped; programs in panes keep running".to_owned(),
+            },
             json!({"stopped": true, "panes_left": panes}),
         ),
     }
@@ -253,21 +256,47 @@ fn status() -> Result<Output, Failure> {
             "logind kills user processes at logout, and linger is off: logging out ends every pane"
         });
     }
-    let mut server = Conn::connect(&paths::socket(&dir)).ok();
-    let panes = server
-        .as_mut()
-        .map(Conn::list)
-        .transpose()?
-        .map(|p| p.len());
-    let mut text = match &server {
-        Some(s) => format!(
-            "running: pid {}, version {}, {} pane(s)",
-            s.server_pid,
-            shown(&s.server_version),
-            panes.unwrap_or(0)
-        ),
-        None => "not running".to_owned(),
+    let socket = paths::socket(&dir);
+    let pid = daemon::server_pid(&socket)?;
+    // A server that is there but does not answer is still running.
+    let answer = pid.map(|_| {
+        Conn::connect(&socket).and_then(|mut server| {
+            let panes = server.list()?.len();
+            Ok((server.server_version, panes))
+        })
+    });
+    let (version, panes) = match &answer {
+        Some(Ok((version, panes))) => (Some(version), Some(*panes)),
+        _ => (None, None),
     };
+    // Written by the server as it answers `list`.
+    let sandboxed = panes
+        .and_then(|_| std::fs::read_to_string(dir.join(paths::SANDBOX)).ok())
+        .map(|state| state == "on");
+    if sandboxed == Some(false) {
+        warnings.push("this kernel does not confine screen processes");
+    }
+    let mut text = match (pid, &answer) {
+        (Some(pid), Some(Ok((version, panes)))) => format!(
+            "running: pid {pid}, version {}, {panes} pane(s)",
+            shown(version)
+        ),
+        (Some(pid), Some(Err(e))) => format!(
+            "running: pid {pid}, but not answering: {}",
+            shown(&e.to_string())
+        ),
+        _ => "not running".to_owned(),
+    };
+    let code = match &answer {
+        Some(Ok(_)) => 0,
+        Some(Err(_)) => 1,
+        None => NO_SERVER,
+    };
+    match sandboxed {
+        Some(true) => text += "\nsandbox: on",
+        Some(false) => text += "\nsandbox: off",
+        None => {}
+    }
     text += &format!(
         "\nruntime directory: {} ({reason})\nlinger: {}",
         shown(&dir.to_string_lossy()),
@@ -278,12 +307,13 @@ fn status() -> Result<Output, Failure> {
     }
     Ok(Output {
         text,
-        code: if server.is_some() { 0 } else { NO_SERVER },
+        code,
         json: json!({
-            "running": server.is_some(),
-            "pid": server.as_ref().map(|s| s.server_pid),
-            "version": server.as_ref().map(|s| &s.server_version),
+            "running": pid.is_some(),
+            "pid": pid,
+            "version": version,
             "panes": panes,
+            "sandboxed": sandboxed,
             "runtime_dir": dir.to_string_lossy(),
             "runtime_dir_reason": reason,
             "linger": linger,

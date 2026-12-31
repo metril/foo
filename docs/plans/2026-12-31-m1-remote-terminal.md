@@ -78,7 +78,7 @@
 ### Task 4: Server
 **Files:** `server/crates/foo-server/`.
 - [ ] Sessions, tabs and panes with stable IDs; adopts running holders at start; checkpoints a pane's snapshot to the runtime directory after every 2 MiB of its output, never on a timer: the holder's 4 MiB ring replays the rest. Encoding 100,000 lines takes 22-97 ms, so it must not delay other panes.
-- [ ] Attach picks replay when `have_seq` is in the ring and the gap is smaller than the snapshot, otherwise a snapshot with the last 10,000 lines.
+- [ ] Attach picks replay when `have_seq` is in the ring and the gap is smaller than the snapshot, otherwise a snapshot with the last 2,000 lines.
 - [ ] `scrollback_lines` (default 100,000) and the 512 MiB host total, using Ghostty's own history compression, which the server has to run itself (`Terminal::compress`) once a pane goes quiet. Disk history is milestone 7.
 - [ ] Runtime directory: `FOO_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR/foo` when the user has linger, else `/tmp/foo-UID` (0700, owner checked, never a symlink), because logout deletes the former without linger. `foo server status` shows which, and warns when logind is set to kill user processes.
 - [ ] Holder use: `spawn` runs in `spawn_blocking`; `foo hold` is dispatched before the async runtime starts; `Kill` uses the holder's own terminate message.
@@ -111,7 +111,7 @@
 ### Task 8: End to end and budgets
 **Files:** `tests/e2e/`, `docs/budgets.json`, `.github/workflows/ci.yml`.
 - [ ] Containers with sshd on Debian and Alpine. Scenarios: idle, typing, build log, flood, reattach, reconnect after a black-holed link, server kill, version mismatch, noisy login shell.
-- [ ] Record bytes on the wire, latency, CPU and memory; fail above budget. First budgets: idle sends nothing but SSH keepalives; one typed key costs at most 16 bytes of Foo framing in total; reattach with 10,000 plain lines under 100 KB; server overhead under 1 ms p95.
+- [ ] Record bytes on the wire, latency, CPU and memory; fail above budget. First budgets: idle sends nothing but SSH keepalives; one typed key costs at most 16 bytes of Foo framing in total; reattach with 2,000 lines of real logs under 100 KB; server overhead under 1 ms p95.
 - [ ] CI runs suites as parallel shards behind the `ci` check, and publishes an `m1-*` prerelease with app and server.
 
 ## Order

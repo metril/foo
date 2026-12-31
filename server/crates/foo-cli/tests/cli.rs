@@ -449,3 +449,59 @@ fn restarting_the_unit_does_not_end_panes() {
         fs::read_to_string(&marker).ok().filter(|s| s == "yes\n")
     });
 }
+
+/// Fill every client slot with connections that say nothing, so that a live
+/// server fails the handshake.
+fn occupy(fx: &Fixture) -> Vec<std::os::unix::net::UnixStream> {
+    let socket = fx.dir.join("r/server.sock");
+    (0..64)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_server_that_fails_the_handshake_is_still_running_and_can_be_stopped() {
+    let fx = Fixture::new();
+    let pid = fx.json(&["server", "start"])["pid"].clone();
+    let silent = occupy(&fx);
+    let status = fx.foo(&["--json", "server", "status"]);
+    let json: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        (&json["running"], &json["pid"]),
+        (&json!(true), &pid),
+        "{status:?}"
+    );
+    assert_eq!(status.status.code(), Some(1));
+    let stopped = fx.json(&["server", "stop"]);
+    assert_eq!(stopped, json!({"stopped": true, "panes_left": null}));
+    drop(silent);
+    assert_eq!(fx.foo(&["server", "status"]).status.code(), Some(3));
+}
+
+#[test]
+fn status_says_whether_screens_are_sandboxed() {
+    let fx = Fixture::new();
+    fx.json(&["server", "start"]);
+    assert_eq!(fx.json(&["server", "status"])["sandboxed"], Value::Null);
+    fx.json(&["new", "p", "--", "/bin/sh", "-c", "exec cat"]);
+    // The screen reports as soon as it has started.
+    wait_for("the screen", || {
+        (fx.json(&["server", "status"])["sandboxed"] == json!(true)).then_some(())
+    });
+    let out = fx.foo(&["server", "status"]);
+    assert!(text(&out.stdout).contains("\nsandbox: on"), "{out:?}");
+}
+
+/// `scripts/gen-terminfo.sh --check` compares the entry itself; this notices
+/// that Ghostty has moved on without it.
+#[test]
+fn the_terminfo_entry_is_from_the_pinned_ghostty() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let pin = fs::read_to_string(crate_dir.join("../../../vendor/ghostty/PIN")).unwrap();
+    let commit = pin.lines().find_map(|l| l.strip_prefix("commit=")).unwrap();
+    let entry = fs::read_to_string(crate_dir.join("terminfo/xterm-ghostty.terminfo")).unwrap();
+    assert!(
+        entry.contains(&format!("from Ghostty {commit}.")),
+        "run scripts/gen-terminfo.sh"
+    );
+}

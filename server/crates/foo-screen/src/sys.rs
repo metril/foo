@@ -95,6 +95,7 @@ pub fn input_pending() -> bool {
 
 /// What the process still needs: memory, its socket, timers and dying. No
 /// call that opens a file, makes a socket, starts a thread or runs a program.
+/// Those that could reach another process are in `sandbox`, with limits.
 const ALLOWED: &[libc::c_long] = &[
     libc::SYS_read,
     libc::SYS_write,
@@ -103,7 +104,6 @@ const ALLOWED: &[libc::c_long] = &[
     libc::SYS_recvfrom,
     libc::SYS_sendto,
     libc::SYS_close,
-    libc::SYS_fcntl,
     libc::SYS_poll,
     libc::SYS_ppoll,
     libc::SYS_mmap,
@@ -114,7 +114,6 @@ const ALLOWED: &[libc::c_long] = &[
     libc::SYS_brk,
     libc::SYS_futex,
     libc::SYS_sched_yield,
-    libc::SYS_sched_getaffinity,
     libc::SYS_membarrier,
     libc::SYS_rseq,
     libc::SYS_clock_gettime,
@@ -130,7 +129,6 @@ const ALLOWED: &[libc::c_long] = &[
     libc::SYS_sigaltstack,
     libc::SYS_getpid,
     libc::SYS_gettid,
-    libc::SYS_tgkill,
     libc::SYS_exit,
     libc::SYS_exit_group,
 ];
@@ -150,16 +148,36 @@ pub fn sandbox() -> bool {
         op(RETURN, libc::SECCOMP_RET_KILL_PROCESS, 0, 0),
         op(LOAD, 0, 0, 0),
     ];
+    let allow = op(RETURN, libc::SECCOMP_RET_ALLOW, 0, 0);
+    let refuse = op(RETURN, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32, 0, 0);
     for &call in ALLOWED {
         filter.push(op(EQUAL, call as u32, 0, 1));
-        filter.push(op(RETURN, libc::SECCOMP_RET_ALLOW, 0, 0));
+        filter.push(allow);
     }
-    filter.push(op(
-        RETURN,
-        libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
-        0,
-        0,
-    ));
+    // Calls that can reach another process, allowed only for some values of
+    // one argument. `args` of `seccomp_data` start at 16, eight bytes each.
+    // SAFETY: no preconditions.
+    let pid = unsafe { libc::getpid() } as u32;
+    let commands = [libc::F_GETFD, libc::F_SETFD, libc::F_GETFL].map(|c| c as u32);
+    let guarded: [(libc::c_long, u32, &[u32]); 3] = [
+        (libc::SYS_tgkill, 0, &[pid]),
+        // 0 is the caller.
+        (libc::SYS_sched_getaffinity, 0, &[0, pid]),
+        // Not `F_SETOWN`, which aims signals at other processes.
+        (libc::SYS_fcntl, 1, &commands),
+    ];
+    for (call, argument, values) in guarded {
+        let n = values.len() as u8;
+        filter.push(op(EQUAL, call as u32, 0, n + 3));
+        filter.push(op(LOAD, 16 + 8 * argument, 0, 0));
+        for (i, &value) in values.iter().enumerate() {
+            let left = n - 1 - i as u8;
+            filter.push(op(EQUAL, value, left, u8::from(left == 0)));
+        }
+        filter.push(allow);
+        filter.push(refuse);
+    }
+    filter.push(refuse);
     let program = libc::sock_fprog {
         len: filter.len() as u16,
         filter: filter.as_mut_ptr(),

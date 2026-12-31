@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 
-/// Compiled from `terminfo/xterm-ghostty.terminfo`.
-const TERMINFO: &[u8] = include_bytes!("../terminfo/xterm-ghostty.bin");
+/// Compiled by `build.rs` from `terminfo/xterm-ghostty.terminfo`.
+const TERMINFO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/x/xterm-ghostty"));
 const TERMINFO_NAMES: [&str; 2] = ["x/xterm-ghostty", "g/ghostty"];
 const UNIT: &str = "foo.service";
 

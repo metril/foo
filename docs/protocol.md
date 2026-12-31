@@ -26,7 +26,7 @@ when it saves 10%, never when `Hello.compression` is false. A decompressed
 payload is at most 4 MiB. Unknown types are skipped.
 
 ## Session
-`Hello` must come first. With no common version the server answers version 0
+`Hello` must come first, within 10 seconds. With no common version the server answers version 0
 and closes. A request's `id` is repeated by its reply; a request without its
 own reply gets `Done`; `id` 0 asks for none. A connection that sends anything
 malformed is closed.
@@ -38,7 +38,7 @@ malformed is closed.
   known) and is under 16 KiB behind or smaller than a snapshot. OUTPUT follows
   from `start_seq`; `cols`/`rows` are the size there.
 - `SNAPSHOT`: a libghostty-vt snapshot with `history_lines` of history (0:
-  10,000; at most 100,000) in SNAPSHOT frames. `start_seq` is the position
+  2,000; at most 100,000) in SNAPSHOT frames. `start_seq` is the position
   after it.
 - `SCREEN_TEXT`: for a client with another Ghostty commit. The same, holding
   escape sequences that redraw the screen and recent history on a reset
@@ -48,16 +48,32 @@ No OUTPUT arrives for a pane between `Attached` and the empty frame. A new
 `Attached` for a pane replaces what came before, including an unfinished
 snapshot. `Event.resized` is in order with output and applies from its place.
 
+`cols`/`rows` of a snapshot are the size of the terminal in it; if the pane's
+size differs by `start_seq`, `Event.resized` follows the empty frame.
+
 ## Flow control
-The client sends `Ack{pane, seq}` every 256 KiB consumed, and when idle,
-including after a snapshot. More than 1 MiB of unacknowledged output drops the
-backlog; once the client has caught up, the server sends `Attached` with id 0
-and a snapshot. The server does the same if output was lost.
+`Ack{pane, seq}` says the client's terminal has processed all output before
+`seq`. A client must send it:
+
+1. as soon as it has consumed the end of a snapshot (the empty frame), with
+   `Attached.start_seq`, although that counts no new bytes. After restarting a
+   pane whose screen was behind, the server sends nothing more until this;
+2. once 256 KiB or more has been consumed since the last acknowledgement;
+3. for anything less, within a short time (FooCore: 500 ms).
+
+Nothing is consumed while a snapshot is arriving. More than 1 MiB of
+unacknowledged output drops the backlog; once the client owes less than 256 KiB
+(what was sent before a restart still counts until the next `Ack`), the server
+sends `Attached` with id 0 and a snapshot. It does the same if output was lost.
+
+When a pane ends, a client that is behind gets a last `Attached` (the pending
+request's id, else 0) and snapshot of the final screen before `Event.exited`.
 
 ## Sizes, focus and input
 The client that last attached, typed, resized or focused is the active one and
-its size applies. `Focus` also gives a pane's output priority on that
-connection. Input needs a writable attachment. After a size change output is
+its size applies. `Focus` also gives a pane priority on that connection: while
+it has a backlog, the others share about a fifth of the link, and never wait
+more than 500 ms for it. Input needs a writable attachment. After a size change output is
 held until it pauses for 5 ms (50 ms at most, or until input), then sent
 together.
 
@@ -93,7 +109,7 @@ or `FOO_SCROLLBACK_LINES`).
 |---|---|
 | `foo server start [--scrollback-lines N]` | start a detached server; does nothing if one runs |
 | `foo server stop` | stop it; programs keep running |
-| `foo server status` | exit 3 when not running |
+| `foo server status` | exit 3 when not running, 1 when running but not answering |
 | `foo server install [--service]`, `uninstall` | under the home directory only |
 | `foo new [NAME] [--cwd DIR] [-- CMD...]` | starts the server if needed |
 | `foo ls`, `foo kill PANE` | `PANE` is a number or a unique name |
@@ -101,14 +117,17 @@ or `FOO_SCROLLBACK_LINES`).
 
 Exit status: 0, 1 failure, 2 usage, 3 no server.
 
+`sandboxed` says whether the kernel confines every pane's screen process, and
+is null with no panes. `panes_left` is null if the server could not be asked.
+
 ## `--json`
 One object on standard output. Fields may be added, never renamed or removed.
 
 | Command | Object |
 |---|---|
 | `server start` | `{"running":true,"pid":N,"already_running":B}` |
-| `server stop` | `{"stopped":B,"panes_left":N}` |
-| `server status` | `{"running":B,"pid":N\|null,"version":S\|null,"panes":N\|null,"runtime_dir":S,"runtime_dir_reason":S,"linger":B,"kill_user_processes":B,"warnings":[S]}` |
+| `server stop` | `{"stopped":B,"panes_left":N\|null}` |
+| `server status` | `{"running":B,"pid":N\|null,"version":S\|null,"panes":N\|null,"sandboxed":B\|null,"runtime_dir":S,"runtime_dir_reason":S,"linger":B,"kill_user_processes":B,"warnings":[S]}` |
 | `server install` | `{"installed":[S],"service":B,"warnings":[S]}` |
 | `server uninstall` | `{"removed":[S],"warnings":[S]}` |
 | `new` | `{"pane":N}` |

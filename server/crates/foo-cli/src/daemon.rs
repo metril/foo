@@ -15,7 +15,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{FlockOperation, flock};
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 
-use crate::conn::Conn;
+use crate::conn::{self, Conn};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 
@@ -155,15 +155,35 @@ pub fn start(scrollback: Option<usize>) -> io::Result<Started> {
     Err(io::Error::other(why))
 }
 
-/// Stop the server, leaving programs running. The number of panes it left, or
-/// `None` if no server was running.
-pub fn stop() -> io::Result<Option<usize>> {
+/// The process listening on `socket`, whatever state it is in. `None` only if
+/// there certainly is none.
+pub fn server_pid(socket: &Path) -> io::Result<Option<i32>> {
+    match conn::socket(socket) {
+        Ok((_, pid)) => Ok(Some(pid)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Stop the server, leaving programs running. `None` if no server was running,
+/// else the number of panes it left, if it could still say.
+pub fn stop() -> io::Result<Option<Option<usize>>> {
     let socket = paths::socket(&paths::runtime_dir()?);
-    let Ok(mut conn) = Conn::connect(&socket) else {
+    let Some(pid) = server_pid(&socket)? else {
         return Ok(None);
     };
-    let panes = conn.list()?.len();
-    let pid = Pid::from_raw(conn.server_pid).ok_or_else(|| io::Error::other("no server pid"))?;
+    let panes = Conn::connect(&socket)
+        .and_then(|mut c| c.list())
+        .ok()
+        .map(|p| p.len());
+    let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("no server pid"))?;
     let handle = pidfd_open(pid, PidfdFlags::empty())?;
     pidfd_send_signal(&handle, Signal::TERM)?;
     if !readable(&handle, Instant::now() + DEADLINE) {

@@ -179,7 +179,10 @@ impl Pane {
     }
 
     pub fn restore(&self, state: &Snapshot) -> Terminal {
-        let Snapshot::State { seq, data, resizes } = state else {
+        let Snapshot::State {
+            seq, data, resizes, ..
+        } = state
+        else {
             panic!("expected an exact snapshot, got {state:?}");
         };
         let mut term = Terminal::from_snapshot(data, Limits::default()).expect("imports");

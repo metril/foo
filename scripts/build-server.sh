@@ -5,11 +5,15 @@
 # FOO_DOCKER_ARGS limit the load.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-image=${FOO_RUST_IMAGE:-rust:1.92-alpine3.21}
+base=${FOO_RUST_IMAGE:-rust:1.92-alpine3.21}
+image=foo-rust-musl
 lib=${FOO_VT_LIB_DIR:-$("$root/scripts/libghostty-vt.sh" x86_64-unknown-linux-musl)}
 lib=$(cd "$lib" && pwd)
 jobs=${FOO_BUILD_JOBS:-4}
 mkdir -p "$root/build/dist" "$root/build/cargo-home" "$root/build/server-musl"
+
+# foo's build compiles the terminfo entry with tic, from ncurses.
+printf 'FROM %s\nRUN apk add --no-cache ncurses\n' "$base" | docker build --quiet -t "$image" - >/dev/null
 
 # shellcheck disable=SC2086
 docker run --rm ${FOO_DOCKER_ARGS:-} \

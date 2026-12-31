@@ -281,11 +281,9 @@ fn a_crashed_screen_process_is_invisible_to_clients() {
     c.see(pane, "after\r\nafter");
     let mut fresh = fx.connect();
     fresh.attach(pane);
-    let text = screen_text(&fresh.panes[&pane]).unwrap();
-    assert!(
-        text.contains("before") && text.contains("after"),
-        "{text:?}"
-    );
+    // In the snapshot, or following it while the new screen still catches up.
+    fresh.see(pane, "before");
+    fresh.see(pane, "after");
 }
 
 /// Live children of `pid`, of any of its threads.
