@@ -8,6 +8,7 @@ use std::fs;
 use std::process::Command;
 
 use common::*;
+use foo_hold::Scope;
 use libtest_mimic::{Arguments, Trial};
 
 fn systemctl(args: &[&str]) -> std::process::Output {
@@ -18,8 +19,14 @@ fn systemctl(args: &[&str]) -> std::process::Output {
         .expect("systemctl")
 }
 
+/// A scope is only used when the user also has linger.
 fn has_user_manager() -> bool {
+    let uid = rustix::process::getuid().as_raw().to_string();
     std::env::var_os("FOO_TEST_NO_SYSTEMD").is_none()
+        && Command::new("loginctl")
+            .args(["show-user", &uid, "--property=Linger"])
+            .output()
+            .is_ok_and(|o| o.stdout.starts_with(b"Linger=yes"))
         && Command::new("systemctl")
             .args(["--user", "show", "--property=Version"])
             .output()
@@ -80,12 +87,78 @@ fn restarting_the_parent_unit_keeps_the_program() {
     });
 }
 
+/// An out-of-memory kill inside a pane must take only the program that grew.
+/// The limit is set on this test's own transient scope, and the program that
+/// grows also stops by itself.
+fn an_oom_kill_leaves_the_pane() {
+    let fx = Fixture::new();
+    let go = fx.path("go");
+    let mut spec = fx.spec(
+        "p1",
+        &[
+            "/bin/sh",
+            "-c",
+            &format!(
+                "while [ ! -e {} ]; do sleep 0.02; done; {BIN} hog; \
+                 echo survived $?; exec sleep 30",
+                go.display()
+            ),
+        ],
+    );
+    spec.scope = Scope::Auto;
+    let h = foo_hold::spawn(&spec).expect("spawn");
+    let unit = h.scope_unit.clone().expect("no scope");
+    let policy = systemctl(&["show", "--property=OOMPolicy", &unit]);
+    assert_eq!(
+        String::from_utf8_lossy(&policy.stdout),
+        "OOMPolicy=continue\n"
+    );
+
+    let capped = systemctl(&[
+        "set-property",
+        "--runtime",
+        &unit,
+        "MemoryMax=64M",
+        "MemorySwapMax=0",
+    ]);
+    assert!(capped.status.success(), "cannot cap {unit}");
+    let cgroup = fs::read_to_string(format!("/proc/{}/cgroup", h.holder_pid)).unwrap();
+    let root = format!("/sys/fs/cgroup{}", cgroup.trim().trim_start_matches("0::"));
+    // Never start the memory hog unless the cap is really in place.
+    for (file, value) in [("memory.max", "67108864"), ("memory.swap.max", "0")] {
+        wait_for(file, || {
+            (fs::read_to_string(format!("{root}/{file}")).ok()?.trim() == value).then_some(())
+        });
+    }
+    let mut client = connect(&h);
+    fs::write(go, "").unwrap();
+    // 137: killed by SIGKILL.
+    read_until(&mut client, 0, |s| text(s).contains("survived 137"));
+    // The service manager learns of the kill on its own time, so watch the
+    // pane for a while: an observation window, not synchronisation.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while std::time::Instant::now() < end {
+        assert!(alive(h.holder_pid) && alive(h.child_pid), "pane was killed");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn main() {
     let args = Arguments::from_args();
-    let test = Trial::test("restarting_the_parent_unit_keeps_the_program", || {
-        restarting_the_parent_unit_keeps_the_program();
-        Ok(())
-    })
-    .with_ignored_flag(!has_user_manager());
-    libtest_mimic::run(&args, vec![test]).exit();
+    let skip = !has_user_manager();
+    let trial = |name, test: fn()| {
+        Trial::test(name, move || {
+            test();
+            Ok(())
+        })
+        .with_ignored_flag(skip)
+    };
+    let tests = vec![
+        trial(
+            "restarting_the_parent_unit_keeps_the_program",
+            restarting_the_parent_unit_keeps_the_program,
+        ),
+        trial("an_oom_kill_leaves_the_pane", an_oom_kill_leaves_the_pane),
+    ];
+    libtest_mimic::run(&args, tests).exit();
 }

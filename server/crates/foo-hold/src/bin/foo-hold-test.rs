@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use foo_hold::{Client, HoldSpec, Scope};
+use foo_hold::{Client, Event, HoldSpec, Scope};
 
 /// The byte a pane produces at sequence number `seq` in `emit`.
 fn pattern(seq: u64) -> u8 {
@@ -20,10 +20,13 @@ fn raw_mode() {
         .expect("tcsetattr");
 }
 
-/// `emit LEN MARKER`: write LEN patterned bytes, create MARKER, then wait for
-/// one input byte and exit with it as the status.
-fn emit(len: u64, marker: PathBuf) -> ExitCode {
+/// `emit LEN MARKER [GO]`: once GO exists, write LEN patterned bytes, create
+/// MARKER, then wait for one input byte and exit with it as the status.
+fn emit(len: u64, marker: PathBuf, go: Option<PathBuf>) -> ExitCode {
     raw_mode();
+    while go.as_ref().is_some_and(|g| !g.exists()) {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
     let mut out = std::io::stdout().lock();
     let mut buf = vec![0u8; 64 * 1024];
     let mut seq = 0;
@@ -42,6 +45,37 @@ fn emit(len: u64, marker: PathBuf) -> ExitCode {
         Ok(1) => ExitCode::from(key[0]),
         _ => ExitCode::FAILURE,
     }
+}
+
+/// `reader SOCKET PROGRESS`: a stand-in server that reads for ever, checking
+/// every byte and recording how far it got.
+fn reader(socket: &std::path::Path, progress: PathBuf) -> ExitCode {
+    let mut client = Client::connect(socket).expect("connect");
+    client.read_from(0).expect("read");
+    let mut at = 0;
+    loop {
+        match client.next_event().expect("event") {
+            Event::Data { seq, bytes } => {
+                assert_eq!(seq, at);
+                for &b in bytes {
+                    assert_eq!(b, pattern(at));
+                    at += 1;
+                }
+            }
+            Event::Gone { first_seq } => at = first_seq,
+            _ => {}
+        }
+        let tmp = progress.with_extension("tmp");
+        fs::write(&tmp, at.to_string()).expect("write");
+        fs::rename(tmp, &progress).expect("rename");
+    }
+}
+
+/// `hog`: use memory until killed, but never more than 512 MiB.
+fn hog() -> ExitCode {
+    let held: Vec<Vec<u8>> = (0..512).map(|_| vec![1; 1024 * 1024]).collect();
+    std::hint::black_box(&held);
+    ExitCode::SUCCESS
 }
 
 /// `probe FILE`: record what a freshly started pane program inherits.
@@ -120,7 +154,13 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("hold") => foo_hold::run(),
-        Some("emit") => emit(args[1].parse().expect("len"), args[2].clone().into()),
+        Some("emit") => emit(
+            args[1].parse().expect("len"),
+            args[2].clone().into(),
+            args.get(3).map(Into::into),
+        ),
+        Some("reader") => reader(args[1].as_ref(), args[2].clone().into()),
+        Some("hog") => hog(),
         Some("probe") => probe(args[1].clone().into()),
         Some("server") => server(&args[1..]),
         _ => ExitCode::from(2),

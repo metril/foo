@@ -12,10 +12,22 @@ use crate::proto::{self, Hello, Reply, Status, WinSize};
 /// Something the holder reported.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event<'a> {
-    Data { seq: u64, bytes: &'a [u8] },
-    Gone { first_seq: u64 },
-    Exited { status: Status, end_seq: u64 },
+    Data {
+        seq: u64,
+        bytes: &'a [u8],
+    },
+    Gone {
+        first_seq: u64,
+    },
+    Exited {
+        status: Status,
+        end_seq: u64,
+    },
     Pong,
+    /// That much input has left the holder's queue; see [`Client::writable`].
+    Taken {
+        bytes: u32,
+    },
 }
 
 pub struct Client {
@@ -23,6 +35,8 @@ pub struct Client {
     hello: Hello,
     incoming: Vec<u8>,
     outgoing: Vec<u8>,
+    /// Input sent and not yet taken.
+    queued: usize,
 }
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -66,6 +80,7 @@ impl Client {
             hello,
             incoming,
             outgoing,
+            queued: 0,
         })
     }
 
@@ -91,10 +106,21 @@ impl Client {
         self.send(|b| proto::encode_read(b, from_seq))
     }
 
-    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        bytes
-            .chunks(proto::MAX_CHUNK)
-            .try_for_each(|c| self.send(|b| proto::encode_write(b, c)))
+    /// How much input [`Client::write`] will accept now.
+    pub fn writable(&self) -> usize {
+        proto::INPUT_WINDOW.saturating_sub(self.queued)
+    }
+
+    /// Sends as much input as the window allows and returns how much that was,
+    /// so that control messages never queue behind input. Send the rest after
+    /// [`Event::Taken`].
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(self.writable());
+        for chunk in bytes[..n].chunks(proto::MAX_CHUNK) {
+            self.send(|b| proto::encode_write(b, chunk))?;
+            self.queued += chunk.len();
+        }
+        Ok(n)
     }
 
     pub fn resize(&mut self, size: WinSize) -> io::Result<()> {
@@ -103,6 +129,11 @@ impl Client {
 
     pub fn signal(&mut self, signal: i32) -> io::Result<()> {
         self.send(|b| proto::encode_signal(b, signal))
+    }
+
+    /// Ends the pane, as closing a terminal would.
+    pub fn terminate(&mut self) -> io::Result<()> {
+        self.send(proto::encode_terminate)
     }
 
     pub fn ack_exit(&mut self) -> io::Result<()> {
@@ -121,6 +152,10 @@ impl Client {
             Some(Reply::Gone { first_seq }) => Event::Gone { first_seq },
             Some(Reply::Exited { status, end_seq }) => Event::Exited { status, end_seq },
             Some(Reply::Pong) => Event::Pong,
+            Some(Reply::Taken { bytes }) => {
+                self.queued = self.queued.saturating_sub(bytes as usize);
+                Event::Taken { bytes }
+            }
             Some(Reply::Error(e)) => return Err(invalid(e)),
             _ => return Err(invalid("unexpected message")),
         })

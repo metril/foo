@@ -142,6 +142,8 @@ pub struct Seen {
     pub start: u64,
     pub data: Vec<u8>,
     pub gaps: Vec<u64>,
+    /// Bytes checked and then dropped because a gap followed them.
+    pub before_gaps: u64,
     pub status: Option<(Status, u64)>,
 }
 
@@ -178,11 +180,14 @@ pub fn read_until(client: &mut Client, from: u64, done: impl Fn(&Seen) -> bool) 
             }
             Event::Gone { first_seq } => {
                 assert!(first_seq > seen.end());
+                // Every test that provokes a gap uses `emit`.
+                seen.assert_pattern();
+                seen.before_gaps += seen.data.len() as u64;
                 seen.gaps.push(first_seq);
                 seen.start = first_seq;
                 seen.data.clear();
             }
-            Event::Pong => {}
+            Event::Pong | Event::Taken { .. } => {}
             Event::Exited { status, end_seq } => {
                 seen.status = Some((status, end_seq));
             }

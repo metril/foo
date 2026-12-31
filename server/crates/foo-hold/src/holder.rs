@@ -3,27 +3,28 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
+use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{InputModes, OptionalActions, Winsize};
 
 use crate::conn::Conn;
 use crate::endpoint::Endpoint;
-use crate::proto::{self, Hello, Request, Status, WinSize};
+use crate::proto::{self, Hello, INPUT_WINDOW, Request, Status, WinSize};
 use crate::ring::{CAPACITY, Ring};
+use crate::session;
 use crate::{HoldSpec, spec};
 
 /// How long output waits for a server that is not keeping up.
 const SERVER_PATIENCE: Duration = Duration::from_secs(1);
-/// Input held for a program that is not reading before the server is paused.
-const INPUT_LIMIT: usize = 256 * 1024;
+/// From hanging up a terminated pane to killing what is left.
+const HANGUP_GRACE: Duration = Duration::from_secs(3);
 /// After the program ends, its terminal is read until everyone has closed it,
 /// or it has been quiet this long, or for this long altogether.
 const DRAIN_QUIET: Duration = Duration::from_millis(100);
@@ -230,12 +231,20 @@ fn start() -> io::Result<Holder> {
         leave_at: None,
         linger: spec.exit_linger,
         acknowledged: false,
+        ending: None,
     })
 }
 
 struct Drain {
     quiet_at: Instant,
     end_at: Instant,
+}
+
+/// A Terminate in progress.
+struct Ending {
+    kill_at: Instant,
+    /// One process still to go; when it does, look again.
+    watch: Option<OwnedFd>,
 }
 
 struct Holder {
@@ -245,6 +254,8 @@ struct Holder {
     /// Kept open while the program runs, so that the master never reports a
     /// hangup, which `poll` would repeat for ever.
     slave: Option<OwnedFd>,
+    /// Never reaped while the holder lives, so that its process ID, which is
+    /// also the session ID, cannot be given to anyone else.
     child: Child,
     pidfd: Option<OwnedFd>,
     input: Vec<u8>,
@@ -252,7 +263,8 @@ struct Holder {
     /// A connection that has not said Hello. A newer one replaces it.
     pending: Option<Conn>,
     server: Option<Conn>,
-    /// Cleared when the server used up its patience, until it catches up.
+    /// Cleared when the server used up its patience, until it catches up or is
+    /// told what it lost.
     wait_for_server: bool,
     stalled_until: Option<Instant>,
     status: Option<Status>,
@@ -260,6 +272,7 @@ struct Holder {
     leave_at: Option<Instant>,
     linger: Duration,
     acknowledged: bool,
+    ending: Option<Ending>,
 }
 
 #[derive(Clone, Copy)]
@@ -269,12 +282,14 @@ enum Source {
     Master,
     Pending,
     Server,
+    Ending,
 }
 
 impl Holder {
-    /// The exit status, once all output has been read.
+    /// The exit status, once all output has been read and any Terminate is over.
     fn final_status(&self) -> Option<Status> {
-        self.status.filter(|_| self.master.is_none())
+        self.status
+            .filter(|_| self.master.is_none() && self.ending.is_none())
     }
 
     /// How much output may be read without overwriting what the server is owed.
@@ -309,7 +324,12 @@ impl Holder {
             let now = Instant::now();
             self.flush();
             self.update_patience(now);
-            if self.acknowledged || self.leave_at.is_some_and(|t| now >= t) {
+            if self.ending.as_ref().is_some_and(|e| now >= e.kill_at) {
+                self.kill_session();
+                continue;
+            }
+            let expired = self.ending.is_none() && self.leave_at.is_some_and(|t| now >= t);
+            if self.acknowledged || expired {
                 return;
             }
             let ready = self.wait(now);
@@ -321,6 +341,9 @@ impl Holder {
                     Source::Master => {
                         if events.contains(PollFlags::OUT) {
                             self.write_input();
+                            if self.held_write_fits() {
+                                self.handle_requests();
+                            }
                         }
                         if readable {
                             self.read_output();
@@ -328,7 +351,8 @@ impl Holder {
                     }
                     Source::Pending if readable => self.greet(),
                     Source::Server if readable => self.listen_to_server(events),
-                    Source::Pending | Source::Server => {}
+                    Source::Ending if readable => self.watch_session(),
+                    Source::Pending | Source::Server | Source::Ending => {}
                 }
             }
             self.finish_drain(Instant::now());
@@ -337,10 +361,10 @@ impl Holder {
 
     /// Sleeps until something happens. With nothing timed pending there is no
     /// timeout, so an idle holder never wakes.
-    fn wait(&self, now: Instant) -> [Option<(Source, PollFlags)>; 5] {
+    fn wait(&self, now: Instant) -> [Option<(Source, PollFlags)>; 6] {
         let room = self.room();
-        let mut sources = [None; 5];
-        let mut fds = Vec::with_capacity(5);
+        let mut sources = [None; 6];
+        let mut fds = Vec::with_capacity(6);
         let mut add = |source, fd, flags| {
             sources[fds.len()] = Some(source);
             fds.push(PollFd::from_borrowed_fd(fd, flags));
@@ -356,7 +380,7 @@ impl Holder {
         if let Some(master) = &self.master {
             let mut flags = PollFlags::empty();
             flags.set(PollFlags::IN, room > 0);
-            flags.set(PollFlags::OUT, !self.input.is_empty());
+            flags.set(PollFlags::OUT, self.queued_input() > 0);
             if !flags.is_empty() {
                 add(Source::Master, master.as_fd(), flags);
             }
@@ -366,15 +390,21 @@ impl Holder {
         }
         if let Some(server) = &self.server {
             let mut flags = PollFlags::empty();
-            flags.set(PollFlags::IN, self.input.len() < INPUT_LIMIT);
+            flags.set(PollFlags::IN, server.held.is_none());
             flags.set(PollFlags::OUT, server.wants_write());
             add(Source::Server, server.stream.as_fd(), flags);
+        }
+
+        if let Some(watch) = self.ending.as_ref().and_then(|e| e.watch.as_ref()) {
+            add(Source::Ending, watch.as_fd(), PollFlags::IN);
         }
 
         let drain = self.drain.as_ref().filter(|_| self.master.is_some());
         let deadline = [
             self.stalled_until,
-            self.leave_at.filter(|_| self.master.is_none()),
+            self.ending.as_ref().map(|e| e.kill_at),
+            self.leave_at
+                .filter(|_| self.master.is_none() && self.ending.is_none()),
             drain.map(|d| d.end_at),
             drain.filter(|_| room > 0).map(|d| d.quiet_at),
         ]
@@ -384,7 +414,7 @@ impl Holder {
         let timeout = deadline
             .map(|t| Timespec::try_from(t.saturating_duration_since(now)).expect("timeout"));
 
-        let mut ready = [None; 5];
+        let mut ready = [None; 6];
         if poll(&mut fds, timeout.as_ref()).is_ok() {
             for (i, fd) in fds.iter().enumerate() {
                 if !fd.revents().is_empty() {
@@ -397,10 +427,15 @@ impl Holder {
 
     fn flush(&mut self) {
         let status = self.final_status();
-        if let Some(server) = &mut self.server
-            && server.flush(&self.ring, status).is_err()
-        {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        if server.flush(&self.ring, status).is_err() {
             self.server = None;
+        } else if std::mem::take(&mut server.gone) {
+            // It has been told what it lost; do not let it lose more at once.
+            self.wait_for_server = true;
+            self.stalled_until = None;
         }
     }
 
@@ -435,31 +470,45 @@ impl Holder {
 
     fn close_terminal(&mut self) {
         self.master = None;
+        self.take_input(self.queued_input());
         self.input = Vec::new();
         self.input_sent = 0;
+    }
+
+    fn queued_input(&self) -> usize {
+        self.input.len() - self.input_sent
+    }
+
+    /// Removes input from the queue and tells the server there is room.
+    fn take_input(&mut self, n: usize) {
+        self.input_sent += n;
+        if let Some(server) = &mut self.server {
+            server.taken += n;
+        }
     }
 
     fn write_input(&mut self) {
         let Some(master) = &self.master else { return };
         match rustix::io::write(master, &self.input[self.input_sent..]) {
-            Ok(n) => self.input_sent += n,
+            Ok(n) => self.take_input(n),
             Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
-            Err(_) => self.input_sent = self.input.len(),
+            Err(_) => self.take_input(self.queued_input()),
         }
         // Compact rarely, so a large backlog is not moved on every write.
-        if self.input_sent == self.input.len() || self.input_sent >= INPUT_LIMIT {
+        if self.input_sent == self.input.len() || self.input_sent >= INPUT_WINDOW {
             self.input.drain(..self.input_sent);
             self.input_sent = 0;
         }
     }
 
     fn reap(&mut self) {
-        let Ok(Some(status)) = self.child.try_wait() else {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let Ok(Some(status)) = waitid(WaitId::Pid(Pid::from_child(&self.child)), options) else {
             return;
         };
-        self.status = Some(match status.code() {
+        self.status = Some(match status.exit_status() {
             Some(code) => Status::Code(code),
-            None => Status::Signal(status.signal().unwrap_or(0)),
+            None => Status::Signal(status.terminating_signal().unwrap_or(0)),
         });
         self.pidfd = None;
         self.slave = None;
@@ -539,17 +588,19 @@ impl Holder {
             },
         );
         self.server = Some(conn);
+        // What an earlier server queued and the program has not taken.
+        self.input = Vec::new();
+        self.input_sent = 0;
         self.wait_for_server = true;
         self.stalled_until = None;
         self.handle_requests();
     }
 
     fn listen_to_server(&mut self, events: PollFlags) {
-        let paused = self.input.len() >= INPUT_LIMIT;
         let Some(server) = &mut self.server else {
             return;
         };
-        if paused {
+        if server.held.is_some() {
             if events.intersects(PollFlags::HUP | PollFlags::ERR) {
                 self.server = None;
             }
@@ -563,26 +614,49 @@ impl Holder {
         }
     }
 
+    fn held_write_fits(&self) -> bool {
+        let held = self.server.as_ref().and_then(|s| s.held);
+        held.is_some_and(|len| self.queued_input() + len <= INPUT_WINDOW)
+    }
+
     fn handle_requests(&mut self) {
+        loop {
+            self.process_requests();
+            if self.queued_input() > 0 {
+                self.write_input();
+            }
+            if !self.held_write_fits() {
+                return;
+            }
+        }
+    }
+
+    /// Acts on everything received, up to a Write that does not fit.
+    fn process_requests(&mut self) {
         let Some(mut server) = self.server.take() else {
             return;
         };
         let incoming = std::mem::take(&mut server.incoming);
         let mut at = 0;
+        server.held = None;
         loop {
             let (body, used) = match proto::split(&incoming[at..]) {
                 Ok(Some(m)) => m,
                 Ok(None) => break,
                 Err(()) => return,
             };
-            at += used;
             match proto::decode_request(body) {
                 Some(Request::Read { from_seq }) if from_seq <= self.ring.next() => {
                     server.cursor = Some(from_seq);
                     server.exit_sent = false;
                 }
                 Some(Request::Write(bytes)) => {
-                    if self.master.is_some() {
+                    if self.master.is_none() {
+                        server.taken += bytes.len();
+                    } else if self.queued_input() + bytes.len() > INPUT_WINDOW {
+                        server.held = Some(bytes.len());
+                        break;
+                    } else {
                         self.input.extend_from_slice(bytes);
                     }
                 }
@@ -593,17 +667,48 @@ impl Holder {
                     }
                 }
                 Some(Request::Signal(signal)) => self.signal(signal),
+                Some(Request::Terminate) => self.terminate(),
                 Some(Request::AckExit) => self.acknowledged = self.final_status().is_some(),
                 Some(Request::Ping) => proto::encode_pong(&mut server.replies),
                 _ => return,
             }
+            at += used;
         }
         server.incoming = incoming;
         server.incoming.drain(..at);
         self.server = Some(server);
-        if !self.input.is_empty() {
-            self.write_input();
+    }
+
+    fn session(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn terminate(&mut self) {
+        if self.ending.is_some() {
+            return;
         }
+        session::hang_up(self.session());
+        self.ending = Some(Ending {
+            kill_at: Instant::now() + HANGUP_GRACE,
+            watch: None,
+        });
+        self.watch_session();
+    }
+
+    /// Ends a Terminate early once nothing is left to kill.
+    fn watch_session(&mut self) {
+        let session = self.session();
+        if let Some(ending) = &mut self.ending {
+            ending.watch = session::one_doomed(session);
+            if ending.watch.is_none() {
+                self.ending = None;
+            }
+        }
+    }
+
+    fn kill_session(&mut self) {
+        session::kill(self.session());
+        self.ending = None;
     }
 
     fn signal(&self, signal: i32) {
