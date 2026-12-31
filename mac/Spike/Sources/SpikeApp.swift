@@ -2,6 +2,7 @@ import AppKit
 import GhosttyKit
 
 /// A window with one terminal driven by a PTY that the app owns.
+@MainActor
 final class SpikeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate {
     private var runtime: GhosttyRuntime!
     private var window: NSWindow!
