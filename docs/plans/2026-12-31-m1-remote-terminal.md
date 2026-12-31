@@ -88,7 +88,7 @@
 **Produces:** `FrameCodec`, `Connection` state machine (`connecting`, `ready`, `disconnected(reason)`), `PaneStream` (sequence tracking, acknowledgements), `PolicyEngine`, `Config`, `SSHCommand`.
 - [ ] Passes `proto/vectors`. The connection machine has no timers or sockets of its own, so tests drive time.
 - [ ] `PolicyEngine` implements the order in the design; without prompts, everything unresolved is denied. `ssh -G` output supplies the forwarding rules.
-- [ ] `SSHCommand` builds argument lists only, never shell strings: private `ControlPath`, `ServerAliveInterval=5`, `ServerAliveCountMax=3`, forwarding as in the design.
+- [ ] `SSHCommand` builds argument lists only, never shell strings: private `ControlPath`, `ServerAliveInterval=5`, `ServerAliveCountMax=2` (a dead link is noticed within 15 s), `LogLevel=INFO`, one master connection kept open per host in use, forwarding as in the design.
 - [ ] Reconnect: off by default; delays 0.5 s doubling to 30 s with jitter; immediate on wake or network change; stops when authentication is needed.
 
 ### Task 7: Mac app
