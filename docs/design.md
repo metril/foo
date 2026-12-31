@@ -56,6 +56,17 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 - **Copying:** Cmd-C, plus optional copy-on-select (off by default). Your own copying never prompts. A remote program setting the clipboard goes through that host's clipboard permission.
 - **Full-screen programs** have no scrollback of their own, as in any terminal.
 
+## Efficiency
+Send only what the user can see or asks for, and never add delay to typing to save bytes.
+- **Hidden panes do not stream.** Only visible panes receive output. Others send title, status and activity changes. Showing a pane sends the missed bytes or a snapshot, whichever is smaller. On tmux hosts, hidden panes are switched off with `refresh-client -A '%pane:off'` and caught up when shown.
+- **Skip what nobody will see.** If output outruns the link, the server drops the backlog for that client and sends the current screen. The full text stays in server history.
+- **History on demand.** Older pages are sent when scrolled to or matched by a search, then cached on the Mac. Search returns matches, not history.
+- **Small frames.** Binary protocol with variable-length headers. Output is sent at once when idle and combined for a few milliseconds only under load. Layout and status are sent as changes, not full state.
+- **Compression.** Streaming zstd for snapshots, history and bulk output. Keystrokes and tiny frames skip it. If `ssh -G` reports `Compression yes`, Foo leaves compression to SSH.
+- **Idle means silent.** No polling between app and Foo server; only the SSH keepalive. tmux polling runs only while its sidebar entries are visible.
+- **Lean code.** Bounded buffers, no copies or per-chunk allocations on the output path, no work for hidden panes on the Mac.
+- **Enforced in CI.** Scripted scenarios (idle, typing, build log, flood, hidden panes, reattach, reconnect) record bytes on the wire, latency, CPU and memory. Exceeding a stored budget fails the build.
+
 ## Permissions
 One policy engine in the Mac app; every host-initiated request passes through it. Things you do yourself (pressing Copy, dragging a file) do not prompt.
 
@@ -99,7 +110,7 @@ docs/                     design, protocol, permissions
 Each gets its own detailed plan and ends with a build you can install.
 
 0. **Feasibility gate.** On `macos-26-intel`, build patched GhosttyKit and a window that shows fed bytes and returns keystrokes and resizes. Prove that a full-screen program's screen restores from a snapshot made on Linux and that query replies can be suppressed. You run it on your Mac. *Stop and revisit rendering if any of this fails or typing lags Ghostty.*
-1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, auto-reconnect, configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes the policy core, which denies everything except forwarding set in `ssh_config`.
+1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, auto-reconnect, configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
 2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, config, permission prompts and settings, CLI with `--json`.
 3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
 4. **VS Code.** `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.

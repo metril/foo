@@ -17,6 +17,7 @@
 - The host-managed IO patch derives from Lakr233/libghostty-spm (MIT); keep its notice in `vendor/ghostty/NOTICE.md`. Copy nothing from GPL projects (cmux, VVTerm, iTerm2).
 - No personal names, local usernames, hostnames or home paths in any file or commit. No AI attribution.
 - No network calls from the app.
+- Efficient by default: no needless copies or allocations on the output path, bounded queues, no idle timers or polling, and no rendering while a window is hidden.
 
 ## C API added by the patches
 ```c
@@ -67,6 +68,7 @@ Threading: `write_buffer` and `restore_snapshot` are called from one serial back
 - [ ] Tests named `restore snapshot: ...`: round-trip with vim-style alternate screen, mouse mode, bracketed paste and 5,000 lines of primary scrollback, then leaving the alternate screen shows the primary text; truncated and bit-flipped input returns false with the old text intact; a different grid size reflows; output fed after restore continues an unfinished escape sequence.
 - [ ] Implement with Ghostty's own snapshot decoder (`include/ghostty/vt/snapshot.h`, `example/c-vt-snapshot`).
 - [ ] `tools/snapshot-fixture` uses libghostty-vt in the container to record real vim output into `vim.snapshot`, plus the expected visible text.
+- [ ] Report the size of each fixture snapshot, raw and with zstd -3, next to the raw output that produced it.
 - [ ] If this cannot be done in a small patch, stop and report what blocks it. Do not silently switch to replay.
 
 ### Task 4: Spike app
@@ -77,6 +79,8 @@ Threading: `write_buffer` and `restore_snapshot` are called from one serial back
 Clipboard reads by programs are denied. `ghostty_surface_config_s.backend` is always host-managed.
 
 - [ ] `Spike --selftest OUT_DIR` opens the window, runs the checks, writes `results.json` (`{"checks":[{"name","pass","detail"}]}`) and `*.png` captures of its own window, and exits 0 only if all pass, with a 60 s watchdog. Checks: `feed_text`, `split_utf8`, `key_callback`, `mouse_callback`, `resize_callback`, `no_query_replies`, `snapshot_vim`, `corrupt_snapshot`, `close_during_flood`, `metal_device`.
+- [ ] `results.json` also has `"metrics"`: feed throughput (MB/s), key-to-callback latency (p50/p99), idle CPU over 5 s, and memory after a 100 MB flood. Recorded, not gated, to set milestone 1 budgets.
+- [ ] `ByteFeed` queues at most 4 MiB, then stops reading the PTY so the program waits; it combines queued chunks into one `write_buffer` call.
 - [ ] Screen text comes from `ghostty_surface_read_text`, not from pixels.
 - [ ] Unit tests cover `ByteFeed` ordering and teardown, and `PTYProcess` echo, resize and exit.
 
