@@ -1,0 +1,131 @@
+Keep the cost of linked text low however long its URI is.
+
+diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
+index 5f41970..d6b14d9 100644
+--- a/src/terminal/Screen.zig
++++ b/src/terminal/Screen.zig
+@@ -3032,9 +3032,9 @@ pub fn cursorSetHyperlink(self: *Screen) PageList.IncreaseCapacityError!void {
+                     page.memory,
+                     link.uri.len,
+                 )) |slice| {
+-                    // We don't bother freeing because we're
+-                    // about to free the entire page anyway.
+-                    _ = slice;
++                    // Freed again: the page may turn out to be unable
++                    // to grow, and then it stays in use.
++                    page.string_alloc.free(page.memory, slice);
+                     break;
+                 } else |_| {}
+ 
+@@ -13012,3 +13012,40 @@ test "Screen: scrollClear cursor page pruned keeps per-page hyperlink id" {
+         try testing.expect(list_cell.cell.hyperlink);
+     }
+ }
++
++test "hostile output: a full page keeps its string memory" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    var s = try init(testing.io, alloc, .{ .cols = 300, .rows = 120, .max_scrollback_bytes = 0 });
++    defer s.deinit();
++
++    // Grow the hyperlink map as far as it goes, then fill it.
++    while (true) {
++        _ = s.increaseCapacity(s.cursor.page_pin.node, .hyperlink_bytes) catch |err| switch (err) {
++            error.OutOfSpace => break,
++            else => return err,
++        };
++    }
++    const uri: [1000]u8 = @splat('u');
++    try s.startHyperlink(&uri, null);
++
++    const page = s.cursor.page_pin.node.page();
++    page.pauseIntegrityChecks(true);
++    defer page.pauseIntegrityChecks(false);
++    fill: for (0..page.size.rows) |y| {
++        for (0..page.size.cols) |x| {
++            const rac = page.getRowAndCell(x, y);
++            page.setHyperlink(rac.row, rac.cell, s.cursor.hyperlink_id) catch break :fill;
++            page.hyperlink_set.use(page.memory, s.cursor.hyperlink_id);
++        }
++    }
++
++    // Every later attempt fails without using up or growing anything.
++    s.cursorAbsolute(299, 119);
++    const used = page.string_alloc.usedBytes(page.memory);
++    const capacity = page.capacity;
++    for (0..100) |_| try testing.expectError(error.OutOfSpace, s.cursorSetHyperlink());
++    try testing.expectEqual(capacity, s.cursor.page_pin.node.page().capacity);
++    try testing.expectEqual(used, page.string_alloc.usedBytes(page.memory));
++}
+diff --git a/src/terminal/page.zig b/src/terminal/page.zig
+index b035b66..4b1882b 100644
+--- a/src/terminal/page.zig
++++ b/src/terminal/page.zig
+@@ -985,6 +985,12 @@ pub const Page = struct {
+         } else {
+             // We have managed memory, so we have to do a slower copy to
+             // get all of that right.
++
++            // The source and destination ID of the last link brought over
++            // from another page. Linked cells come in runs, and finding a
++            // link by value costs as much as its URI is long.
++            var last_link: ?[2]hyperlink.Id = null;
++
+             for (cells, other_cells) |*dst_cell, *src_cell| {
+                 dst_cell.* = src_cell.*;
+ 
+@@ -1029,6 +1035,12 @@ pub const Page = struct {
+                         return error.HyperlinkMapOutOfMemory;
+                     }
+ 
++                    if (last_link) |last| if (last[0] == id) {
++                        self.hyperlink_set.use(self.memory, last[1]);
++                        try self.setHyperlink(dst_row, dst_cell, last[1]);
++                        break :hyperlink;
++                    };
++
+                     const other_link = other.hyperlink_set.get(other.memory, id);
+                     const dst_id = dst_id: {
+                         // First check if the link already exists in our page,
+@@ -1081,6 +1093,7 @@ pub const Page = struct {
+                     };
+ 
+                     try self.setHyperlink(dst_row, dst_cell, dst_id);
++                    last_link = .{ id, dst_id };
+                 }
+                 if (src_cell.style_id != stylepkg.default_id) style: {
+                     dst_row.styled = true;
+@@ -4859,3 +4872,32 @@ test "Page layout avoids double rounding hyperlink map capacity" {
+         layout.hyperlink_map_layout.capacity,
+     );
+ }
++
++test "hostile output: cloned runs of different links stay apart" {
++    const cap: Capacity = .{ .cols = 8, .rows = 1, .hyperlink_bytes = 512 };
++    var src = try Page.init(cap);
++    defer src.deinit();
++    var dst = try Page.init(cap);
++    defer dst.deinit();
++
++    const uris = [_][]const u8{ "http://a", "http://b" };
++    var ids: [uris.len]hyperlink.Id = undefined;
++    for (uris, &ids, 0..) |uri, *id, i| id.* = try src.insertHyperlink(.{
++        .id = .{ .implicit = @intCast(i) },
++        .uri = uri,
++    });
++    const pattern = [_]usize{ 0, 0, 1, 1, 0, 1, 0, 0 };
++    for (pattern, 0..) |which, x| {
++        const rac = src.getRowAndCell(x, 0);
++        rac.cell.* = .init('x');
++        src.hyperlink_set.use(src.memory, ids[which]);
++        try src.setHyperlink(rac.row, rac.cell, ids[which]);
++    }
++
++    try dst.cloneRowFrom(&src, dst.getRow(0), src.getRow(0));
++    for (pattern, 0..) |which, x| {
++        const cell = dst.getRowAndCell(x, 0).cell;
++        const link = dst.hyperlink_set.get(dst.memory, dst.lookupHyperlink(cell).?);
++        try testing.expectEqualStrings(uris[which], link.uri.slice(dst.memory));
++    }
++}

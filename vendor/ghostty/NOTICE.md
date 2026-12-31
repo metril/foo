@@ -4,6 +4,10 @@ The patches in `patches/` modify [Ghostty](https://github.com/ghostty-org/ghostt
 (MIT, Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors). Its license
 ships with the fetched source.
 
+`patches/0005-keep-text-when-a-page-is-full.patch` and
+`patches/0006-kitty-apply-storage-limit-early.patch` backport later Ghostty
+commits, named at the top of each, under Ghostty's license.
+
 `patches/0001-host-managed-io.patch` is derived from the host-managed IO patch of
 [libghostty-spm](https://github.com/Lakr233/libghostty-spm), under this license:
 
