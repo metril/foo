@@ -47,6 +47,22 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 - **Files and forwarding** use SFTP and `ssh -O forward` on the shared connection, so they also work on tmux-only hosts.
 - **VS Code extension (TypeScript):** runs on the host under Remote-SSH. It adds a Foo terminal profile and an attach/create picker, both running `foo attach`. Closing the terminal detaches. VS Code draws these panes itself, so they do not use libghostty.
 
+## Attaching from an SSH tab
+Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that session natively, over the connection you already have.
+- **Commands:** `foo` or `foo new [NAME]` starts the server if needed, creates a session and attaches. `foo attach [NAME]` attaches to an existing one, with a picker if there are several. Typing one of these is the explicit request to start a server; connecting never is.
+- **Which client:** `foo` asks the terminal to identify itself. In Foo it attaches natively. In any other terminal, or inside tmux, it attaches as text in place.
+- **Takeover:** after approval, `foo` puts the tty in raw mode and carries the normal Foo protocol over it, encoded so SSH's `~` escapes cannot trigger. The tab becomes a connection tab and the session's tabs open beside it. Detaching returns to the remote prompt. Because it reuses the tab's own channel, it works through jump hosts, 2FA, nested `ssh`, `sudo` and containers.
+- **Approval:** one keypress in the tab, or "always for this host". The host comes from the local `ssh` process and `ssh -G`, not from remote text. If it cannot be known, such as after a nested `ssh`, there is no "always".
+- **Forgery:** printed text can only cause a prompt. After approval the app sends a random token of plain hex with no newline, and continues only if it receives the correct transformed reply within a second. Static text cannot answer, and a shell receiving the token runs nothing.
+- **Hosts already connected in the app:** new sessions appear in the sidebar at once over the existing connection, and `foo attach` in one of their panes opens the session as a tab.
+- **Save host** on the connection tab adds it to the sidebar from the `ssh` command you typed. File copy, port forwarding and automatic reconnecting need a saved host, because they need a connection Foo can open itself.
+
+## Reconnecting
+- **`auto_reconnect` is off by default.** Set it globally or per host in config, or with a toggle on the host in the sidebar.
+- **Off:** panes stay readable, marked Disconnected; Return or a click reconnects. Nothing retries in the background. Sessions keep running on the host.
+- **On:** retries with increasing delays up to 30 s, and at once after wake or a network change. It pauses rather than prompting repeatedly when a password, 2FA code or changed host key needs you.
+- Either way, reconnecting resumes where the pane left off. Launching the app does not connect to hosts unless `auto_reconnect` is on for them.
+
 ## Scrollback, mouse and copying
 - **Scrollback is in memory by default,** 100,000 lines per pane (`scrollback_lines`, 0 turns it off). The newest 10,000 lines stay ready to display; older ones are held as compressed blocks.
 - **Disk is opt-in** with `history = "disk"`, globally, per host, or per session or pane from the menu or CLI. It allows `scrollback_lines = "unlimited"` and is the only mode whose scrollback survives a reboot. Turning it on saves what is already in memory; turning it off asks whether to delete the files.
@@ -85,7 +101,7 @@ One policy engine in the Mac app; every host-initiated request passes through it
 | Data | clipboard read, clipboard write, send files to Mac, read files from Mac |
 | Network | open links, port forwarding, SSH agent forwarding |
 | Attention | notifications, focus/raise window |
-| Automation | control app layout, type into other panes, reach other hosts |
+| Automation | attach sessions from a tab, control app layout, type into other panes, reach other hosts |
 
 - Order: host rule in Foo's config, global rule in Foo's config, `ssh_config` (forwarding only), saved answer, then ask.
 - `~/.config/foo/config.toml` is yours and never rewritten; saved answers live in an app-managed file. Settings shows both, per host, with the source of each rule.
@@ -120,8 +136,8 @@ docs/                     design, protocol, permissions
 Each gets its own detailed plan and ends with a build you can install.
 
 0. **Feasibility gate.** On `macos-26-intel`, build patched GhosttyKit and a window that shows fed bytes and returns keystrokes and resizes. Prove that a full-screen program's screen restores from a snapshot made on Linux and that query replies can be suppressed. You run it on your Mac. *Stop and revisit rendering if any of this fails or typing lags Ghostty.*
-1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, auto-reconnect, configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
-2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, config, permission prompts and settings, CLI with `--json`.
+1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, reconnect with resume (automatic retry optional, off by default), configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
+2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
 3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
 4. **VS Code.** `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
 5. **Files and network.** Copy both ways, open links, port forwarding, image paste/drag with the remote path typed for you.
@@ -142,6 +158,8 @@ Each gets its own detailed plan and ends with a build you can install.
 ## Verification
 - **Local, on Linux:** `cargo nextest run`; `swift test` for FooCore in the Swift container. Every test gets its own socket, state directory and `tmux -L` server.
 - **Integration:** real SSH to a container; kill the link mid-output and compare screens; kill and `systemctl --user restart` the server and confirm shells live; log out with and without linger; restart the container and confirm restore; old client against new server.
+- **SSH-tab attach:** through a jump host, nested `ssh`, `sudo` and a container; `~` sequences in the data; request text printed by `cat` or a hostile program sends nothing executable to the shell; denial and timeout leave a usable prompt.
+- **Reconnect:** with it off, no connection attempts after a drop, sleep or launch; with it on, resumes after each and stops for authentication.
 - **History modes:** memory mode writes nothing under the state directory; switch modes mid-session; hit each limit; fill the filesystem; crash the server; reboot in both modes.
 - **Scrollback and mouse:** fill a pane past its limit, reattach, load older lines and search them; attach to an already running vim and htop on both backends and confirm clicks, scrolling and Shift-select; copy wrapped and wide-character text.
 - **tmux:** recorded transcripts plus live tests on tmux 3.6 and 3.2; flood output, resize, force-detach.
