@@ -44,7 +44,7 @@ VS Code terminal (on host) ── foo attach ── unix socket ─ foo server
 - **Several clients:** the last active client sets the size. Read-only attach is supported by the protocol.
 - **`Backend` protocol (Swift):** Foo server, tmux and local shell implement the same session/tab/pane/event interface, so UI code never checks which it is.
 - **tmux backend:** own control-mode parser in Swift. Uses `pause-after` flow control, `refresh-client -C` for size, `-B` subscriptions for status, and a force-detach that always works. One control client per open session; other sessions are polled with `list-panes -a`, keeping within sshd's default limit of 10 channels per connection. Minimum tmux 3.2.
-- **Files and forwarding** use SFTP and `ssh -O forward` on the shared connection, so they also work on tmux-only hosts.
+- **Files** travel over the Foo protocol on Foo hosts and over SFTP elsewhere. **Forwarding** uses `ssh -O forward` on the shared connection, so both also work on tmux-only hosts.
 - **VS Code extension (TypeScript):** runs on the host under Remote-SSH. It adds a Foo terminal profile and an attach/create picker, both running `foo attach`. Closing the terminal detaches. VS Code draws these panes itself, so they do not use libghostty.
 
 ## Attaching from an SSH tab
@@ -55,7 +55,7 @@ Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that ses
 - **Approval:** one keypress in the tab, or "always for this host". The host comes from the local `ssh` process and `ssh -G`, not from remote text. If it cannot be known, such as after a nested `ssh`, there is no "always".
 - **Forgery:** printed text can only cause a prompt. After approval the app sends a random token of plain hex with no newline, and continues only if it receives the correct transformed reply within a second. Static text cannot answer, and a shell receiving the token runs nothing.
 - **Hosts already connected in the app:** new sessions appear in the sidebar at once over the existing connection, and `foo attach` in one of their panes opens the session as a tab.
-- **Save host** on the connection tab adds it to the sidebar from the `ssh` command you typed. File copy, port forwarding and automatic reconnecting need a saved host, because they need a connection Foo can open itself.
+- **Save host** on the connection tab adds it to the sidebar from the `ssh` command you typed. Port forwarding, automatic reconnecting and SFTP copies need a saved host, because they need a connection Foo can open itself.
 
 ## Open in another app
 A shortcut opens the current pane's remote folder in a Mac app, for example as a VS Code Remote-SSH project.
@@ -67,6 +67,16 @@ A shortcut opens the current pane's remote folder in a Mac app, for example as a
 - **Cmd-click paths:** Ghostty's matcher finds paths with a `/`, including `:line:column`; Foo also matches plain file names such as `main.rs:42`. Hovering is local and sends nothing. A click sends one request, and the host checks the current folder, then the Git root, then again without a diff's `a/` or `b/` prefix. Files open at the line, folders open as projects, and anything missing shows "not found".
 - **Links:** hovering shows the real target. Web links open in the browser; any other scheme asks first. Remote panes never resolve paths on the Mac's disk, and the app always handles Ghostty's open action itself so Ghostty's own opener never runs.
 - App commands are found through the app's bundle, since apps started from the Dock do not see the shell's `PATH`.
+
+## Copying files
+- **To the host:** drop files or folders on a pane; a small panel shows the destination, by default the pane's current folder, and Return confirms. A pasted or dropped image instead goes to `~/.cache/foo/uploads` (removed after 7 days) and its path is typed at the cursor. The drop panel offers the same choice for any file.
+- **To the Mac:** right-click a path and choose Download, or run `foo download PATH...` on the host. Files land in Downloads unless the host has another folder set.
+- **From the host's shell:** `foo upload [DIR]` opens a file picker on the Mac; choosing a file is the approval.
+- **Scripts on the Mac:** `foo cp FILE... HOST:DIR` and `foo cp HOST:PATH... DIR`, also for folders.
+- **Permissions:** what you start on the Mac never prompts. `foo download` uses "send files to Mac". A host can never name a Mac file to read.
+- **Typing stays fast:** transfers have the lowest priority on the shared connection and keep little data in flight.
+- **Transfers:** progress and cancel in the toolbar. Data goes to a temporary name and is renamed when complete. Interrupted transfers resume if the source is unchanged. Folders skip files whose size and time match. On Foo hosts, folders go as one compressed stream and files are checksummed; already compressed types are not compressed again.
+- **Safety:** existing files are never replaced without asking. Names from the host are sanitised and cannot escape the destination; links are copied as links and never followed out of the folder. Downloads get macOS's quarantine mark and are never opened automatically.
 
 ## Reconnecting
 - **`auto_reconnect` is off by default.** Set it globally or per host in config, or with a toggle on the host in the sidebar.
@@ -151,7 +161,7 @@ Each gets its own detailed plan and ends with a build you can install.
 2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
 3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
 4. **Editors.** Openers with the VS Code, Cursor and Zed presets, `foo open`, and Cmd-click on file paths, including plain names. For Foo sessions inside VS Code: `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
-5. **Files and network.** Copy both ways, open links, port forwarding, image paste/drag with the remote path typed for you.
+5. **Files and network.** Copy both ways by drop, menu and `foo` commands, open links, port forwarding, image paste/drag with the remote path typed for you.
 6. **1Password.** Provider interface, 1Password provider, fill picker with host bindings, per-host SSH agent choice.
 7. **Restore and agents.** Layout and folder after reboot, plus scrollback where disk history is on; approved commands rerun. Agent hooks report working/waiting/done; approved agents resume their conversation. Broadcast input.
 8. **Daily-use release.** Explicit local server on the Mac, performance and security pass, docs, v0.1.
@@ -170,6 +180,7 @@ Each gets its own detailed plan and ends with a build you can install.
 - **Local, on Linux:** `cargo nextest run`; `swift test` for FooCore in the Swift container. Every test gets its own socket, state directory and `tmux -L` server.
 - **Integration:** real SSH to a container; kill the link mid-output and compare screens; kill and `systemctl --user restart` the server and confirm shells live; log out with and without linger; restart the container and confirm restore; old client against new server.
 - **SSH-tab attach:** through a jump host, nested `ssh`, `sudo` and a container; `~` sequences in the data; request text printed by `cat` or a hostile program sends nothing executable to the shell; denial and timeout leave a usable prompt.
+- **Files:** hostile names (`../`, absolute, control characters, clashing case), link escapes, resume after a drop, changed source, full disk, 10,000 small files; keystroke latency during a large copy stays within budget.
 - **Openers:** paths with spaces, quotes, `$`, leading dashes and non-ASCII characters arrive intact and run nothing; folder detection on all three connection types; an unknown opener or missing app gives a clear error. Cmd-click: `src/a.rs:4:2`, `main.rs:42`, diff prefixes, wrapped paths, `example.com:80`, and a path that exists only on the Mac.
 - **Reconnect:** with it off, no connection attempts after a drop, sleep or launch; with it on, resumes after each and stops for authentication.
 - **History modes:** memory mode writes nothing under the state directory; switch modes mid-session; hit each limit; fill the filesystem; crash the server; reboot in both modes.
