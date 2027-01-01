@@ -23,6 +23,14 @@ open it in a browser on the host.
 
 Installing Foo or starting its server never starts `foo web`.
 
+`--service` checks that the service answers, and fails with the reason if not.
+The service is tried again every 5 s, so an address that comes up late at boot
+is waited for.
+
+After an upgrade the server that is running is still the old one. Until it is
+restarted (`foo server stop`, then `foo server start`; programs keep running)
+the password field may not open by itself.
+
 ## Reaching it from another machine
 Without changing any setting, over ssh:
 
@@ -33,6 +41,10 @@ link too. With tunnels to several hosts, give each its
 own local port (`-L 8941:127.0.0.1:8940`). Two hosts tunnelled to the same local
 address share the browser's storage for that address; the page then says that a
 different host answers, and asks before it logs in.
+
+If the host, or the machine you browse from, has other users you do not trust,
+plain HTTP on loopback is not enough: use HTTPS. The different-host notice
+guards against mistakes, not against someone imitating the host.
 
 Anything else needs HTTPS. Settings are in `~/.config/foo/config.toml`. They are
 read when `foo web` starts, so after a change run `foo web stop` and
@@ -81,7 +93,9 @@ copy it. Browsers also restrict the clipboard there.
 - A key is good for the one address it was made at.
 - `foo web passwd` adds a password (at least 8 characters, stored hashed), so
   you can log in without a shell on the host, and a password manager can fill
-  it. Wrong attempts slow down.
+  it. Wrong attempts slow down. So anyone who can reach the port can keep new
+  logins waiting; open pages are not affected.
+- Changing or removing the password ends no logins: `foo web logout --all` does.
 - Right-click the host's block to log out, or use `foo web logout`.
 
 ## The page
