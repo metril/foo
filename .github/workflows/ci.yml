@@ -102,6 +102,29 @@ jobs:
             docker run --rm -v "$PWD/build/dist/foo:/foo:ro" "$image" /foo version
           done
 
+  # The app's connection code, headless, over the real ssh to Debian and Alpine
+  # containers, with byte, latency, CPU and memory budgets (docs/budgets.json).
+  e2e:
+    name: e2e (${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [basics, resilience, screens, budgets]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/libghostty-vt
+          key: libghostty-vt-e2e-${{ hashFiles('vendor/ghostty/PIN', 'vendor/ghostty/patches/**', 'docker/zig.Dockerfile', 'scripts/zig-env.sh', 'scripts/libghostty-vt.sh') }}
+      - run: scripts/ghostty-src.sh
+      - run: tests/e2e/run.sh "$SHARD"
+        env:
+          SHARD: ${{ matrix.shard }}
+
   # Needs no GhosttyKit, so it does not wait for it.
   mac-test:
     runs-on: macos-26-intel
@@ -141,7 +164,7 @@ jobs:
 
   ci:
     if: always()
-    needs: [zig, ghosttykit, foocore, server-test, server-build, mac-test, mac-selftest]
+    needs: [zig, ghosttykit, foocore, server-test, server-build, e2e, mac-test, mac-selftest]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

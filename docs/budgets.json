@@ -1,0 +1,16 @@
+{
+  "idle_bytes_up": 0,
+  "idle_bytes_down": 0,
+  "idle_server_cpu_seconds": 0.05,
+  "key_bytes_up": 14,
+  "key_bytes_down": 4,
+  "key_framing_bytes": 16,
+  "build_log_bytes_up": 100,
+  "build_log_bytes_down": 80000,
+  "build_log_server_cpu_seconds": 0.5,
+  "reattach_bytes_up": 128,
+  "reattach_bytes_down": 85000,
+  "added_latency_p95_ms": 5,
+  "memory_private_kib": 4096,
+  "memory_private_after_logs_kib": 6144
+}
