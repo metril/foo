@@ -7,7 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-fn user_name(uid: u32) -> Option<OsString> {
+/// The login name of `uid`, from the password database.
+pub fn user_name(uid: u32) -> Option<OsString> {
     let mut buf = vec![0; 16 * 1024];
     // SAFETY: all pointers are valid for the lengths given, and `pw_name`
     // points into `buf`, which outlives its use.

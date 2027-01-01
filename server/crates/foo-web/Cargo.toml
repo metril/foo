@@ -6,15 +6,23 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum.workspace = true
+argon2.workspace = true
+axum = { workspace = true, features = ["ws"] }
+base64ct.workspace = true
+foo-hold = { path = "../foo-hold" }
 hyper.workspace = true
 hyper-util.workspace = true
-rustix.workspace = true
+ring.workspace = true
+rustix = { workspace = true, features = ["system"] }
 rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+# The version axum speaks.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tokio = { workspace = true, features = ["macros"] }

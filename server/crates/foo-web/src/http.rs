@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri, header};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -34,7 +34,9 @@ use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::assets::{ASSETS, Asset};
-use crate::{Access, Config, Dirs, log};
+use crate::login::Gate;
+use crate::socket::{self, Host};
+use crate::{Access, Codes, Config, Dirs, Store, log};
 
 const MAX_CONNECTIONS: usize = 256;
 /// For a TLS handshake, and for the head of each request.
@@ -60,7 +62,18 @@ const POLICY: [(&str, &str); 5] = [
 /// listened on or why there are none.
 pub fn serve(
     config: Config,
-    _dirs: Dirs,
+    dirs: Dirs,
+    ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
+) -> ExitCode {
+    serve_with(config, dirs, Arc::default(), ready)
+}
+
+/// [`serve`] with the codes to accept.
+#[doc(hidden)]
+pub fn serve_with(
+    config: Config,
+    dirs: Dirs,
+    codes: Arc<Codes>,
     ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
 ) -> ExitCode {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -69,7 +82,7 @@ pub fn serve(
         .build();
     let started = runtime
         .map_err(|e| e.to_string())
-        .and_then(|runtime| Ok((runtime.block_on(start(config))?, runtime)));
+        .and_then(|runtime| Ok((runtime.block_on(start(config, &dirs, codes))?, runtime)));
     match started {
         Ok(((bound, mut terminate, mut interrupt), runtime)) => {
             ready(Ok(bound));
@@ -91,8 +104,13 @@ pub fn serve(
 type Signal = tokio::signal::unix::Signal;
 
 /// Listens on every address, or on none.
-async fn start(mut config: Config) -> Result<(Vec<SocketAddr>, Signal, Signal), String> {
+async fn start(
+    mut config: Config,
+    dirs: &Dirs,
+    codes: Arc<Codes>,
+) -> Result<(Vec<SocketAddr>, Signal, Signal), String> {
     config.access()?;
+    let store = Store::open(&dirs.state).map_err(|e| format!("cannot keep logins: {e}"))?;
     let tls = config.tls.as_ref().map(acceptor).transpose()?;
     let watch = |kind| signal(kind).map_err(|e| format!("cannot watch for signals: {e}"));
     let terminate = watch(SignalKind::terminate())?;
@@ -105,8 +123,11 @@ async fn start(mut config: Config) -> Result<(Vec<SocketAddr>, Signal, Signal), 
         listeners.push(listener);
     }
     // Again, for the ports that port 0 turned into.
-    let access = Arc::new(config.access()?);
-    let app = Router::new().fallback(page).with_state(access);
+    let served = Arc::new(Served {
+        access: config.access()?,
+        host: Arc::new(Host::new(Gate::new(store, codes))),
+    });
+    let app = Router::new().fallback(page).with_state(served);
     tokio::spawn(accept(listeners, tls, app));
     Ok((config.listen, terminate, interrupt))
 }
@@ -180,23 +201,54 @@ async fn connection(stream: TcpStream, tls: Option<TlsAcceptor>, app: Router) {
     }
 }
 
-async fn http(stream: impl AsyncRead + AsyncWrite + Unpin, app: Router) {
+async fn http(stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, app: Router) {
     // What goes wrong here is the client's doing: nothing to report.
     let _ = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
         .max_buf_size(MAX_HEAD)
         .serve_connection(TokioIo::new(stream), TowerToHyperService::new(app))
+        .with_upgrades()
         .await;
 }
 
-async fn page(
-    State(access): State<Arc<Access>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Response<Body> {
-    answer(&access, ASSETS, &method, &uri, &headers)
+struct Served {
+    access: Access,
+    host: Arc<Host>,
+}
+
+async fn page(State(served): State<Arc<Served>>, request: Request) -> Response<Body> {
+    let (head, _) = request.into_parts();
+    let access = &served.access;
+    if head.uri.path() == "/ws"
+        && named_us(access, &head.uri, &head.headers)
+        && head.method == Method::GET
+    {
+        let mut response = socket::upgrade(served.host.clone(), access, head).await;
+        protect(&mut response);
+        return response;
+    }
+    answer(access, ASSETS, &head.method, &head.uri, &head.headers)
+}
+
+fn protect(response: &mut Response<Body>) {
+    for (name, value) in POLICY {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+}
+
+/// Whether the request is for a host of ours, by its header and its line.
+fn named_us(access: &Access, uri: &Uri, headers: &HeaderMap) -> bool {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host = match (hosts.next(), hosts.next()) {
+        (Some(host), None) => host.to_str().ok(),
+        _ => None,
+    };
+    // A request line may name a host too.
+    let line = uri.authority().map(|a| a.as_str());
+    host.is_some_and(|h| access.host_ok(h)) && line.is_none_or(|h| access.host_ok(h))
 }
 
 fn answer(
@@ -207,19 +259,8 @@ fn answer(
     headers: &HeaderMap,
 ) -> Response<Body> {
     let mut response = Response::new(Body::empty());
-    for (name, value) in POLICY {
-        response
-            .headers_mut()
-            .insert(name, HeaderValue::from_static(value));
-    }
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let host = match (hosts.next(), hosts.next()) {
-        (Some(host), None) => host.to_str().ok(),
-        _ => None,
-    };
-    // A request line may name a host too.
-    let line = uri.authority().map(|a| a.as_str());
-    if !host.is_some_and(|h| access.host_ok(h)) || !line.is_none_or(|h| access.host_ok(h)) {
+    protect(&mut response);
+    if !named_us(access, uri, headers) {
         *response.status_mut() = StatusCode::MISDIRECTED_REQUEST;
         return response;
     }
@@ -414,7 +455,12 @@ mod tests {
         for e in [Errno::MFILE, Errno::NFILE, Errno::NOBUFS, Errno::NOMEM] {
             assert!(of(e), "{e:?}");
         }
-        for e in [Errno::CONNABORTED, Errno::PROTO, Errno::PERM, Errno::NETDOWN] {
+        for e in [
+            Errno::CONNABORTED,
+            Errno::PROTO,
+            Errno::PERM,
+            Errno::NETDOWN,
+        ] {
             assert!(!of(e), "{e:?}");
         }
     }
