@@ -63,6 +63,15 @@ Sessions, tabs and splits belong to the host. Windows belong to the Mac and only
 - **Source:** agent hooks report start, state and stop with an ID and a parent ID, never guesses from screen text. Panes and agents started from inside an agent inherit its ID through the environment, which links them without support from the tool. When a tool does not report a parent, the subagent is listed under the pane's main agent.
 - **Open interface:** `foo agent start|update|stop --id ID [--parent ID]` lets any tool report. On tmux hosts the same data goes through pane options.
 
+## Hosts without the Foo server
+The server is optional. Connecting never asks about it.
+
+- **Default:** a host without Foo opens a plain SSH terminal straight away. Tabs, splits, selection, links, forwarding and file copying all work, since they need only `ssh`.
+- **What needs the server:** programs that outlive a lost connection or quitting the app, resuming exactly where the output stopped, and sharing a terminal between clients. tmux gives the first of these without Foo.
+- **Installing** is something you choose: an item in the host's menu and settings. The sidebar marks a plain SSH terminal as one that ends with its connection, with no sheet, badge count or reminder.
+- **Per host, or for all:** `sessions = "auto" | "ssh" | "foo" | "tmux"`. `auto` uses a Foo server that is already there and plain SSH otherwise. Only `foo` offers to install, when you connect to a host that lacks it.
+- **Updates:** an incompatible server is never replaced by itself. New terminals open over plain SSH, the host shows that an update is available, and running programs carry on until you update.
+
 ## Attaching from an SSH tab
 Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that session natively, over the connection you already have.
 - **Commands:** `foo` or `foo new [NAME]` starts the server if needed, creates a session and attaches. `foo attach [NAME]` attaches to an existing one, with a picker if there are several. Typing one of these is the explicit request to start a server; connecting never is.
@@ -180,7 +189,7 @@ Each gets its own detailed plan and ends with a build you can install.
 
 0. **Feasibility gate.** On `macos-26-intel`, build patched GhosttyKit and a window that shows fed bytes and returns keystrokes and resizes. Prove that a full-screen program's screen restores from a snapshot made on Linux and that query replies can be suppressed. You run it on your Mac. *Stop and revisit rendering if any of this fails or typing lags Ghostty.*
 1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, reconnect with resume (automatic retry optional, off by default), configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
-2. **App shell and policy.** Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, undocking tabs and panes into windows and back, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
+2. **App shell and policy.** Plain SSH terminals, with the Foo server optional per host. Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, undocking tabs and panes into windows and back, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.
 3. **tmux.** Attach to existing sessions as native tabs and splits, with status and search.
 4. **Editors.** Openers with the VS Code, Cursor and Zed presets, `foo open`, and Cmd-click on file paths, including plain names. For Foo sessions inside VS Code: `foo attach` and the extension, shipped as a `.vsix` in GitHub releases. The Marketplace needs a publisher account, so that can come later.
 5. **Files and network.** Copy both ways by drop, menu and `foo` commands, open links, port forwarding, image paste/drag with the remote path typed for you.
