@@ -404,3 +404,49 @@ fn a_split_follows_a_shell_that_changed_folder() {
     std::fs::remove_dir(sub).unwrap();
     assert_eq!(split(&mut c), "/");
 }
+
+#[test]
+fn a_client_that_is_not_reading_ends_with_the_final_layout() {
+    let fx = Fixture::new();
+    let (mut slow, mut watch) = (fx.connect(), fx.connect());
+    let first = watch.create("exec cat");
+    let second = watch.create("exec cat");
+    slow.list();
+    let heard_before = slow.events().count();
+    let rename = |session, name: &str| {
+        Request::Rename(pb::Rename {
+            what: Some(pb::rename::What::Session(session)),
+            name: name.into(),
+        })
+    };
+    // Replies it does not read, far more than its socket holds, so that what
+    // follows stays queued.
+    let mut frames: Vec<_> = (0..2000)
+        .map(|_| slow.prepare(Request::List(pb::List {})).1)
+        .collect();
+    frames.push(slow.prepare(rename(first, "taken")).1);
+    slow.write_frames(&frames);
+    watch.until("the requests to be taken", |c| {
+        c.events()
+            .any(|e| matches!(&e.kind, Some(Event::Session(s)) if s.name == "taken"))
+            .then_some(())
+    });
+    for name in ["one", "two", "three"] {
+        watch.request(rename(first, name));
+        watch.request(rename(second, name));
+    }
+    let new = watch.create("exec cat");
+    watch.request(rename(new, "new"));
+    for session in [new, second] {
+        watch.request(Request::MoveSession(pb::MoveSession { session, index: 0 }));
+    }
+    let sessions = watch.sessions();
+    assert_eq!(
+        sessions.iter().map(|s| s.session).collect::<Vec<_>>(),
+        [second, new, first]
+    );
+    assert_eq!(heard(&mut slow), sessions);
+    // One for each renamed session, the new pane, its session as made and as
+    // renamed, and one order.
+    assert_eq!(slow.events().count() - heard_before, 6);
+}

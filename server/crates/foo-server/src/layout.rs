@@ -1,6 +1,7 @@
 //! Sessions, their tabs and the split trees in them. Pure: the server applies
 //! requests here and tells the clients what changed.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use foo_proto::pb;
@@ -147,6 +148,30 @@ impl Layout {
             }
             _ => false,
         })
+    }
+
+    /// The layout as it is without the panes `hidden` picks.
+    pub fn without(&self, hidden: impl Fn(u32) -> bool) -> Cow<'_, Layout> {
+        fn pick(n: &pb::Node, hidden: &impl Fn(u32) -> bool, into: &mut Vec<u32>) {
+            match &n.kind {
+                Some(Kind::Pane(p)) if hidden(*p) => into.push(*p),
+                Some(Kind::Split(s)) => s.children.iter().for_each(|c| pick(c, hidden, into)),
+                _ => {}
+            }
+        }
+        let mut gone = Vec::new();
+        let tabs = self.sessions.iter().flat_map(|s| &s.tabs);
+        for root in tabs.filter_map(|t| t.root.as_ref()) {
+            pick(root, &hidden, &mut gone);
+        }
+        if gone.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        let mut shown = self.clone();
+        for pane in gone {
+            shown.detach(pane);
+        }
+        Cow::Owned(shown)
     }
 
     /// The largest number in use: new ones must be above it.

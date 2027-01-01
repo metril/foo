@@ -153,8 +153,8 @@ and pane.
 ## Sessions, tabs and panes
 A session holds tabs, and a tab a tree of panes and splits. One counter numbers
 panes, tabs, sessions and splits; none is reused while the runtime directory
-lasts. A new session takes its first pane's number, and so does a tab made by
-`Create`. An empty `argv` is the login shell, a zero size 80x24. Names and
+lasts. A session or tab made by `Create` takes its pane's number; one made by
+`Place` or a kept `Close` takes a fresh one. An empty `argv` is the login shell, a zero size 80x24. Names and
 titles are at most 256 bytes and paths 4096, without control or
 text-reordering characters. `Event.exited` carries the exit status, or 128
 plus the signal; it follows the pane's last output.
@@ -177,7 +177,9 @@ reported, if still a folder, else the home directory.
   session or a tab and `MoveSession` reorders the sessions. Each is answered by
   `Done` or an error.
 - `Close` closes a pane on the screen. An idle shell (the pane's program is a
-  known shell, given only options and no `-c`, and is in the foreground;
+  known shell, given no `-c`, nothing but short options and `--login`,
+  `--posix`, `--interactive`, `--norc`, `--noprofile`, `--no-rcs` or
+  `--no-config`, and is in the foreground;
   background jobs do not count) is ended:
   `CloseReply` says `ENDED`. Anything else is `KEPT`, in a new session right
   after its old one, or where it is if it was that session's only pane.
@@ -190,7 +192,8 @@ would not give the order. An unsent event of a session may be replaced by a
 newer one. `Event.created` comes before the session that holds the pane. When a
 pane ends, its session's change is sent after `Event.exited` is queued, and a
 client may see it first. A restarted server drops the panes that have gone and
-gives those it does not know of sessions of their own.
+gives those it does not know of sessions of their own. A pane it cannot reach
+keeps its place for a later server, and is left out until then.
 
 ## Error codes
 `bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,

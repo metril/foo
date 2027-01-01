@@ -112,7 +112,9 @@ impl Server {
     }
 
     pub fn publish(&self, update: Update) {
-        let layout = self.layout.borrow();
+        let full = self.layout.borrow();
+        let unadopted = self.unadopted.borrow();
+        let layout = full.without(|pane| unadopted.contains(&pane));
         for change in update.changes {
             let (message, key) = match change {
                 Change::Session(id) => {
@@ -148,6 +150,15 @@ impl Server {
         let update = self.update(op)?;
         self.publish(update);
         Ok(())
+    }
+
+    /// The sessions with only the panes there are: not one that is ending,
+    /// nor one that could not be adopted.
+    pub fn shown_sessions(&self) -> Vec<pb::Session> {
+        let panes = self.panes.borrow();
+        let layout = self.layout.borrow();
+        let shown = layout.without(|pane| !panes.contains_key(&pane));
+        shown.sessions().to_vec()
     }
 
     /// Each pane's session and tab, as the layout has them.
@@ -187,7 +198,10 @@ impl Server {
     pub fn folder_of(&self, target: Option<&pb::Target>) -> Option<String> {
         let pane = match target?.to.as_ref()? {
             To::Beside(beside) => beside.pane,
-            &To::Session(id) => first_pane(self.layout.borrow().session(id)?)?,
+            &To::Session(id) => {
+                let sessions = self.shown_sessions();
+                first_pane(sessions.iter().find(|s| s.session == id)?)?
+            }
             _ => return None,
         };
         let pane = self.pane(pane)?;
@@ -261,7 +275,12 @@ impl Server {
                 session: 0,
             });
         }
-        if !self.layout.borrow().alone(pane) {
+        let alone = {
+            let panes = self.panes.borrow();
+            let layout = self.layout.borrow();
+            layout.without(|p| !panes.contains_key(&p)).alone(pane)
+        };
+        if !alone {
             let place = pb::Place {
                 what: Some(pb::place::What::Pane(pane)),
                 target: Some(pb::Target {

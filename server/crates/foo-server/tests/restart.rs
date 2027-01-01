@@ -308,3 +308,61 @@ fn panes_of_an_older_server_become_sessions() {
     let log = std::fs::read_to_string(fx.dir.join("log")).unwrap();
     assert_eq!(log.matches("cannot read the layout").count(), 1, "{log}");
 }
+
+#[test]
+fn the_next_number_is_replaced_not_rewritten() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    c.create("exec cat");
+    // A second name for the file sees what is done to it in place.
+    let (next, old) = (fx.runtime().join("next"), fx.dir.join("old"));
+    std::fs::hard_link(&next, &old).unwrap();
+    let before = std::fs::read_to_string(&old).unwrap();
+    c.create("exec cat");
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), before);
+    assert_ne!(std::fs::read_to_string(&next).unwrap(), before);
+}
+
+#[test]
+fn a_pane_that_cannot_be_adopted_keeps_its_place() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let second = c.create_at(&["cat"], beside(first, true));
+    let sessions = c.sessions();
+    fx.kill_server();
+    // Something else answers at its holder's socket, and hangs up.
+    let socket = foo_hold::socket_path(&fx.runtime(), &second.to_string());
+    let aside = socket.with_extension("aside");
+    std::fs::rename(&socket, &aside).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let other = std::thread::spawn(move || drop(listener.accept().unwrap()));
+    fx.start();
+    other.join().unwrap();
+    // Until it is adopted, no client sees it, here or in what it is told.
+    let mut c = fx.connect();
+    let seen = c.sessions();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(panes_of(&seen[0]), [vec![first]]);
+    assert_eq!(
+        seen[0].tabs[0].root.as_ref().unwrap().kind,
+        Some(pb::node::Kind::Pane(first))
+    );
+    let rename = Request::Rename(pb::Rename {
+        what: Some(pb::rename::What::Session(first)),
+        name: "work".into(),
+    });
+    assert_eq!(c.request(rename), Reply::Done(pb::Done {}));
+    let told = c.events().find_map(|e| match &e.kind {
+        Some(Event::Session(s)) => Some(panes_of(s)),
+        _ => None,
+    });
+    assert_eq!(told, Some(vec![vec![first]]));
+
+    fx.kill_server();
+    std::fs::rename(&aside, &socket).unwrap();
+    fx.start();
+    let mut expected = sessions;
+    expected[0].name = "work".into();
+    assert_eq!(fx.connect().sessions(), expected);
+}

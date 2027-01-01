@@ -1,7 +1,7 @@
 //! The server's state: panes, clients, and how they start and end.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -65,6 +65,9 @@ pub struct Server {
     pub config: Config,
     pub(crate) panes: RefCell<BTreeMap<u32, Rc<Pane>>>,
     pub(crate) layout: RefCell<Layout>,
+    /// Panes with a holder that could not be reached at start. They keep
+    /// their places for a later server.
+    pub(crate) unadopted: RefCell<BTreeSet<u32>>,
     clients: RefCell<BTreeMap<u64, Rc<Client>>>,
     /// The next number for a pane, tab, session or split, and the one a
     /// later server would start at.
@@ -195,7 +198,7 @@ impl Server {
         self.record_sandbox();
         let mut reply = pb::ListReply::default();
         if version >= arrange::SINCE {
-            reply.sessions = self.layout.borrow().sessions().to_vec();
+            reply.sessions = self.shown_sessions();
             let now = SystemTime::now().duration_since(UNIX_EPOCH);
             reply.now_ms = now.map_or(0, |t| t.as_millis() as u64);
         }
@@ -222,10 +225,9 @@ impl Server {
         let next = self.next_number.get();
         if next > self.saved_number.get() {
             let after = next.saturating_add(spare);
-            write_private(
-                &self.config.runtime_dir.join("next"),
-                after.to_string().as_bytes(),
-            )?;
+            let new = self.config.runtime_dir.join("next.new");
+            write_private(&new, after.to_string().as_bytes())?;
+            std::fs::rename(new, self.config.runtime_dir.join("next"))?;
             self.saved_number.set(after);
         }
         Ok(())
@@ -366,6 +368,7 @@ impl Server {
                 }
                 Err(e) => {
                     eprintln!("pane {id}: cannot adopt: {e}");
+                    self.unadopted.borrow_mut().insert(id);
                     continue;
                 }
             };
@@ -401,7 +404,8 @@ impl Server {
                 adopted: true,
             });
         }
-        let ids: Vec<u32> = adopted.iter().map(|s| s.info.pane).collect();
+        let mut ids: Vec<u32> = adopted.iter().map(|s| s.info.pane).collect();
+        ids.extend(self.unadopted.borrow().iter());
         let layout = Layout::restore(&arrange::saved(&self.config.runtime_dir), &ids);
         let past = highest.max(layout.highest()).saturating_add(1);
         self.next_number.set(self.next_number.get().max(past));
@@ -507,6 +511,7 @@ pub fn serve(config: Config, ready: impl FnOnce(Result<(), String>)) -> ExitCode
         config,
         panes: RefCell::default(),
         layout: RefCell::default(),
+        unadopted: RefCell::default(),
         clients: RefCell::default(),
         next_number: Cell::new(next),
         saved_number: Cell::new(next),

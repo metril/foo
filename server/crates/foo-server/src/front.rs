@@ -33,13 +33,25 @@ pub fn interactive(program_pid: u32) -> bool {
     std::fs::read(format!("/proc/{program_pid}/cmdline")).is_ok_and(|c| only_options(&c))
 }
 
+/// The long options that give a shell nothing to run. Others may, as fish's
+/// `--command=` does.
+const HARMLESS: [&[u8]; 7] = [
+    b"--login",
+    b"--posix",
+    b"--interactive",
+    b"--norc",
+    b"--noprofile",
+    b"--no-rcs",
+    b"--no-config",
+];
+
 /// Nothing follows the name in `cmdline` but options, none of them `-c`.
 fn only_options(cmdline: &[u8]) -> bool {
     let Some(args) = cmdline.strip_suffix(b"\0") else {
         return false;
     };
     args.split(|&b| b == 0).skip(1).all(|arg| match arg {
-        [b'-', b'-', ..] => true,
+        [b'-', b'-', ..] => HARMLESS.contains(&arg),
         [b'-' | b'+', short @ ..] => !short.contains(&b'c'),
         _ => false,
     })
@@ -79,6 +91,9 @@ mod tests {
             "bash\0-ec\0x\0",
             "bash\0-x\0script\0",
             "sh\0\0",
+            "fish\0--command=x\0",
+            "nu\0--commands=x\0",
+            "bash\0--unknown\0",
         ] {
             assert!(!only_options(line.as_bytes()), "{line:?}");
         }
