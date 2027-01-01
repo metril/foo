@@ -2,29 +2,38 @@
 
 use crate::text;
 
+#[derive(Clone)]
 pub struct Front {
-    /// The pane's program itself is in front.
-    pub own: bool,
-    /// The program's name, cleaned.
+    /// The pane's program itself is in front, and is a shell started to be typed at.
+    pub shell: bool,
+    /// The name of the program in front, cleaned; empty if it has gone.
     pub program: String,
 }
 
-/// Reads /proc once. `None` if the program has gone.
+/// Reads /proc. `None` if the pane's program has gone.
 pub fn front(program_pid: u32) -> Option<Front> {
-    let stat = std::fs::read(format!("/proc/{program_pid}/stat")).ok()?;
-    parse(program_pid, &String::from_utf8_lossy(&stat))
+    let read = |pid: i64| {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        parse(&String::from_utf8_lossy(&stat))
+    };
+    let (group, name) = read(program_pid.into())?;
+    let own = group == i64::from(program_pid);
+    let program = match own {
+        true => name,
+        // The group's leader names it.
+        false => read(group).map(|(_, name)| name).unwrap_or_default(),
+    };
+    let shell = own && is_shell(&program) && interactive(program_pid);
+    Some(Front { shell, program })
 }
 
-/// `pid (name) state ppid pgrp session tty tpgid ...`, where the name may
-/// hold spaces and parentheses.
-fn parse(pid: u32, stat: &str) -> Option<Front> {
+/// The foreground group and the name in `pid (name) state ppid pgrp session
+/// tty tpgid ...`, where the name may hold spaces and parentheses.
+fn parse(stat: &str) -> Option<(i64, String)> {
     let (head, rest) = stat.rsplit_once(')')?;
     let (_, name) = head.split_once('(')?;
     let group: i64 = rest.split_ascii_whitespace().nth(5)?.parse().ok()?;
-    Some(Front {
-        own: group == i64::from(pid),
-        program: text::clean(name, text::MAX_NAME),
-    })
+    Some((group, text::clean(name, text::MAX_NAME)))
 }
 
 /// Whether the program was started to be typed at, not to run a script or a
@@ -101,9 +110,9 @@ mod tests {
 
     #[test]
     fn a_name_with_spaces_and_parentheses_is_read_whole() {
-        let front = parse(7, "7 (a) 1 (b)) S 1 7 7 34816 7 0 0").unwrap();
-        assert_eq!((front.own, front.program.as_str()), (true, "a) 1 (b)"));
-        assert!(!parse(7, "7 (sh) S 1 7 7 34816 9 0").unwrap().own);
-        assert!(parse(7, "7 (sh) S 1").is_none());
+        let parsed = parse("7 (a) 1 (b)) S 1 7 7 34816 7 0 0").unwrap();
+        assert_eq!(parsed, (7, "a) 1 (b)".into()));
+        assert_eq!(parse("7 (sh) S 1 7 7 34816 9 0").unwrap().0, 9);
+        assert!(parse("7 (sh) S 1").is_none());
     }
 }

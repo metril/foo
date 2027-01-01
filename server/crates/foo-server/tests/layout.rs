@@ -285,10 +285,15 @@ fn closing_the_last_pane_while_running_changes_nothing() {
     let mut c = fx.connect();
     let pane = c.create_argv("p", &["sleep", "1000"]);
     let before = c.sessions();
-    let events = c.events().count();
+    // Closing also looks up the program, which the pane's status then names.
+    let events = |c: &Client| {
+        let status = |e: &&pb::Event| matches!(e.kind, Some(Event::Status(_)));
+        c.events().filter(|e| !status(e)).count()
+    };
+    let heard = events(&c);
     assert_eq!(close(&mut c, pane), (Closed::Kept, pane));
     assert_eq!(c.sessions(), before);
-    assert_eq!(c.events().count(), events);
+    assert_eq!(events(&c), heard);
 }
 
 #[test]

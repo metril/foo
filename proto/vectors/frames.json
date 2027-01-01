@@ -579,6 +579,93 @@
           "kind": "control",
           "message": {
             "json": {
+              "event": {
+                "status": {
+                  "agent": {
+                    "atMs": "1798761601000",
+                    "state": "WAITING",
+                    "text": "allow this?"
+                  },
+                  "agentName": "review",
+                  "attention": {
+                    "atMs": "1798761601000",
+                    "kind": "NOTIFICATION",
+                    "text": "build: done"
+                  },
+                  "command": {
+                    "endedMs": "1798761601000",
+                    "exit": 1,
+                    "startedMs": "1798761600000"
+                  },
+                  "fullScreen": true,
+                  "program": "claude",
+                  "titleByProgram": true
+                }
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "325862560a06636c617564651001180122100880a8aff4ac3410e8afaff4ac3418012a160802120b6275696c643a20646f6e6518e8afaff4ac3432160802120b616c6c6f7720746869733f18e8afaff4ac343a06726576696577"
+        }
+      ],
+      "hex": "5c0100325862560a06636c617564651001180122100880a8aff4ac3410e8afaff4ac3418012a160802120b6275696c643a20646f6e6518e8afaff4ac3432160802120b616c6c6f7720746869733f18e8afaff4ac343a06726576696577",
+      "name": "control event status"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 16,
+              "report": {
+                "agent": {
+                  "state": "WORKING",
+                  "text": "reading"
+                },
+                "pane": 8
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "081092010f0808120b0801120772656164696e67"
+        }
+      ],
+      "hex": "160100081092010f0808120b0801120772656164696e67",
+      "name": "control report agent"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 17,
+              "report": {
+                "name": "review",
+                "pane": 8
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "081192010a08081a06726576696577"
+        }
+      ],
+      "hex": "110100081192010a08081a06726576696577",
+      "name": "control report name"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
               "create": {
                 "argv": [
                   "make",

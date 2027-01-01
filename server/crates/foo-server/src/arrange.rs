@@ -8,7 +8,6 @@ use foo_proto::pb;
 use pb::target::To;
 use prost::Message;
 
-use crate::front::{front, interactive, is_shell};
 use crate::layout::{Bad, Change, Layout};
 use crate::server::{Server, event, write_private};
 
@@ -252,8 +251,7 @@ impl Server {
         use pb::close_reply::Result as Closed;
         let missing = || ("no_such_pane", format!("pane {pane}"));
         let found = self.pane(pane).ok_or_else(missing)?;
-        let idle = front(found.program_pid).is_some_and(|f| f.own && is_shell(&f.program))
-            && interactive(found.program_pid);
+        let idle = found.look().is_some_and(|f| f.shell) && !found.command_open();
         if idle {
             found.terminate();
             return Ok(pb::CloseReply {

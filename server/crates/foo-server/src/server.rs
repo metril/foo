@@ -51,6 +51,12 @@ pub fn event(pane: u32, kind: pb::event::Kind) -> pb::ServerMessage {
     )
 }
 
+/// The host's clock, in Unix milliseconds.
+pub fn now_ms() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |t| t.as_millis() as u64)
+}
+
 pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -196,15 +202,20 @@ impl Server {
         let mut reply = pb::ListReply::default();
         if version >= arrange::SINCE {
             reply.sessions = self.layout.borrow().sessions().to_vec();
-            let now = SystemTime::now().duration_since(UNIX_EPOCH);
-            reply.now_ms = now.map_or(0, |t| t.as_millis() as u64);
+            reply.now_ms = now_ms();
         }
         pb::ListReply {
             panes: self
                 .panes
                 .borrow()
                 .values()
-                .map(|p| p.info.borrow().clone())
+                .map(|p| {
+                    let mut info = p.info.borrow().clone();
+                    if version < arrange::SINCE {
+                        info.status = None;
+                    }
+                    info
+                })
                 .collect(),
             ..reply
         }
@@ -318,6 +329,7 @@ impl Server {
             rows: size.rows.into(),
             asks_secret: false,
             can_check_secret: hello.version >= 2,
+            status: None,
         };
         self.insert(Start {
             stream,
@@ -412,7 +424,12 @@ impl Server {
         }
         for mut start in adopted {
             (start.info.session, start.info.tab) = layout.find(start.info.pane).unwrap_or_default();
+            let id = start.info.pane;
             self.insert(start);
+            // The program in front may have changed while no server ran.
+            if let Some(pane) = self.pane(id) {
+                pane.look();
+            }
         }
         self.layout.replace(layout);
         self.save_layout();
@@ -472,10 +489,15 @@ async fn run(server: Rc<Server>, listener: UnixListener, ready: impl FnOnce()) -
                     spawn_local(client::serve(Rc::clone(&server), next_client, stream));
                 }
             }
-            _ = terminate.recv() => return Ok(()),
-            _ = interrupt.recv() => return Ok(()),
+            _ = terminate.recv() => break,
+            _ = interrupt.recv() => break,
         }
     }
+    // With what is still owed to the clients.
+    for pane in server.panes.borrow().values() {
+        pane.save();
+    }
+    Ok(())
 }
 
 /// Run a server until it is told to stop. `ready` hears once whether it

@@ -95,11 +95,13 @@ pub enum PromptKind {
 }
 
 /// Something the program asked of the host. Nothing here has been applied.
-/// `Title` and `Pwd` come once, last, with the latest value.
+/// `Title`, `Pwd` and `AlternateScreen` come once, last, with the latest value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The title changed; control characters are already removed.
     Title(String),
+    /// The program moved to the alternate screen, or left it.
+    AlternateScreen(bool),
     /// The reported working directory (usually a `file://` URL) changed.
     Pwd(String),
     Bell,

@@ -483,6 +483,54 @@ fn version_3(cases: &mut Cases) {
             sessions: vec![8, 3],
         })),
     );
+    let status = pb::PaneStatus {
+        program: "claude".into(),
+        full_screen: true,
+        title_by_program: true,
+        command: Some(pb::Command {
+            started_ms: 1_798_761_600_000,
+            ended_ms: Some(1_798_761_601_000),
+            exit: Some(1),
+        }),
+        attention: Some(pb::Attention {
+            kind: pb::attention::Kind::Notification.into(),
+            text: "build: done".into(),
+            at_ms: 1_798_761_601_000,
+        }),
+        agent: Some(pb::Agent {
+            state: pb::agent::State::Waiting.into(),
+            text: "allow this?".into(),
+            at_ms: 1_798_761_601_000,
+        }),
+        agent_name: "review".into(),
+    };
+    cases.control("control event status", SERVER, event(E::Status(status)));
+    cases.control(
+        "control report agent",
+        CLIENT,
+        client(
+            16,
+            C::Report(pb::Report {
+                pane: 8,
+                what: Some(pb::report::What::Agent(pb::Agent {
+                    state: pb::agent::State::Working.into(),
+                    text: "reading".into(),
+                    at_ms: 0,
+                })),
+            }),
+        ),
+    );
+    cases.control(
+        "control report name",
+        CLIENT,
+        client(
+            17,
+            C::Report(pb::Report {
+                pane: 8,
+                what: Some(pb::report::What::Name("review".into())),
+            }),
+        ),
+    );
 }
 
 fn build() -> Value {

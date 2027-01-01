@@ -28,6 +28,7 @@ message ClientMessage {
     Rename rename = 15;
     MoveSession move_session = 16;
     Close close = 17;
+    Report report = 18;
   }
 }
 
@@ -92,6 +93,8 @@ message PaneInfo {
   bool asks_secret = 9;
   // The holder is new enough to report and check password prompts (version 2).
   bool can_check_secret = 10;
+  // Absent until something is known of it (version 3).
+  PaneStatus status = 11;
 }
 
 message Create {
@@ -213,6 +216,8 @@ message Event {
     Session session = 9;
     uint32 session_closed = 10;
     SessionOrder order = 11;
+    // The pane's status, whole (version 3).
+    PaneStatus status = 12;
   }
 }
 
@@ -305,6 +310,66 @@ message Rename {
 message MoveSession {
   uint32 session = 1;
   uint32 index = 2;
+}
+
+// What a pane is doing. Version 3.
+message PaneStatus {
+  // The program in front: "zsh", "vim", "claude".
+  string program = 1;
+  // It uses the alternate screen.
+  bool full_screen = 2;
+  // The title was set while a command ran.
+  bool title_by_program = 3;
+  // The latest; absent without shell integration.
+  optional Command command = 4;
+  optional Attention attention = 5;
+  // What an agent in front last reported.
+  optional Agent agent = 6;
+  string agent_name = 7;
+}
+
+// Times are the host's clock, in Unix milliseconds.
+message Command {
+  uint64 started_ms = 1;
+  // Absent while it runs.
+  optional uint64 ended_ms = 2;
+  optional int32 exit = 3;
+}
+
+message Attention {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    BELL = 1;
+    NOTIFICATION = 2;
+  }
+  Kind kind = 1;
+  string text = 2;
+  uint64 at_ms = 3;
+}
+
+message Agent {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    WORKING = 1;
+    WAITING = 2;
+    DONE = 3;
+  }
+  State state = 1;
+  // At most 1024 bytes.
+  string text = 2;
+  // Set by the host; ignored in a Report.
+  uint64 at_ms = 3;
+}
+
+// Says what an agent in a pane is doing, or names it. Needs no attachment.
+// Answered by Done, or Error. Version 3.
+message Report {
+  uint32 pane = 1;
+  oneof what {
+    Agent agent = 2;
+    // Empty: no name.
+    string name = 3;
+  }
 }
 
 message Size {

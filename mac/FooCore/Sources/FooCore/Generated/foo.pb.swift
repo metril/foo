@@ -170,6 +170,14 @@ public nonisolated struct Foo_V1_ClientMessage: Sendable {
     set {body = .close(newValue)}
   }
 
+  public var report: Foo_V1_Report {
+    get {
+      if case .report(let v)? = body {return v}
+      return Foo_V1_Report()
+    }
+    set {body = .report(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -192,6 +200,7 @@ public nonisolated struct Foo_V1_ClientMessage: Sendable {
     case rename(Foo_V1_Rename)
     case moveSession(Foo_V1_MoveSession)
     case close(Foo_V1_Close)
+    case report(Foo_V1_Report)
 
   }
 
@@ -373,36 +382,78 @@ public nonisolated struct Foo_V1_ListReply: Sendable {
   public init() {}
 }
 
-public nonisolated struct Foo_V1_PaneInfo: Sendable {
+public nonisolated struct Foo_V1_PaneInfo: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var pane: UInt32 = 0
+  public var pane: UInt32 {
+    get {_storage._pane}
+    set {_uniqueStorage()._pane = newValue}
+  }
 
-  public var session: UInt32 = 0
+  public var session: UInt32 {
+    get {_storage._session}
+    set {_uniqueStorage()._session = newValue}
+  }
 
-  public var tab: UInt32 = 0
+  public var tab: UInt32 {
+    get {_storage._tab}
+    set {_uniqueStorage()._tab = newValue}
+  }
 
-  public var name: String = String()
+  public var name: String {
+    get {_storage._name}
+    set {_uniqueStorage()._name = newValue}
+  }
 
-  public var title: String = String()
+  public var title: String {
+    get {_storage._title}
+    set {_uniqueStorage()._title = newValue}
+  }
 
-  public var cwd: String = String()
+  public var cwd: String {
+    get {_storage._cwd}
+    set {_uniqueStorage()._cwd = newValue}
+  }
 
-  public var cols: UInt32 = 0
+  public var cols: UInt32 {
+    get {_storage._cols}
+    set {_uniqueStorage()._cols = newValue}
+  }
 
-  public var rows: UInt32 = 0
+  public var rows: UInt32 {
+    get {_storage._rows}
+    set {_uniqueStorage()._rows = newValue}
+  }
 
   /// A program is asking for a password now (version 2).
-  public var asksSecret: Bool = false
+  public var asksSecret: Bool {
+    get {_storage._asksSecret}
+    set {_uniqueStorage()._asksSecret = newValue}
+  }
 
   /// The holder is new enough to report and check password prompts (version 2).
-  public var canCheckSecret: Bool = false
+  public var canCheckSecret: Bool {
+    get {_storage._canCheckSecret}
+    set {_uniqueStorage()._canCheckSecret = newValue}
+  }
+
+  /// Absent until something is known of it (version 3).
+  public var status: Foo_V1_PaneStatus {
+    get {_storage._status ?? Foo_V1_PaneStatus()}
+    set {_uniqueStorage()._status = newValue}
+  }
+  /// Returns true if `status` has been explicitly set.
+  public var hasStatus: Bool {_storage._status != nil}
+  /// Clears the value of `status`. Subsequent reads from it will return its default value.
+  public mutating func clearStatus() {_uniqueStorage()._status = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct Foo_V1_Create: Sendable {
@@ -817,6 +868,15 @@ public nonisolated struct Foo_V1_Event: Sendable {
     set {kind = .order(newValue)}
   }
 
+  /// The pane's status, whole (version 3).
+  public var status: Foo_V1_PaneStatus {
+    get {
+      if case .status(let v)? = kind {return v}
+      return Foo_V1_PaneStatus()
+    }
+    set {kind = .status(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -836,6 +896,8 @@ public nonisolated struct Foo_V1_Event: Sendable {
     case session(Foo_V1_Session)
     case sessionClosed(UInt32)
     case order(Foo_V1_SessionOrder)
+    /// The pane's status, whole (version 3).
+    case status(Foo_V1_PaneStatus)
 
   }
 
@@ -1156,6 +1218,250 @@ public nonisolated struct Foo_V1_MoveSession: Sendable {
   public init() {}
 }
 
+/// What a pane is doing. Version 3.
+public nonisolated struct Foo_V1_PaneStatus: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The program in front: "zsh", "vim", "claude".
+  public var program: String = String()
+
+  /// It uses the alternate screen.
+  public var fullScreen: Bool = false
+
+  /// The title was set while a command ran.
+  public var titleByProgram: Bool = false
+
+  /// The latest; absent without shell integration.
+  public var command: Foo_V1_Command {
+    get {_command ?? Foo_V1_Command()}
+    set {_command = newValue}
+  }
+  /// Returns true if `command` has been explicitly set.
+  public var hasCommand: Bool {self._command != nil}
+  /// Clears the value of `command`. Subsequent reads from it will return its default value.
+  public mutating func clearCommand() {self._command = nil}
+
+  public var attention: Foo_V1_Attention {
+    get {_attention ?? Foo_V1_Attention()}
+    set {_attention = newValue}
+  }
+  /// Returns true if `attention` has been explicitly set.
+  public var hasAttention: Bool {self._attention != nil}
+  /// Clears the value of `attention`. Subsequent reads from it will return its default value.
+  public mutating func clearAttention() {self._attention = nil}
+
+  /// What an agent in front last reported.
+  public var agent: Foo_V1_Agent {
+    get {_agent ?? Foo_V1_Agent()}
+    set {_agent = newValue}
+  }
+  /// Returns true if `agent` has been explicitly set.
+  public var hasAgent: Bool {self._agent != nil}
+  /// Clears the value of `agent`. Subsequent reads from it will return its default value.
+  public mutating func clearAgent() {self._agent = nil}
+
+  public var agentName: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _command: Foo_V1_Command? = nil
+  fileprivate var _attention: Foo_V1_Attention? = nil
+  fileprivate var _agent: Foo_V1_Agent? = nil
+}
+
+/// Times are the host's clock, in Unix milliseconds.
+public nonisolated struct Foo_V1_Command: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var startedMs: UInt64 = 0
+
+  /// Absent while it runs.
+  public var endedMs: UInt64 {
+    get {_endedMs ?? 0}
+    set {_endedMs = newValue}
+  }
+  /// Returns true if `endedMs` has been explicitly set.
+  public var hasEndedMs: Bool {self._endedMs != nil}
+  /// Clears the value of `endedMs`. Subsequent reads from it will return its default value.
+  public mutating func clearEndedMs() {self._endedMs = nil}
+
+  public var exit: Int32 {
+    get {_exit ?? 0}
+    set {_exit = newValue}
+  }
+  /// Returns true if `exit` has been explicitly set.
+  public var hasExit: Bool {self._exit != nil}
+  /// Clears the value of `exit`. Subsequent reads from it will return its default value.
+  public mutating func clearExit() {self._exit = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _endedMs: UInt64? = nil
+  fileprivate var _exit: Int32? = nil
+}
+
+public nonisolated struct Foo_V1_Attention: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var kind: Foo_V1_Attention.Kind = .unspecified
+
+  public var text: String = String()
+
+  public var atMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum Kind: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+    case unspecified // = 0
+    case bell // = 1
+    case notification // = 2
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .bell
+      case 2: self = .notification
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .bell: return 1
+      case .notification: return 2
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [Foo_V1_Attention.Kind] = [
+      .unspecified,
+      .bell,
+      .notification,
+    ]
+
+  }
+
+  public init() {}
+}
+
+public nonisolated struct Foo_V1_Agent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var state: Foo_V1_Agent.State = .unspecified
+
+  /// At most 1024 bytes.
+  public var text: String = String()
+
+  /// Set by the host; ignored in a Report.
+  public var atMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum State: SwiftProtobuf.Enum, Swift.CaseIterable {
+    public typealias RawValue = Int
+    case unspecified // = 0
+    case working // = 1
+    case waiting // = 2
+    case done // = 3
+    case UNRECOGNIZED(Int)
+
+    public init() {
+      self = .unspecified
+    }
+
+    public init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .unspecified
+      case 1: self = .working
+      case 2: self = .waiting
+      case 3: self = .done
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    public var rawValue: Int {
+      switch self {
+      case .unspecified: return 0
+      case .working: return 1
+      case .waiting: return 2
+      case .done: return 3
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    public static let allCases: [Foo_V1_Agent.State] = [
+      .unspecified,
+      .working,
+      .waiting,
+      .done,
+    ]
+
+  }
+
+  public init() {}
+}
+
+/// Says what an agent in a pane is doing, or names it. Needs no attachment.
+/// Answered by Done, or Error. Version 3.
+public nonisolated struct Foo_V1_Report: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var pane: UInt32 = 0
+
+  public var what: Foo_V1_Report.OneOf_What? = nil
+
+  public var agent: Foo_V1_Agent {
+    get {
+      if case .agent(let v)? = what {return v}
+      return Foo_V1_Agent()
+    }
+    set {what = .agent(newValue)}
+  }
+
+  /// Empty: no name.
+  public var name: String {
+    get {
+      if case .name(let v)? = what {return v}
+      return String()
+    }
+    set {what = .name(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_What: Equatable, Sendable {
+    case agent(Foo_V1_Agent)
+    /// Empty: no name.
+    case name(String)
+
+  }
+
+  public init() {}
+}
+
 public nonisolated struct Foo_V1_Size: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1232,7 +1538,7 @@ fileprivate nonisolated let _protobuf_package = "foo.v1"
 
 nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ClientMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}hello\0\u{1}list\0\u{1}create\0\u{1}attach\0\u{1}detach\0\u{1}resize\0\u{1}focus\0\u{1}kill\0\u{1}ack\0\u{3}policy_reply\0\u{3}send_secret\0\u{1}place\0\u{3}set_weights\0\u{1}rename\0\u{3}move_session\0\u{1}close\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}hello\0\u{1}list\0\u{1}create\0\u{1}attach\0\u{1}detach\0\u{1}resize\0\u{1}focus\0\u{1}kill\0\u{1}ack\0\u{3}policy_reply\0\u{3}send_secret\0\u{1}place\0\u{3}set_weights\0\u{1}rename\0\u{3}move_session\0\u{1}close\0\u{1}report\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1449,6 +1755,19 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
           self.body = .close(v)
         }
       }()
+      case 18: try {
+        var v: Foo_V1_Report?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .report(let m) = current {v = m; self.body = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .report(v)
+        }
+      }()
       default: break
       }
     }
@@ -1526,6 +1845,10 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
     case .close?: try {
       guard case .close(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+    }()
+    case .report?: try {
+      guard case .report(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
     }()
     case nil: break
     }
@@ -1887,74 +2210,139 @@ nonisolated extension Foo_V1_ListReply: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension Foo_V1_PaneInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PaneInfo"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}session\0\u{1}tab\0\u{1}name\0\u{1}title\0\u{1}cwd\0\u{1}cols\0\u{1}rows\0\u{3}asks_secret\0\u{3}can_check_secret\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}session\0\u{1}tab\0\u{1}name\0\u{1}title\0\u{1}cwd\0\u{1}cols\0\u{1}rows\0\u{3}asks_secret\0\u{3}can_check_secret\0\u{1}status\0")
+
+  fileprivate class _StorageClass {
+    var _pane: UInt32 = 0
+    var _session: UInt32 = 0
+    var _tab: UInt32 = 0
+    var _name: String = String()
+    var _title: String = String()
+    var _cwd: String = String()
+    var _cols: UInt32 = 0
+    var _rows: UInt32 = 0
+    var _asksSecret: Bool = false
+    var _canCheckSecret: Bool = false
+    var _status: Foo_V1_PaneStatus? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _pane = source._pane
+      _session = source._session
+      _tab = source._tab
+      _name = source._name
+      _title = source._title
+      _cwd = source._cwd
+      _cols = source._cols
+      _rows = source._rows
+      _asksSecret = source._asksSecret
+      _canCheckSecret = source._canCheckSecret
+      _status = source._status
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.pane) }()
-      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.session) }()
-      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.tab) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.name) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self.title) }()
-      case 6: try { try decoder.decodeSingularStringField(value: &self.cwd) }()
-      case 7: try { try decoder.decodeSingularUInt32Field(value: &self.cols) }()
-      case 8: try { try decoder.decodeSingularUInt32Field(value: &self.rows) }()
-      case 9: try { try decoder.decodeSingularBoolField(value: &self.asksSecret) }()
-      case 10: try { try decoder.decodeSingularBoolField(value: &self.canCheckSecret) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularUInt32Field(value: &_storage._pane) }()
+        case 2: try { try decoder.decodeSingularUInt32Field(value: &_storage._session) }()
+        case 3: try { try decoder.decodeSingularUInt32Field(value: &_storage._tab) }()
+        case 4: try { try decoder.decodeSingularStringField(value: &_storage._name) }()
+        case 5: try { try decoder.decodeSingularStringField(value: &_storage._title) }()
+        case 6: try { try decoder.decodeSingularStringField(value: &_storage._cwd) }()
+        case 7: try { try decoder.decodeSingularUInt32Field(value: &_storage._cols) }()
+        case 8: try { try decoder.decodeSingularUInt32Field(value: &_storage._rows) }()
+        case 9: try { try decoder.decodeSingularBoolField(value: &_storage._asksSecret) }()
+        case 10: try { try decoder.decodeSingularBoolField(value: &_storage._canCheckSecret) }()
+        case 11: try { try decoder.decodeSingularMessageField(value: &_storage._status) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if self.pane != 0 {
-      try visitor.visitSingularUInt32Field(value: self.pane, fieldNumber: 1)
-    }
-    if self.session != 0 {
-      try visitor.visitSingularUInt32Field(value: self.session, fieldNumber: 2)
-    }
-    if self.tab != 0 {
-      try visitor.visitSingularUInt32Field(value: self.tab, fieldNumber: 3)
-    }
-    if !self.name.isEmpty {
-      try visitor.visitSingularStringField(value: self.name, fieldNumber: 4)
-    }
-    if !self.title.isEmpty {
-      try visitor.visitSingularStringField(value: self.title, fieldNumber: 5)
-    }
-    if !self.cwd.isEmpty {
-      try visitor.visitSingularStringField(value: self.cwd, fieldNumber: 6)
-    }
-    if self.cols != 0 {
-      try visitor.visitSingularUInt32Field(value: self.cols, fieldNumber: 7)
-    }
-    if self.rows != 0 {
-      try visitor.visitSingularUInt32Field(value: self.rows, fieldNumber: 8)
-    }
-    if self.asksSecret != false {
-      try visitor.visitSingularBoolField(value: self.asksSecret, fieldNumber: 9)
-    }
-    if self.canCheckSecret != false {
-      try visitor.visitSingularBoolField(value: self.canCheckSecret, fieldNumber: 10)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._pane != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._pane, fieldNumber: 1)
+      }
+      if _storage._session != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._session, fieldNumber: 2)
+      }
+      if _storage._tab != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._tab, fieldNumber: 3)
+      }
+      if !_storage._name.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._name, fieldNumber: 4)
+      }
+      if !_storage._title.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._title, fieldNumber: 5)
+      }
+      if !_storage._cwd.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._cwd, fieldNumber: 6)
+      }
+      if _storage._cols != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._cols, fieldNumber: 7)
+      }
+      if _storage._rows != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._rows, fieldNumber: 8)
+      }
+      if _storage._asksSecret != false {
+        try visitor.visitSingularBoolField(value: _storage._asksSecret, fieldNumber: 9)
+      }
+      if _storage._canCheckSecret != false {
+        try visitor.visitSingularBoolField(value: _storage._canCheckSecret, fieldNumber: 10)
+      }
+      try { if let v = _storage._status {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Foo_V1_PaneInfo, rhs: Foo_V1_PaneInfo) -> Bool {
-    if lhs.pane != rhs.pane {return false}
-    if lhs.session != rhs.session {return false}
-    if lhs.tab != rhs.tab {return false}
-    if lhs.name != rhs.name {return false}
-    if lhs.title != rhs.title {return false}
-    if lhs.cwd != rhs.cwd {return false}
-    if lhs.cols != rhs.cols {return false}
-    if lhs.rows != rhs.rows {return false}
-    if lhs.asksSecret != rhs.asksSecret {return false}
-    if lhs.canCheckSecret != rhs.canCheckSecret {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._pane != rhs_storage._pane {return false}
+        if _storage._session != rhs_storage._session {return false}
+        if _storage._tab != rhs_storage._tab {return false}
+        if _storage._name != rhs_storage._name {return false}
+        if _storage._title != rhs_storage._title {return false}
+        if _storage._cwd != rhs_storage._cwd {return false}
+        if _storage._cols != rhs_storage._cols {return false}
+        if _storage._rows != rhs_storage._rows {return false}
+        if _storage._asksSecret != rhs_storage._asksSecret {return false}
+        if _storage._canCheckSecret != rhs_storage._canCheckSecret {return false}
+        if _storage._status != rhs_storage._status {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2462,7 +2850,7 @@ nonisolated extension Foo_V1_SendSecret: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension Foo_V1_Event: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Event"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}created\0\u{1}exited\0\u{1}title\0\u{1}cwd\0\u{1}renamed\0\u{1}resized\0\u{3}asks_secret\0\u{1}session\0\u{3}session_closed\0\u{1}order\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}created\0\u{1}exited\0\u{1}title\0\u{1}cwd\0\u{1}renamed\0\u{1}resized\0\u{3}asks_secret\0\u{1}session\0\u{3}session_closed\0\u{1}order\0\u{1}status\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2571,6 +2959,19 @@ nonisolated extension Foo_V1_Event: SwiftProtobuf.Message, SwiftProtobuf._Messag
           self.kind = .order(v)
         }
       }()
+      case 12: try {
+        var v: Foo_V1_PaneStatus?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .status(let m) = current {v = m; self.kind = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .status(v)
+        }
+      }()
       default: break
       }
     }
@@ -2624,6 +3025,10 @@ nonisolated extension Foo_V1_Event: SwiftProtobuf.Message, SwiftProtobuf._Messag
     case .order?: try {
       guard case .order(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
+    case .status?: try {
+      guard case .status(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
     }()
     case nil: break
     }
@@ -3214,6 +3619,269 @@ nonisolated extension Foo_V1_MoveSession: SwiftProtobuf.Message, SwiftProtobuf._
   public static func ==(lhs: Foo_V1_MoveSession, rhs: Foo_V1_MoveSession) -> Bool {
     if lhs.session != rhs.session {return false}
     if lhs.index != rhs.index {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Foo_V1_PaneStatus: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PaneStatus"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}program\0\u{3}full_screen\0\u{3}title_by_program\0\u{1}command\0\u{1}attention\0\u{1}agent\0\u{3}agent_name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.program) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.fullScreen) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.titleByProgram) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._command) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._attention) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._agent) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.agentName) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.program.isEmpty {
+      try visitor.visitSingularStringField(value: self.program, fieldNumber: 1)
+    }
+    if self.fullScreen != false {
+      try visitor.visitSingularBoolField(value: self.fullScreen, fieldNumber: 2)
+    }
+    if self.titleByProgram != false {
+      try visitor.visitSingularBoolField(value: self.titleByProgram, fieldNumber: 3)
+    }
+    try { if let v = self._command {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._attention {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
+    try { if let v = self._agent {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
+    if !self.agentName.isEmpty {
+      try visitor.visitSingularStringField(value: self.agentName, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_PaneStatus, rhs: Foo_V1_PaneStatus) -> Bool {
+    if lhs.program != rhs.program {return false}
+    if lhs.fullScreen != rhs.fullScreen {return false}
+    if lhs.titleByProgram != rhs.titleByProgram {return false}
+    if lhs._command != rhs._command {return false}
+    if lhs._attention != rhs._attention {return false}
+    if lhs._agent != rhs._agent {return false}
+    if lhs.agentName != rhs.agentName {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Foo_V1_Command: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".Command"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}started_ms\0\u{3}ended_ms\0\u{1}exit\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.startedMs) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self._endedMs) }()
+      case 3: try { try decoder.decodeSingularInt32Field(value: &self._exit) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.startedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.startedMs, fieldNumber: 1)
+    }
+    try { if let v = self._endedMs {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._exit {
+      try visitor.visitSingularInt32Field(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_Command, rhs: Foo_V1_Command) -> Bool {
+    if lhs.startedMs != rhs.startedMs {return false}
+    if lhs._endedMs != rhs._endedMs {return false}
+    if lhs._exit != rhs._exit {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Foo_V1_Attention: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".Attention"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{1}text\0\u{3}at_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.atMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 1)
+    }
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 2)
+    }
+    if self.atMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.atMs, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_Attention, rhs: Foo_V1_Attention) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.atMs != rhs.atMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Foo_V1_Attention.Kind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_UNSPECIFIED\0\u{1}BELL\0\u{1}NOTIFICATION\0")
+}
+
+nonisolated extension Foo_V1_Agent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".Agent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}state\0\u{1}text\0\u{3}at_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.atMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 1)
+    }
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 2)
+    }
+    if self.atMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.atMs, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_Agent, rhs: Foo_V1_Agent) -> Bool {
+    if lhs.state != rhs.state {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.atMs != rhs.atMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Foo_V1_Agent.State: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0STATE_UNSPECIFIED\0\u{1}WORKING\0\u{1}WAITING\0\u{1}DONE\0")
+}
+
+nonisolated extension Foo_V1_Report: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".Report"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}agent\0\u{1}name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.pane) }()
+      case 2: try {
+        var v: Foo_V1_Agent?
+        var hadOneofValue = false
+        if let current = self.what {
+          hadOneofValue = true
+          if case .agent(let m) = current {v = m; self.what = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.what = .agent(v)
+        }
+      }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.what != nil {try decoder.handleConflictingOneOf()}
+          self.what = .name(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.pane != 0 {
+      try visitor.visitSingularUInt32Field(value: self.pane, fieldNumber: 1)
+    }
+    switch self.what {
+    case .agent?: try {
+      guard case .agent(let v)? = self.what else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .name?: try {
+      guard case .name(let v)? = self.what else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_Report, rhs: Foo_V1_Report) -> Bool {
+    if lhs.pane != rhs.pane {return false}
+    if lhs.what != rhs.what {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

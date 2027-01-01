@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use foo_hold::proto::{self, Reply, Status};
 use foo_hold::{Hello, WinSize};
 use foo_proto::pb;
-use foo_screen::vt::Event;
+use foo_screen::vt::{Event, PromptKind};
 use foo_screen::{Notice, Output, Screen, Snapshot};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,7 +23,9 @@ use tokio::time::{Instant, sleep_until, timeout};
 use crate::client::Client;
 use crate::queue::WINDOW;
 use crate::server::{Server, event};
+use crate::status::Fact;
 use crate::text;
+use crate::watch::Watch;
 
 /// Input queued for a program that is not reading it.
 const INPUT_LIMIT: usize = 4 << 20;
@@ -42,7 +44,7 @@ const YIELD_AFTER: usize = 128 << 10;
 
 pub struct Pane {
     pub id: u32,
-    server: Rc<Server>,
+    pub(crate) server: Rc<Server>,
     /// The program in the pane, as the holder knows it.
     pub program_pid: u32,
     pub info: RefCell<pb::PaneInfo>,
@@ -54,6 +56,7 @@ pub struct Pane {
     read_wake: Notify,
     /// Kinds of screen notice already logged.
     logged: Cell<u8>,
+    pub(crate) watch: Watch,
 }
 
 impl Hold {
@@ -244,6 +247,7 @@ impl Pane {
             write_wake: Notify::new(),
             read_wake: Notify::new(),
             logged: Cell::new(0),
+            watch: Watch::default(),
         });
         let (read, write) = start.stream.into_split();
         let screen_task = spawn_local(Rc::clone(&pane).follow_screen(outputs));
@@ -572,7 +576,7 @@ impl Pane {
         }
     }
 
-    fn screen_output(&self, output: Output) {
+    fn screen_output(self: &Rc<Self>, output: Output) {
         match output {
             Output::Reply { bytes, .. } => {
                 self.input(bytes.into());
@@ -600,15 +604,20 @@ impl Pane {
         }
     }
 
-    fn screen_event(&self, happened: Event) {
+    fn screen_event(self: &Rc<Self>, happened: Event) {
         match happened {
             Event::Title(title) => {
                 let title = text::clean(&title, text::MAX_NAME);
-                if self.info.borrow().title != title {
+                let changed = self.info.borrow().title != title;
+                if changed {
                     self.info.borrow_mut().title = title.clone();
                     self.save();
                     self.server
                         .broadcast(event(self.id, pb::event::Kind::Title(title)), (self.id, 1));
+                }
+                self.fact(Fact::Title);
+                if changed {
+                    self.look();
                 }
             }
             Event::Pwd(report) => {
@@ -637,9 +646,27 @@ impl Pane {
             Event::Notification { title, body } => {
                 let title = text::clean(&title, text::MAX_NAME);
                 let body = text::clean(&body, text::MAX_PATH);
-                self.ask("notifications", format!("{title}: {body}"));
+                let said = format!("{title}: {body}");
+                self.fact(Fact::Notification(match title.is_empty() {
+                    true => body,
+                    false => said.clone(),
+                }));
+                self.ask("notifications", said);
             }
-            Event::Bell | Event::Prompt { .. } => {}
+            Event::Bell => self.fact(Fact::Bell),
+            Event::AlternateScreen(on) => {
+                self.fact(Fact::AlternateScreen(on));
+                self.look_soon();
+            }
+            Event::Prompt { kind, exit_code } => {
+                let ran = self.command_open();
+                self.fact(Fact::Prompt(kind, exit_code));
+                if kind == PromptKind::OutputStart {
+                    self.look_soon();
+                } else if ran && !self.command_open() {
+                    self.look();
+                }
+            }
         }
     }
 

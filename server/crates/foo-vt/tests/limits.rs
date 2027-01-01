@@ -190,3 +190,21 @@ fn the_history_budget_can_be_lowered_later() {
     write(&mut term);
     assert!(term.scrollback_rows() < before / 2);
 }
+
+#[test]
+fn a_change_of_screen_is_reported_once_and_last() {
+    let mut term = Terminal::new(80, 24, Limits::default()).unwrap();
+    term.write(b"\x1b[?1049h\x07");
+    let events: Vec<_> = term.drain_events().collect();
+    assert_eq!(events, [Event::Bell, Event::AlternateScreen(true)]);
+    term.write(b"\x1b[?1049l\x1b[?1049h");
+    assert_eq!(term.drain_events().count(), 0);
+    // A restored screen owes no report of where it already is.
+    let snapshot = term.snapshot(0).unwrap();
+    let mut term = Terminal::from_snapshot(&snapshot, Limits::default()).unwrap();
+    term.write(b"x");
+    assert_eq!(term.drain_events().count(), 0);
+    term.write(b"\x1bc");
+    let events: Vec<_> = term.drain_events().collect();
+    assert_eq!(events, [Event::AlternateScreen(false)]);
+}

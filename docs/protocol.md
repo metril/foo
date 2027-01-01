@@ -180,7 +180,7 @@ reported, if still a folder, else the home directory.
   known shell, given no `-c`, nothing but short options and `--login`,
   `--posix`, `--interactive`, `--norc`, `--noprofile`, `--no-rcs` or
   `--no-config`, and is in the foreground;
-  background jobs do not count) is ended:
+  background jobs do not count; no command mark is open) is ended:
   `CloseReply` says `ENDED`. Anything else is `KEPT`, in a new session right
   after its old one, or where it is if it was that session's only pane.
   `CloseReply.session` is where it is. `Kill` ends any pane.
@@ -196,6 +196,32 @@ leaves out because it is ending: clients skip it, and `exited` follows. A
 restarted server drops the panes that have gone, or that it cannot reach, and
 gives those it does not know of sessions of their own: a pane out of reach at
 one start is a new session once a later server adopts it.
+
+## Pane status
+Version 3. `PaneInfo.status` says what a pane is doing, and `Event.status`
+sends it whole on each change to every client, attached or not. It is absent
+until something is known. Nothing is read from the screen, and times are the
+host's clock in Unix milliseconds.
+
+- `command` is the latest between OSC 133 marks: `C` opens it, and `D`, or else
+  the next `A`, ends it. Absent without shell integration. Ending one clears
+  `agent`, `agent_name` and `title_by_program`.
+- `program` is the name of the foreground process group's leader. It is looked
+  up when a command starts or ends, the title changes, the screen switches, an
+  agent reports, on `Close`, and when a restarted server adopts the pane. With
+  no command open, finding the pane's own idle shell (as for `Close`) also
+  clears the three above.
+- `title_by_program`: the title was set while a command was open.
+- `attention` is the latest bell or notification (`title: body`, at most 1024
+  bytes). A bell does not replace a notification under 5 s old.
+- `agent` and `agent_name` come from `Report`, which needs no attachment and is
+  answered by `Done` or an error. Text is cut at 1024 bytes and a name at 256,
+  both cleaned like names. An empty name removes it; `at_ms` is ignored.
+
+The first change is sent at once, then at most one status a second for each
+pane, the last one always arriving. An unsent status may be replaced by a newer
+one. The status survives a server restart, and output parsed before it changes
+nothing again. A change still waiting its second is lost if the server crashes.
 
 ## Error codes
 `bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,

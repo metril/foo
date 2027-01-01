@@ -15,7 +15,9 @@ mod pane;
 pub mod paths;
 mod queue;
 mod server;
+mod status;
 pub mod text;
+mod watch;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

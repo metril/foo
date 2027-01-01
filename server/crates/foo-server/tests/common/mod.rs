@@ -333,6 +333,31 @@ impl Client {
         }
     }
 
+    /// Take whatever arrives for `time`.
+    pub fn listen(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        let mut buf = [0; 64 * 1024];
+        loop {
+            while let Some(frame) = self.decoder.next().unwrap() {
+                self.take(frame);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            self.stream.set_read_timeout(Some(left)).unwrap();
+            match self.stream.read(&mut buf) {
+                Ok(0) => panic!("closed"),
+                Ok(n) => {
+                    self.received += n;
+                    self.decoder.push(&buf[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("read: {e}"),
+            }
+        }
+    }
+
     fn summary(&self) -> String {
         let panes: Vec<String> = self
             .panes

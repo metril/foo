@@ -321,7 +321,7 @@ impl Client {
         }
     }
 
-    /// Answer a change to the layout.
+    /// Answer a request that has no reply of its own.
     fn arranged(&self, id: u32, result: Result<(), Refusal>) {
         match result {
             Ok(()) => self.done(id),
@@ -731,6 +731,7 @@ impl Client {
                 Ok(reply) => self.reply(id, Reply::CloseReply(reply)),
                 Err((code, text)) => self.error(id, code, &text),
             },
+            Request::Report(report) => self.arranged(id, server.report(report)),
             // The Mac applies what it allows; nothing here waits for it.
             Request::PolicyReply(_) => {}
         }

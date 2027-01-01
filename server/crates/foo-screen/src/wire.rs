@@ -147,6 +147,7 @@ pub fn put_event(out: &mut Vec<u8>, event: &Event) {
             put_bytes(out, s.as_bytes());
         }
         Event::Bell => out.push(2),
+        Event::AlternateScreen(on) => out.extend([6, u8::from(*on)]),
         Event::ClipboardWrite { location, contents } => {
             out.push(3);
             out.push(match location {
@@ -214,6 +215,7 @@ pub fn event(f: &mut Fields) -> Option<Event> {
                 exit_code: some.then_some(code),
             }
         }
+        6 => Event::AlternateScreen(f.u8()? != 0),
         _ => return None,
     })
 }

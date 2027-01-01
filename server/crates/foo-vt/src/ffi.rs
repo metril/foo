@@ -259,6 +259,8 @@ pub struct Sink {
     bell: bool,
     title: bool,
     pwd: bool,
+    /// The screen as last reported.
+    alternate: bool,
 }
 
 impl Sink {
@@ -354,6 +356,7 @@ impl Raw {
             bell: false,
             title: false,
             pwd: false,
+            alternate: false,
         });
         let mut raw = Self {
             term,
@@ -361,6 +364,7 @@ impl Raw {
             sink: NonNull::from(Box::leak(sink)),
         };
         raw.sink_mut().size = raw.size();
+        raw.sink_mut().alternate = raw.alternate_screen();
 
         let sink = raw.sink.as_ptr().cast_const().cast::<c_void>();
         raw.set_pointer(opt::USERDATA, sink)?;
@@ -491,6 +495,13 @@ impl Raw {
             let events = &mut self.sink_mut().events;
             events.retain(|e| !matches!(e, Event::Pwd(_)));
             events.push(Event::Pwd(pwd));
+        }
+        let alternate = self.alternate_screen();
+        let sink = self.sink_mut();
+        if std::mem::replace(&mut sink.alternate, alternate) != alternate {
+            let events = &mut sink.events;
+            events.retain(|e| !matches!(e, Event::AlternateScreen(_)));
+            events.push(Event::AlternateScreen(alternate));
         }
     }
 
