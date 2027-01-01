@@ -236,6 +236,14 @@ mod data {
     pub const TITLE: c_int = 12;
     pub const PWD: c_int = 13;
     pub const SCROLLBACK_ROWS: c_int = 15;
+    pub const COLOR_FOREGROUND: c_int = 18;
+    pub const COLOR_BACKGROUND: c_int = 19;
+    pub const COLOR_CURSOR: c_int = 20;
+    pub const COLOR_PALETTE: c_int = 21;
+    pub const COLOR_FOREGROUND_DEFAULT: c_int = 22;
+    pub const COLOR_BACKGROUND_DEFAULT: c_int = 23;
+    pub const COLOR_CURSOR_DEFAULT: c_int = 24;
+    pub const COLOR_PALETTE_DEFAULT: c_int = 25;
     pub const MEMORY_USAGE: c_int = 42;
 }
 
@@ -547,7 +555,9 @@ impl Raw {
 
     pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
         let selection = self.active_selection()?;
-        self.format_selection(true, extra(true), ptr::from_ref(&selection).cast())
+        let mut text = self.changed_colors();
+        text.extend(self.format_selection(true, extra(true), ptr::from_ref(&selection).cast())?);
+        Ok(text)
     }
 
     pub fn screen_plain(&mut self) -> Result<Vec<u8>, Error> {
@@ -570,9 +580,59 @@ impl Raw {
 
     pub fn format(&mut self, vt: bool) -> Result<Vec<u8>, Error> {
         if vt {
-            return self.format_with_history(extra(true));
+            let mut text = self.changed_colors();
+            text.extend(self.format_with_history(extra(true))?);
+            return Ok(text);
         }
         self.format_selection(false, extra(false), ptr::null())
+    }
+
+    /// OSC 4, 10, 11 and 12 for the colours a program changed. The library
+    /// would write the whole palette, over the colours of whoever draws this.
+    fn changed_colors(&self) -> Vec<u8> {
+        let mut text = Vec::new();
+        let mut set = |which: &str, [r, g, b]: [u8; 3]| {
+            let sequence = format!("\x1b]{which};rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\");
+            text.extend(sequence.into_bytes());
+        };
+        let palette = self.palette(data::COLOR_PALETTE);
+        let defaults = self.palette(data::COLOR_PALETTE_DEFAULT);
+        for (index, (now, default)) in palette.into_iter().zip(defaults).enumerate() {
+            if now != default {
+                set(&format!("4;{index}"), now);
+            }
+        }
+        for (which, now, default) in [
+            ("10", data::COLOR_FOREGROUND, data::COLOR_FOREGROUND_DEFAULT),
+            ("11", data::COLOR_BACKGROUND, data::COLOR_BACKGROUND_DEFAULT),
+            ("12", data::COLOR_CURSOR, data::COLOR_CURSOR_DEFAULT),
+        ] {
+            let now = self.color(now);
+            if let Some(rgb) = now.filter(|_| now != self.color(default)) {
+                set(which, rgb);
+            }
+        }
+        text
+    }
+
+    /// `None` where no colour is configured.
+    fn color(&self, kind: c_int) -> Option<[u8; 3]> {
+        let mut rgb = [0; 3];
+        // SAFETY: `[u8; 3]` matches `GhosttyColorRgb`, the type of `kind`.
+        let code = unsafe {
+            ghostty_terminal_get(self.term.as_ptr(), kind, ptr::from_mut(&mut rgb).cast())
+        };
+        (code == 0).then_some(rgb)
+    }
+
+    fn palette(&self, kind: c_int) -> [[u8; 3]; 256] {
+        let mut palette = [[0; 3]; 256];
+        // SAFETY: the array matches `GhosttyColorRgb[256]`, the type of `kind`.
+        let code = unsafe {
+            ghostty_terminal_get(self.term.as_ptr(), kind, ptr::from_mut(&mut palette).cast())
+        };
+        debug_assert_eq!(code, 0);
+        palette
     }
 
     /// History and screen as VT text. The library leaves out blank rows at the
@@ -708,7 +768,8 @@ impl Raw {
 fn extra(all: bool) -> TerminalExtra {
     TerminalExtra {
         size: size_of::<TerminalExtra>(),
-        palette: all,
+        // `changed_colors` writes what of it is wanted.
+        palette: false,
         modes: all,
         scrolling_region: all,
         tabstops: all,
