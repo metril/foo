@@ -49,6 +49,9 @@ it.each([
   [{ key: "Escape" }, undefined],
   [{ key: "c", ctrlKey: true }, "\x03"],
   [{ key: "d", ctrlKey: true }, "\x04"],
+  // With Caps Lock on.
+  [{ key: "C", ctrlKey: true }, "\x03"],
+  [{ key: "D", ctrlKey: true }, "\x04"],
 ])("closes and clears on %o", (init, byte) => {
   const { input, key, prompt, interrupt, view } = draw();
   input.value = "pw";
@@ -80,4 +83,19 @@ it("keeps the keyboard when the prompt ends mid-typing, until Return", async () 
   act(() => input.form!.requestSubmit());
   await vi.waitFor(() => expect(prompt.open.value).toBeUndefined());
   expect(view.log).toContain("focus");
+});
+
+it("never navigates: the form is a dialog's", () => {
+  const { input } = draw();
+  expect(input.form!.getAttribute("method")).toBe("dialog");
+});
+
+it("takes a held Return for nothing", () => {
+  const { input } = draw();
+  const press = (repeat: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "Enter", repeat, bubbles: true, cancelable: true });
+    act(() => void input.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  expect([press(true), press(false)]).toEqual([true, false]);
 });

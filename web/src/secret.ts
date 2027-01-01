@@ -11,6 +11,8 @@ const QUIET_MS = 250;
 const STOPPED = "The program stopped asking. Nothing was sent.";
 const SESSION_ENDED = "The session ended. Nothing was sent.";
 const LOST = "The connection was lost. Nothing was sent.";
+const START_AGAIN = "Start again: what you had typed was cleared.";
+const SENT = "The password was sent. What you typed after it was not.";
 const NOT_SENT: Record<string, string> = {
   secret_ended: STOPPED,
   secret_invalid: "Nothing was sent: it's empty, too long or has control characters.",
@@ -24,13 +26,30 @@ const encoder = new TextEncoder();
 
 /** What the field on screen knows. */
 export interface Field {
+  /** Whether the keyboard is in the field. */
+  focused(): boolean;
   /** Whether the keyboard is the field's to give back. */
   held(): boolean;
   filled(): boolean;
   clear(): void;
 }
 
-export const NO_FIELD: Field = { held: () => false, filled: () => false, clear: () => {} };
+export const NO_FIELD: Field = { focused: () => false, held: () => false, filled: () => false, clear: () => {} };
+
+/**
+ * The field's one state. `over`: its prompt is over or its line has gone, and it
+ * stays only to hold the keyboard: what is typed into it goes nowhere.
+ *
+ *              closed    asking       sending      over       byHand
+ * new prompt   asking    -            asking       asking     asking
+ * its end      -         over/closed  (the reply)  over       over/closed
+ * Return       -         sending      -            closed     closed, sent
+ * Done         -         -            closed/over  over       -
+ * Esc ^C ^D    -         closed       closed       closed     closed
+ *
+ * A field ends as `over` if it has the keyboard or holds text, else closed.
+ */
+type State = "closed" | "asking" | "sending" | "over" | "byHand";
 
 export class SecretPrompt {
   readonly open = signal<"checked" | "unchecked" | undefined>(undefined);
@@ -39,20 +58,18 @@ export class SecretPrompt {
   takes = false;
   field = NO_FIELD;
 
-  /**
-   * The field's prompt is over, and it stays only to hold the keyboard: what is
-   * typed into it goes nowhere, and Return or Esc closes it.
-   */
-  private over = false;
-  private live = false;
+  private state: State = "closed";
   /** The pane asks, and can be answered with a check. */
   private asking = false;
+  /** What the pane last said, which may be older than the screen. */
+  private said = false;
   /** Something was typed since the last Return. */
   private dirty = false;
   /** This prompt got its line: output may bring another that no event announces. */
   private answered = false;
-  private sending = false;
-  /** Counts closings: a reply for an earlier field is ignored. */
+  /** Text was cleared from the field, which its next prompt says. */
+  private cleared = false;
+  /** Counts the fields: a reply for an earlier one is ignored. */
   private turn = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private readonly stop: () => void;
@@ -80,7 +97,7 @@ export class SecretPrompt {
 
   /** The terminal has processed output. */
   printed(): void {
-    if (!this.answered || this.open.peek()) return;
+    if (!this.answered || (this.state !== "closed" && this.state !== "over")) return;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.offer(), QUIET_MS);
   }
@@ -88,38 +105,41 @@ export class SecretPrompt {
   openByHand(): void {
     if (this.pane.state.peek() !== "live") return;
     this.takes = true;
-    this.open.value ??= this.asking ? "checked" : "unchecked";
+    if (this.state === "closed") this.to(this.asking ? "asking" : "byHand");
   }
 
   async submit(value: string): Promise<void> {
-    const kind = this.open.peek();
-    if (!kind) return;
-    if (this.over) return this.close(true);
-    if (this.sending) return;
+    if (this.state === "closed" || this.state === "sending") return;
+    if (this.state === "over") return this.close(true);
     const text = value.endsWith("\n") ? value.slice(0, -1) : value;
     this.note.value = "";
-    if (kind === "unchecked") {
+    if (this.state === "byHand") {
       if (this.pane.state.peek() !== "live") return void (this.note.value = NOT_SENT.offline!);
       this.dirty = false;
       this.pane.input(encoder.encode(`${text}\r`));
       return this.close();
     }
     const turn = this.turn;
-    this.sending = this.answered = true;
+    this.to("sending");
+    this.answered = true;
     this.dirty = false;
     try {
       const request = this.pane.secret(encoder.encode(text));
       if (!request) throw new FooError("offline");
       await request;
-      if (turn === this.turn) this.close();
+      if (turn !== this.turn) return;
+      // Typed on, or the field has since lost its prompt: it keeps the keyboard.
+      if ((this.state as State) === "over" || this.field.filled()) this.keep(SENT);
+      else this.close();
     } catch (error) {
       if (turn !== this.turn) return;
-      this.sending = this.answered = false;
+      this.answered = false;
       const code = error instanceof FooError ? error.code : "closed";
       const why = NOT_SENT[code] ?? `Nothing was sent: ${code}.`;
-      // No prompt is left to answer.
-      if (code === "secret_ended" || code === "closed") this.keep(why);
-      else this.note.value = why;
+      // With no prompt left to answer, it only waits to be dismissed.
+      if ((this.state as State) === "over" || code === "secret_ended" || code === "closed") return this.keep(why);
+      this.to("asking");
+      this.note.value = why;
     }
   }
 
@@ -128,11 +148,13 @@ export class SecretPrompt {
     this.close(true);
   }
 
-  /** Ctrl-C or Ctrl-D, which are the program's. */
+  /** Ctrl-C or Ctrl-D: the program's, unless the field's prompt is over. */
   interrupt(byte: "\x03" | "\x04"): void {
-    this.dirty = false;
-    if (this.asking) this.answered = true;
-    if (this.pane.state.peek() === "live") this.pane.input(encoder.encode(byte));
+    if (this.state !== "over") {
+      this.dirty = false;
+      if (this.asking) this.answered = true;
+      if (this.pane.state.peek() === "live") this.pane.input(encoder.encode(byte));
+    }
     this.close(true);
   }
 
@@ -142,40 +164,37 @@ export class SecretPrompt {
   }
 
   private changed(state: PaneStream["state"]["value"], asks: boolean): void {
-    // Between detached and back on screen.
-    if (state === "attaching") return;
-    if (state !== "live") {
-      const was = this.live;
-      this.live = this.asking = this.answered = false;
-      if (state === "ended") this.lose(SESSION_ENDED);
-      else if (was) this.lose(LOST);
-      return;
+    const news = asks !== this.said;
+    this.said = asks;
+    if (state === "offline" || state === "ended") {
+      this.asking = this.answered = false;
+      return this.lose(state === "ended" ? SESSION_ENDED : LOST);
     }
-    this.live = true;
+    // Between detached and back on screen only news counts, and opens nothing.
+    if (state === "attaching" && (!news || (asks && this.state === "closed"))) return;
     if (asks === this.asking) return;
     this.asking = asks;
     if (asks) return this.offer();
     this.answered = false;
-    // The answer to a send says what happened; a field opened by hand is the person's.
-    if (!this.sending && this.open.peek() === "checked") this.lose(STOPPED);
+    // The answer to a send says what happened.
+    if (this.state !== "sending") this.lose(STOPPED);
   }
 
-  /**
-   * The prompt, the pane or the connection is gone. An empty field closes; one
-   * being typed into stays, so that the rest reaches no program.
-   */
+  /** The prompt, the pane or the connection is gone. */
   private lose(why: string): void {
-    if (!this.open.peek()) return;
-    if (this.over) {
+    if (this.state === "closed") return;
+    if (this.state === "over") {
       if (why === SESSION_ENDED && this.note.peek() === STOPPED) this.note.value = why;
-    } else if (this.field.filled()) this.keep(why);
-    // A send cut off by the connection says for itself what became of it.
-    else if (why !== LOST || !this.sending) this.close();
+    } else if (why === LOST && this.state === "sending" && !this.field.filled()) {
+      // The send, cut off, says for itself what became of it.
+    } else if (this.field.filled() || this.field.focused()) this.keep(why);
+    // Only the person gives the keyboard back to a terminal.
+    else this.close(false);
   }
 
   private keep(why: string): void {
-    this.field.clear();
-    this.over = this.pane.holding = true;
+    this.empty();
+    this.to("over");
     this.note.value = why;
   }
 
@@ -183,23 +202,35 @@ export class SecretPrompt {
   private offer(): void {
     if (!this.asking) return;
     this.answered = false;
-    if (this.over) {
-      // Nothing begun for the old prompt may go to this one.
-      this.field.clear();
-      this.over = this.pane.holding = false;
+    if (this.state === "closed") {
+      if (this.dirty) return;
+      this.takes = this.pane.hasKeyboard();
       this.note.value = "";
-      this.open.value = "checked";
-      return;
+      return this.to("asking");
     }
-    if (this.dirty) return;
-    this.note.value = "";
-    if (this.open.peek()) return;
-    this.takes = this.pane.hasKeyboard();
-    this.open.value = "checked";
+    // Nothing begun in this field may go to the new prompt.
+    this.empty();
+    this.turn++;
+    this.to("asking");
+    this.note.value = this.cleared ? START_AGAIN : "";
+    this.cleared = false;
+  }
+
+  private empty(): void {
+    this.cleared ||= this.field.filled();
+    this.field.clear();
+  }
+
+  private to(state: State): void {
+    this.state = state;
+    this.pane.holding = state === "over";
+    if (state === "closed") this.open.value = undefined;
+    else if (state === "asking") this.open.value = "checked";
+    else if (state === "byHand") this.open.value = "unchecked";
   }
 
   private close(refocus = this.field.held()): void {
-    if (!this.open.peek()) return;
+    if (this.state === "closed") return;
     this.shut();
     if (refocus) this.pane.focus();
     this.pane.released?.();
@@ -208,8 +239,8 @@ export class SecretPrompt {
   private shut(): void {
     clearTimeout(this.timer);
     this.turn++;
-    this.sending = this.over = this.pane.holding = false;
-    this.open.value = undefined;
+    this.cleared = false;
+    this.to("closed");
     this.note.value = "";
   }
 }

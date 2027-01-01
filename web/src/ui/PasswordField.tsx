@@ -55,9 +55,11 @@ function Field({ prompt, pane, who, moves, anchor, label }: Props & { label: str
   useLayoutEffect(() => {
     const value = input.current!;
     const field = form.current!;
+    const focused = () => field.contains(document.activeElement);
     prompt.field = {
+      focused,
       // On the page's body, nothing else has the keyboard.
-      held: () => field.contains(document.activeElement) || document.activeElement === document.body,
+      held: () => focused() || document.activeElement === document.body,
       filled: () => value.value !== "",
       clear: () => void (value.value = ""),
     };
@@ -78,17 +80,22 @@ function Field({ prompt, pane, who, moves, anchor, label }: Props & { label: str
     void prompt.submit(value);
   };
   const key = (event: KeyboardEvent) => {
+    // A Return still held from before the field is no answer.
+    if (event.key === "Enter" && event.repeat) return event.preventDefault();
     const control = event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey;
+    // In either case, as Caps Lock leaves them.
+    const letter = control ? event.key.toLowerCase() : "";
     if (event.key === "Escape" && !event.isComposing) prompt.cancel();
-    else if (control && event.key === "c") prompt.interrupt("\x03");
-    else if (control && event.key === "d") prompt.interrupt("\x04");
+    else if (letter === "c") prompt.interrupt("\x03");
+    else if (letter === "d") prompt.interrupt("\x04");
     else return;
     event.preventDefault();
     input.current!.value = "";
   };
 
   return (
-    <form class="ask" ref={form} onSubmit={submit} onKeyDown={key}>
+    // A `dialog` form: a submit that skips the handler goes nowhere.
+    <form class="ask" method="dialog" ref={form} onSubmit={submit} onKeyDown={key}>
       <div class="who">
         <label for="secret-password">Password for</label>
         <input id="secret-username" name="username" autocomplete="username" aria-label="User name" value={who} readOnly tabIndex={-1} />

@@ -31,6 +31,7 @@ it("says how to get a link, and asks for a password only when the host has one",
   act(() => void (link.passwordOffered.value = true));
   expect(document.body.textContent).toContain("Run foo web link on the host and open the link, or use the password.");
   expect(field("username").value).toBe("foo");
+  expect(document.querySelector("form")!.getAttribute("method")).toBe("dialog");
   field("current-password").value = "secret words";
   act(() => void document.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true })));
   expect(link.login).toHaveBeenCalledWith("secret words");

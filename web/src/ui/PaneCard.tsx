@@ -35,6 +35,8 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
     let made: PaneStream | undefined;
     let prompt: SecretPrompt | undefined;
     let gone = false;
+    // The terminal's focus-out was kept from the program, so its return is too.
+    let unheard = false;
     void terminals.loadFont().then(() => {
       if (gone) return;
       const view = terminals.createView(ref.current!, {
@@ -52,7 +54,10 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
         },
         moved: () => moves.value++,
         // Losing the keyboard to the password field is not leaving the pane.
-        focus: (focused, report) => made?.focused(focused, prompt?.open.peek() ? undefined : report),
+        focus: (focused, report) => {
+          if (!focused) unheard = !!prompt?.open.peek();
+          made?.focused(focused, unheard ? undefined : report);
+        },
       });
       made = new PaneStream(info.pane, view);
       sessions.open(made);
@@ -63,6 +68,7 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
     // Taken before the terminal sees it, as the window's shortcuts are.
     const key = (event: KeyboardEvent) => {
       if (event.code !== "KeyP" || !event.shiftKey || !event.altKey || event.ctrlKey || event.metaKey) return;
+      if (document.querySelector("dialog, [role=menu]")) return;
       event.preventDefault();
       event.stopPropagation();
       prompt?.openByHand();

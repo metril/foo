@@ -7,6 +7,7 @@ import type { PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
 import type { PaneStream } from "../pane.ts";
 import type { Sessions } from "../sessions.ts";
+import type { ViewEvents } from "../term/view.ts";
 import { FakeView } from "../testing.ts";
 import { App } from "./App.tsx";
 
@@ -33,13 +34,14 @@ function fake(...panes: PaneInfo[]) {
     close: vi.fn(),
   };
   const views: FakeView[] = [];
+  const events: ViewEvents[] = [];
   const terminals = {
-    createView: () => (views.push(new FakeView()), views.at(-1)!),
+    createView: (_: HTMLElement, on: ViewEvents) => (events.push(on), views.push(new FakeView()), views.at(-1)!),
     loadFont: () => Promise.resolve(),
   };
   const draw = () =>
     act(() => render(<App link={link as unknown as Link} sessions={sessions as unknown as Sessions} terminals={terminals} />, document.body));
-  return { link, sessions, views, draw };
+  return { link, sessions, views, events, draw };
 }
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".row")];
@@ -183,4 +185,46 @@ it("keeps an ended session's pane while its field holds typing", async () => {
     sessions.list.value = [pane(2)];
   });
   expect($(".pane h2").textContent).toBe("done");
+});
+
+/** The shown session, on screen, with its stream and what its terminal says. */
+async function onScreen() {
+  const all = fake(pane(1, { canCheckSecret: true }));
+  all.draw();
+  await vi.waitFor(() => expect(all.sessions.open).toHaveBeenCalled());
+  const stream = all.sessions.open.mock.calls[0]![0] as PaneStream;
+  act(() => void (stream.state.value = "live"));
+  const chord = () => key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
+  return { ...all, stream, chord };
+}
+
+it("tells the program of no return to a terminal it never heard was left", async () => {
+  const { stream, events, chord } = await onScreen();
+  const focused = vi.spyOn(stream, "focused").mockImplementation(() => {});
+  const [out, back] = [new Uint8Array([1]), new Uint8Array([2])];
+  chord();
+  events[0]!.focus(false, out);
+  key($("#secret-password"), { key: "Escape" });
+  events[0]!.focus(true, back);
+  events[0]!.focus(false, out);
+  events[0]!.focus(true, back);
+  expect(focused.mock.calls).toEqual([
+    [false, undefined],
+    [true, undefined],
+    [false, out],
+    [true, back],
+  ]);
+});
+
+it("leaves ⇧⌥P alone while a menu or a dialog is open", async () => {
+  const { chord } = await onScreen();
+  key(rows()[0]!, { key: "F10", shiftKey: true });
+  chord();
+  expect($(".ask")).toBeNull();
+  act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
+  chord();
+  expect($(".ask")).toBeNull();
+  act(() => $<HTMLButtonElement>("dialog button:not(.primary)").click());
+  chord();
+  expect($(".ask")).not.toBeNull();
 });

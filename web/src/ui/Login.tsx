@@ -34,7 +34,7 @@ export function Login({ link }: { link: Link }) {
             {link.passwordOffered.value ? ", or use the password." : "."}
           </p>
           {link.passwordOffered.value && (
-            <form onSubmit={submit}>
+            <form method="dialog" onSubmit={submit}>
               <label>
                 User name
                 <input name="username" autocomplete="username" defaultValue={host ? `${host.user}@${host.name}` : "foo"} />

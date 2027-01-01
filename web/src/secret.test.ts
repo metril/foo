@@ -21,7 +21,7 @@ const ENDED = "The program stopped asking. Nothing was sent.";
 
 /** A field on screen with the keyboard, and what is typed into it. */
 function holding(prompt: SecretPrompt, text = "") {
-  const field = { text, held: () => true, filled: () => field.text !== "", clear: () => void (field.text = "") };
+  const field = { text, focused: () => false, held: () => true, filled: () => field.text !== "", clear: () => void (field.text = "") };
   prompt.field = field;
   return field;
 }
@@ -320,13 +320,14 @@ it("closes a kept field on Esc, and on Ctrl-C, which reaches only a live pane", 
     dismiss();
     expect(s.prompt.open.value).toBeUndefined();
   }
-  expect(s.inputs()).toEqual(["\x03"]);
+  // Its prompt is over: they only close it.
+  expect(s.inputs()).toEqual([]);
   expect(released).toHaveBeenCalledTimes(2);
   s.asks(true);
   holding(s.prompt, "half");
   s.pane.offline();
   s.prompt.interrupt("\x04");
-  expect([s.prompt.open.value, s.inputs()]).toEqual([undefined, ["\x03"]]);
+  expect([s.prompt.open.value, s.inputs()]).toEqual([undefined, []]);
 });
 
 it("starts a kept field afresh when the program asks again, sending none of the old text", async () => {
@@ -336,7 +337,7 @@ it("starts a kept field afresh when the program asks again, sending none of the 
   s.asks(false);
   field.text = "more of the first";
   s.asks(true);
-  expect([field.text, s.prompt.note.value, s.prompt.open.value, s.pane.holding]).toEqual(["", "", "checked", false]);
+  expect([field.text, s.prompt.note.value, s.prompt.open.value, s.pane.holding]).toEqual(["", AGAIN, "checked", false]);
   void s.prompt.submit("second");
   expect(s.secrets()).toEqual(["second"]);
 });
@@ -377,3 +378,87 @@ it("says the session ended when that follows the prompt's end", async () => {
 });
 
 type Shown = Awaited<ReturnType<typeof shown>>;
+
+const AGAIN = "Start again: what you had typed was cleared.";
+const SENT = "The password was sent. What you typed after it was not.";
+
+it.each([
+  ["the prompt ends", STOPPED, (s: Shown) => s.asks(false)],
+  ["the pane ends", GONE, (s: Shown) => s.pane.ended()],
+  ["the connection is lost", LOST, (s: Shown) => s.pane.offline()],
+])("keeps an empty field that has the keyboard when %s", async (_, why, lose) => {
+  const s = await shown();
+  s.asks(true);
+  holding(s.prompt).focused = () => true;
+  lose(s);
+  expect([s.prompt.open.value, s.prompt.note.value, s.focuses()]).toEqual(["checked", why, 0]);
+  s.prompt.cancel();
+  expect([s.prompt.open.value, s.focuses()]).toEqual([undefined, 1]);
+});
+
+it("turns a field opened by hand into a checked one when a prompt arrives", async () => {
+  const s = await shown();
+  s.prompt.openByHand();
+  const field = holding(s.prompt, "half");
+  field.focused = () => true;
+  s.asks(true);
+  expect([s.prompt.open.value, field.text, s.prompt.note.value]).toEqual(["checked", "", AGAIN]);
+  void s.prompt.submit("pw");
+  expect([s.secrets(), s.inputs()]).toEqual([["pw"], []]);
+});
+
+it("ends a field opened by hand with the prompt that arrived under it, as any checked one", async () => {
+  const s = await shown();
+  s.prompt.openByHand();
+  const field = holding(s.prompt);
+  s.asks(true);
+  expect([s.prompt.open.value, s.prompt.note.value]).toEqual(["checked", ""]);
+  field.text = "half";
+  s.asks(false);
+  expect([field.text, s.prompt.note.value, s.pane.holding]).toEqual(["", STOPPED, true]);
+  await s.prompt.submit("more");
+  expect([s.prompt.open.value, s.secrets(), s.inputs()]).toEqual([undefined, [], []]);
+});
+
+it("keeps a field typed into after the send, and gives it to the next prompt", async () => {
+  const s = await shown();
+  s.asks(true);
+  const field = holding(s.prompt);
+  void s.prompt.submit("one");
+  field.text = "typed ahead";
+  s.done();
+  await vi.waitFor(() => expect(s.prompt.note.value).toBe(SENT));
+  expect([field.text, s.prompt.open.value, s.focuses()]).toEqual(["", "checked", 0]);
+  // A second prompt that no event announces.
+  field.text = "more";
+  vi.useFakeTimers();
+  s.prompt.printed();
+  await vi.advanceTimersByTimeAsync(300);
+  expect([field.text, s.prompt.note.value]).toEqual(["", AGAIN]);
+  void s.prompt.submit("two");
+  expect(s.secrets()).toEqual(["one", "two"]);
+});
+
+it("says the password was sent when Done follows the session's end", async () => {
+  const s = await shown();
+  s.asks(true);
+  holding(s.prompt).focused = () => true;
+  void s.prompt.submit("pw");
+  s.pane.ended();
+  s.done();
+  await vi.waitFor(() => expect(s.prompt.note.value).toBe(SENT));
+  expect(s.prompt.open.value).toBe("checked");
+});
+
+it.each([
+  ["ends", [false], STOPPED, ""],
+  ["is replaced", [false, true], AGAIN, ""],
+])("clears the old text when the prompt %s while attaching", async (_, events, note, text) => {
+  const s = await shown();
+  s.asks(true);
+  const field = holding(s.prompt, "half");
+  s.pane.attach(s.server.client);
+  expect([s.pane.state.value, field.text]).toEqual(["attaching", "half"]);
+  for (const asked of events) s.asks(asked);
+  expect([field.text, s.prompt.note.value]).toEqual([text, note]);
+});
