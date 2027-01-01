@@ -14,6 +14,10 @@ export function swallowQueries(parser: IParser): void {
   for (const id of CSI) parser.registerCsiHandler(id, done);
   parser.registerDcsHandler({ intermediates: "$", final: "q" }, done);
   parser.registerDcsHandler({ intermediates: "+", final: "q" }, done);
-  // Colours: setting one is shown, asking for it is not answered.
-  for (const osc of [4, 10, 11, 12]) parser.registerOscHandler(osc, (data) => data.split(";").includes("?"));
+  // Colours: one that only asks is swallowed. One that also sets is left to
+  // xterm.js, and its answer dropped as it comes (reports.ts).
+  const asks = (spec: string) => spec === "?";
+  // OSC 4 is pairs of an index and a colour; 10 to 12 are colours.
+  parser.registerOscHandler(4, (data) => data.split(";").filter((_, i) => i % 2).every(asks));
+  for (const osc of [10, 11, 12]) parser.registerOscHandler(osc, (data) => data.split(";").every(asks));
 }

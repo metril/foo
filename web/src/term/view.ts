@@ -24,4 +24,12 @@ export interface TerminalView {
   dispose(): void;
 }
 
-export type CreateView = (el: HTMLElement, on: { input(bytes: Uint8Array): void; resize(): void }) => TerminalView;
+export interface ViewEvents {
+  /** Typed or pasted; never something the terminal says on its own. */
+  input(bytes: Uint8Array): void;
+  resize(): void;
+  /** The terminal gained or lost the focus; `report` if the program asked to hear. */
+  focus(focused: boolean, report?: Uint8Array): void;
+}
+
+export type CreateView = (el: HTMLElement, on: ViewEvents) => TerminalView;

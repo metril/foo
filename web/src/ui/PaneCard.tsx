@@ -33,6 +33,7 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
       const view = terminals.createView(ref.current!, {
         input: (bytes) => made?.input(bytes),
         resize: () => made?.fit(),
+        focus: (focused, report) => made?.focused(focused, report),
       });
       made = new PaneStream(info.pane, view);
       sessions.open(made);
@@ -57,7 +58,7 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
         <h2>{name}</h2>
         <span class="folder">{folder(info.cwd, host?.user ?? "")}</span>
       </header>
-      <div class={`term ${stream?.state.value ?? ""}`} onFocusIn={() => stream?.activate()}>
+      <div class={`term ${stream?.state.value ?? ""}`}>
         <div ref={ref} />
       </div>
     </section>

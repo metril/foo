@@ -90,6 +90,31 @@ it("a 9 s glance elsewhere sends nothing", async () => {
   expect(server.sent).toHaveLength(before);
 });
 
+it("a short glance away and back with the terminal focused sends nothing", async () => {
+  const { sessions, server, list } = setup();
+  list(1);
+  const { stream } = await live(sessions, server);
+  const before = server.sent.length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(9_999);
+  dispatchEvent(new Event("focus"));
+  stream.focused(true);
+  show(false);
+  await vi.advanceTimersByTimeAsync(9_000);
+  show(true);
+  stream.focused(true);
+  expect(server.sent).toHaveLength(before);
+
+  // After longer, another client may have taken over.
+  dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(server.sent).toHaveLength(before);
+  dispatchEvent(new Event("focus"));
+  stream.focused(true);
+  expect(server.all("focus")).toHaveLength(1);
+});
+
 it("keeps the screen while the connection is down, and attaches on the next one", async () => {
   const { sessions, server, link, list } = setup();
   list(1);
@@ -183,6 +208,41 @@ it("does not create a session long after the server failed to start", () => {
   link.serverUp.value = false;
   void sessions.create();
   link.error.value = "no room";
+
+  const next = connection(sessions.events);
+  link.client.value = next.client;
+  next.say({ case: "listReply", value: { panes: [] } }, next.all("list")[0]!.id);
+  expect(next.all("create")).toEqual([]);
+});
+
+it("says why a session could not be started or ended", async () => {
+  const { sessions, server, link, list } = setup();
+  list(1);
+  const refuse = (id: number, message: string) => server.say({ case: "error", value: { code: "spawn_failed", message } }, id);
+  const created = sessions.create();
+  refuse(server.all("create")[0]!.id, "too many panes");
+  await created;
+  expect(link.error.value).toBe("Couldn't start a session: too many panes");
+  const ended = sessions.end(1);
+  expect(link.error.value).toBe("");
+  refuse(server.all("kill")[0]!.id, "no such pane");
+  await ended;
+  expect(link.error.value).toBe("Couldn't end the session: no such pane");
+  // A request cut off by the connection is no news.
+  link.error.value = "";
+  const cut = sessions.create();
+  server.client.close();
+  await cut;
+  expect(link.error.value).toBe("");
+});
+
+it("drops a session still wanted when the host goes out of reach", () => {
+  const { sessions, link } = setup();
+  link.client.value = undefined;
+  link.serverUp.value = false;
+  void sessions.create();
+  link.state.value = "offline";
+  link.state.value = "online";
 
   const next = connection(sessions.events);
   link.client.value = next.client;

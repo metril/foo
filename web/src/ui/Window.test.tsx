@@ -111,6 +111,42 @@ it("ends a session from the row's menu, asking first", () => {
   expect($("dialog")).toBeNull();
 });
 
+it("keeps a menu inside the window", () => {
+  const { draw } = fake(pane(1));
+  draw();
+  vi.spyOn(HTMLDivElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 180, height: 40 } as DOMRect);
+  const at = { bubbles: true, cancelable: true, clientX: innerWidth - 5, clientY: innerHeight - 5 };
+  act(() => void rows()[0]!.dispatchEvent(new MouseEvent("contextmenu", at)));
+  const menu = $('[role="menu"]');
+  expect([menu.style.left, menu.style.top]).toEqual([`${innerWidth - 188}px`, `${innerHeight - 48}px`]);
+  vi.restoreAllMocks();
+});
+
+it("takes a held shortcut once", () => {
+  const { draw, sessions } = fake(pane(1));
+  draw();
+  key(document.body, { code: "KeyN", altKey: true, shiftKey: true });
+  key(document.body, { code: "KeyN", altKey: true, shiftKey: true, repeat: true });
+  expect(sessions.create).toHaveBeenCalledOnce();
+});
+
+it("puts the focus on a neighbouring row after ending a session", () => {
+  const { draw, sessions } = fake(pane(1), pane(2), pane(3));
+  draw();
+  const end = (row: number) => {
+    rows()[row]!.focus();
+    key(rows()[row]!, { key: "F10", shiftKey: true });
+    act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
+    act(() => $<HTMLButtonElement>("dialog .primary").click());
+  };
+  end(1);
+  expect(document.activeElement).toBe(rows()[2]);
+  act(() => void (sessions.list.value = [pane(1), pane(3)]));
+  expect(document.activeElement).toBe(rows()[1]);
+  end(1);
+  expect(document.activeElement).toBe(rows()[0]);
+});
+
 it("has Log out in the host block's menu", () => {
   const { draw, link } = fake();
   draw();

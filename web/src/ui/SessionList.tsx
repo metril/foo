@@ -7,18 +7,26 @@ import { Icon, programIcon } from "./icons.tsx";
 import { useMenu } from "./Menu.tsx";
 import { folder, sessionName } from "./names.ts";
 
-function EndDialog({ name, end, cancel }: { name: string; end(): void; cancel(): void }) {
+interface EndProps {
+  name: string;
+  /** Returns what takes the focus, the row that had it being about to go. */
+  end(): HTMLElement | undefined;
+  cancel(): void;
+}
+
+function EndDialog({ name, end, cancel }: EndProps) {
+  const next = useRef<HTMLElement | undefined>(undefined);
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const from = document.activeElement as HTMLElement | null;
     ref.current!.showModal();
-    return () => from?.focus();
+    return () => (next.current ?? from)?.focus();
   }, []);
   return (
     <dialog class="card" ref={ref} onClose={cancel} aria-labelledby="end-question">
       <p id="end-question">End {name}? The program in it will be closed.</p>
       <div class="actions">
-        <button class="primary" onClick={end}>End</button>
+        <button class="primary" onClick={() => (next.current = end())}>End</button>
         <button onClick={cancel} autofocus>Cancel</button>
       </div>
     </dialog>
@@ -70,8 +78,11 @@ export function SessionList({ link, sessions }: { link: Link; sessions: Sessions
         <EndDialog
           name={sessionName(ending)}
           end={() => {
+            const rows = [...document.querySelectorAll<HTMLElement>(".row")];
+            const at = sessions.list.value.findIndex((p) => p.pane === ending.pane);
             void sessions.end(ending.pane);
             setEnding(undefined);
+            return rows[at + 1] ?? rows[at - 1];
           }}
           cancel={() => setEnding(undefined)}
         />

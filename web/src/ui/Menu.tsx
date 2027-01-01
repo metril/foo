@@ -1,6 +1,8 @@
 // The context menu of a session row and of a host block.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
+const MARGIN = 8;
+
 export interface MenuItem {
   label: string;
   run(): void;
@@ -44,7 +46,12 @@ export function useMenu() {
 function Menu({ x, y, items, close }: Open & { close(): void }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    ref.current!.querySelector("button")!.focus();
+    // Opened near an edge, it moves to stay inside the window.
+    const menu = ref.current!;
+    const box = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(0, Math.min(x, innerWidth - box.width - MARGIN))}px`;
+    menu.style.top = `${Math.max(0, Math.min(y, innerHeight - box.height - MARGIN))}px`;
+    menu.querySelector("button")!.focus();
     const outside = (event: PointerEvent) => {
       if (!ref.current!.contains(event.target as Node)) close();
     };

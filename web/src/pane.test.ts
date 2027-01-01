@@ -174,6 +174,45 @@ it("sends focus and its size only when it has to", async () => {
   expect(types()).toEqual(["a", "resize", "b", "focus", "c", "d", "focus"]);
 });
 
+it("a size of its own that is behind the latest does not make it another's", async () => {
+  const { view, stream, connect } = pane();
+  const server = await connect();
+  const resize = (cols: number) => {
+    view.fits = { ...view.fits, cols };
+    stream.fit();
+    frame();
+  };
+  // The layout changed twice before the server answered the attach.
+  resize(90);
+  resize(100);
+  server.attached(Attached_Mode.REPLAY, 0n);
+  stream.resized(90, 24);
+  stream.activate();
+  stream.resized(100, 24);
+  stream.activate();
+  expect(server.all("focus")).toEqual([]);
+  // A size this page has seen come back, and then another client's.
+  stream.resized(90, 24);
+  stream.activate();
+  expect(server.all("focus")).toHaveLength(1);
+});
+
+it("forwards a focus report only while this page is the one in use", async () => {
+  const { stream, connect } = pane();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n);
+  const report = new TextEncoder().encode("\x1b[O");
+  const inputs = () => server.sent.flatMap((m) => ("input" in m ? [m.input] : []));
+  stream.focused(false, report);
+  stream.away();
+  stream.focused(false, report);
+  expect(inputs()).toEqual(["\x1b[O"]);
+  expect(server.all("focus")).toEqual([]);
+  // The person coming back takes the pane; then the program is told.
+  stream.focused(true, new TextEncoder().encode("\x1b[I"));
+  expect(server.sent.slice(2).map((m) => ("input" in m ? m.input : m.body.case))).toEqual(["focus", "\x1b[I"]);
+});
+
 it("detaches, and closes its terminal, when it is done with", async () => {
   const { view, stream, connect } = pane();
   const server = await connect();

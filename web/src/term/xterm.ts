@@ -1,12 +1,13 @@
 // The terminal view on xterm.js: WebGL where it works, the server's widths for
 // emoji, and no answers of its own.
 import { FitAddon } from "@xterm/addon-fit";
-import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { swallowQueries } from "./queries.ts";
+import { FOCUS_IN, FOCUS_OUT, isReport } from "./reports.ts";
 import type { CreateView, TerminalView } from "./view.ts";
+import { useServerWidths } from "./widths.ts";
 
 const FONT_SIZE = 12.5;
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -17,7 +18,7 @@ export async function loadFont(): Promise<void> {
 }
 
 /** Links from programs: web addresses only, and never by a plain click. */
-function openLink(event: MouseEvent, uri: string): void {
+export function openLink(event: MouseEvent, uri: string): void {
   if ((event.ctrlKey || event.metaKey) && /^https?:\/\//i.test(uri)) window.open(uri, "_blank", "noopener,noreferrer");
 }
 
@@ -39,8 +40,7 @@ export const createView: CreateView = (el, on) => {
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  term.loadAddon(new Unicode11Addon());
-  term.unicode.activeVersion = "11";
+  const widths = useServerWidths(term);
   swallowQueries(term.parser);
   term.open(el);
   try {
@@ -63,7 +63,22 @@ export const createView: CreateView = (el, on) => {
   });
 
   const encoder = new TextEncoder();
-  term.onData((data) => on.input(encoder.encode(data)));
+  // Pasted text goes out even if it looks like a report.
+  let pasted: string | undefined;
+  el.addEventListener("paste", (event) => (pasted = event.clipboardData?.getData("text/plain")), true);
+  term.onData((data) => {
+    if (isReport(data) && data !== pasted) return;
+    pasted = undefined;
+    on.input(encoder.encode(data));
+  });
+  // xterm.js's own focus reports are dropped above, as it also makes them while
+  // reading output; these are made when the focus really moves.
+  const focus = (focused: boolean) => () => {
+    const report = term.modes.sendFocusMode ? encoder.encode(focused ? FOCUS_IN : FOCUS_OUT) : undefined;
+    on.focus(focused, report);
+  };
+  term.textarea!.addEventListener("focus", focus(true));
+  term.textarea!.addEventListener("blur", focus(false));
   term.onBinary((data) => on.input(Uint8Array.from(data, (c) => c.charCodeAt(0))));
 
   const screen = el.querySelector<HTMLElement>(".xterm-screen")!;
@@ -82,15 +97,21 @@ export const createView: CreateView = (el, on) => {
   light.addEventListener("change", recolor);
 
   const write = (bytes: Uint8Array) => new Promise<void>((done) => term.write(bytes, done));
+  /** Also what programs changed: the mode for clusters, and the colours. */
+  const reset = () => {
+    term.reset();
+    widths.reset();
+    recolor();
+  };
   return {
     size,
     setSize: (cols, rows) => term.resize(cols, rows),
     write,
     restore: (bytes) => {
-      term.reset();
+      reset();
       return write(bytes);
     },
-    reset: () => term.reset(),
+    reset,
     focus: () => term.focus(),
     cursor: () => {
       const { width, height } = cell();

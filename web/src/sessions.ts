@@ -5,10 +5,10 @@ import { effect, signal, untracked } from "@preact/signals";
 import { CreateSchema, type Event, KillSchema, ListSchema, type PaneInfo } from "./gen/foo_pb.ts";
 import type { Link } from "./link/link.ts";
 import type { PaneStream } from "./pane.ts";
-import type { ClientEvents, FooClient } from "./wire/client.ts";
+import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 
-/** Hidden this long, the page stops streaming. */
-const HIDDEN_MS = 10_000;
+/** Hidden this long, the page stops streaming; away this long, another may have taken over. */
+const AWAY_MS = 10_000;
 const SHOWN = "foo.shown";
 
 export type Followed = Pick<Link, "client" | "serverUp" | "state" | "error" | "startServer">;
@@ -35,14 +35,17 @@ export class Sessions {
   /** Detached because the page is hidden. */
   private parked = false;
   private hiding?: ReturnType<typeof setTimeout>;
+  private leaving?: ReturnType<typeof setTimeout>;
 
   /** Follows the connection and the page; returns how to stop. */
   follow(link: Followed): () => void {
     this.link = link;
     const visibility = () => this.visibility();
-    const blur = () => this.stream?.away();
+    const blur = () => (this.leaving = setTimeout(() => this.stream?.away(), AWAY_MS));
+    const focus = () => clearTimeout(this.leaving);
     document.addEventListener("visibilitychange", visibility);
     addEventListener("blur", blur);
+    addEventListener("focus", focus);
     if (document.hidden) visibility();
     const stops = [
       effect(() => {
@@ -51,6 +54,8 @@ export class Sessions {
       }),
       effect(() => {
         const state = link.state.value;
+        // A session still wanted is not made long after it was asked for.
+        if (state !== "online") this.wanted = false;
         if (state === "login" || state === "other-host") untracked(() => this.clear());
       }),
       // The server would not start.
@@ -59,8 +64,10 @@ export class Sessions {
     return () => {
       for (const stop of stops) stop();
       clearTimeout(this.hiding);
+      clearTimeout(this.leaving);
       document.removeEventListener("visibilitychange", visibility);
       removeEventListener("blur", blur);
+      removeEventListener("focus", focus);
     };
   }
 
@@ -97,16 +104,27 @@ export class Sessions {
       return;
     }
     const { cols, rows } = this.stream?.size() ?? { cols: 0, rows: 0 };
-    try {
-      const reply = await client.request({ case: "create", value: create(CreateSchema, { cols, rows }) });
-      if (reply.case === "createReply") this.show(reply.value.pane);
-    } catch (error) {
-      console.warn(error);
-    }
+    const value = create(CreateSchema, { cols, rows });
+    const reply = await this.asked("Couldn't start a session", client.request({ case: "create", value }));
+    if (reply?.case === "createReply") this.show(reply.value.pane);
   }
 
   async end(pane: number): Promise<void> {
-    await this.client?.request({ case: "kill", value: create(KillSchema, { pane }) }).catch((error: unknown) => console.warn(error));
+    const request = this.client?.request({ case: "kill", value: create(KillSchema, { pane }) });
+    if (request) await this.asked("Couldn't end the session", request);
+  }
+
+  /** A request of the person's: what the server refuses is said in the host block. */
+  private async asked<T>(failure: string, request: Promise<T>): Promise<T | undefined> {
+    if (this.link) this.link.error.value = "";
+    try {
+      return await request;
+    } catch (error) {
+      // Cut off with its connection, which the page already shows.
+      if (this.link && error instanceof FooError && error.code !== "closed") {
+        this.link.error.value = `${failure}: ${error.message}`;
+      }
+    }
   }
 
   private of(pane: number): PaneStream | undefined {
@@ -123,7 +141,6 @@ export class Sessions {
   private clear(): void {
     this.list.value = [];
     this.shown.value = 0;
-    this.wanted = false;
   }
 
   private listed(panes: PaneInfo[]): void {
@@ -177,11 +194,10 @@ export class Sessions {
   private visibility(): void {
     clearTimeout(this.hiding);
     if (document.hidden) {
-      this.stream?.away();
       this.hiding = setTimeout(() => {
         this.parked = true;
         this.stream?.detach();
-      }, HIDDEN_MS);
+      }, AWAY_MS);
     } else if (this.parked) {
       this.parked = false;
       if (this.client) this.stream?.attach(this.client);

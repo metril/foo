@@ -20,6 +20,11 @@ export function Window({ link, sessions, terminals }: { link: Link; sessions: Se
     // Taken before the terminal sees them.
     const key = (event: KeyboardEvent) => {
       if (!(event.shiftKey && event.altKey) || event.ctrlKey || event.metaKey) return;
+      // Held down, a shortcut counts once, and still stays from the terminal.
+      if (event.repeat) {
+        event.preventDefault();
+        return event.stopPropagation();
+      }
       if (event.code === "KeyN") void sessions.create();
       // The way out of the terminal, which keeps Tab for itself.
       else if (event.code === "KeyS") (find(".row[aria-current]") ?? find(".host button"))?.focus();
