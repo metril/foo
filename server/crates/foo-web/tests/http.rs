@@ -19,6 +19,8 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    // Whatever the umask: logins are not kept where others can write.
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
     dir
 }
 

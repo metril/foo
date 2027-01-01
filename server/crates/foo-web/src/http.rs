@@ -35,7 +35,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::assets::{ASSETS, Asset};
 use crate::login::Gate;
-use crate::socket::{self, Host};
+use crate::socket::{self, Host, LOGIN_TIMEOUT};
 use crate::{Access, Codes, Config, Dirs, Store, log};
 
 const MAX_CONNECTIONS: usize = 256;
@@ -65,24 +65,28 @@ pub fn serve(
     dirs: Dirs,
     ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
 ) -> ExitCode {
-    serve_with(config, dirs, Arc::default(), ready)
+    serve_with(config, dirs, Arc::default(), LOGIN_TIMEOUT, ready)
 }
 
-/// [`serve`] with the codes to accept.
+/// [`serve`] with the codes to accept, and how long a login may take.
 #[doc(hidden)]
 pub fn serve_with(
     config: Config,
     dirs: Dirs,
     codes: Arc<Codes>,
+    login_timeout: Duration,
     ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
 ) -> ExitCode {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build();
-    let started = runtime
-        .map_err(|e| e.to_string())
-        .and_then(|runtime| Ok((runtime.block_on(start(config, &dirs, codes))?, runtime)));
+    let started = runtime.map_err(|e| e.to_string()).and_then(|runtime| {
+        Ok((
+            runtime.block_on(start(config, &dirs, codes, login_timeout))?,
+            runtime,
+        ))
+    });
     match started {
         Ok(((bound, mut terminate, mut interrupt), runtime)) => {
             ready(Ok(bound));
@@ -108,6 +112,7 @@ async fn start(
     mut config: Config,
     dirs: &Dirs,
     codes: Arc<Codes>,
+    login_timeout: Duration,
 ) -> Result<(Vec<SocketAddr>, Signal, Signal), String> {
     config.access()?;
     let store = Store::open(&dirs.state).map_err(|e| format!("cannot keep logins: {e}"))?;
@@ -125,7 +130,7 @@ async fn start(
     // Again, for the ports that port 0 turned into.
     let served = Arc::new(Served {
         access: config.access()?,
-        host: Arc::new(Host::new(Gate::new(store, codes))),
+        host: Arc::new(Host::new(Gate::new(store, codes), login_timeout)),
     });
     let app = Router::new().fallback(page).with_state(served);
     tokio::spawn(accept(listeners, tls, app));

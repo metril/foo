@@ -1,5 +1,6 @@
 //! Logging in as a browser does it.
 
+use std::fs::Permissions;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +14,7 @@ use base64ct::{Base64UrlUnpadded as B64, Encoding};
 use foo_web::{Codes, Config, Dirs, PAGE_VERSION, Store, serve_with};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use rustix::fs::{FlockOperation, flock};
 use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
@@ -26,7 +28,13 @@ fn scratch(name: &str) -> PathBuf {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("login-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // Whatever the umask: the store refuses what others can write.
+    set_mode(&dir, 0o700);
     dir
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
 }
 
 struct Server {
@@ -40,8 +48,12 @@ impl Server {
         Server::on(scratch(name))
     }
 
-    /// Serves on a thread that lasts as long as the test's process.
     fn on(state: PathBuf) -> Server {
+        Server::timed(state, Duration::from_secs(10))
+    }
+
+    /// Serves on a thread that lasts as long as the test's process.
+    fn timed(state: PathBuf, login_timeout: Duration) -> Server {
         let config = Config {
             listen: vec!["127.0.0.1:0".parse().unwrap()],
             ..Config::default()
@@ -55,7 +67,9 @@ impl Server {
         let (tx, rx) = channel();
         let shared = codes.clone();
         thread::spawn(move || {
-            serve_with(config, dirs, shared, move |ready| tx.send(ready).unwrap())
+            serve_with(config, dirs, shared, login_timeout, move |ready| {
+                tx.send(ready).unwrap()
+            })
         });
         let addr = rx.recv().unwrap().unwrap()[0];
         Server { addr, state, codes }
@@ -223,7 +237,10 @@ impl Browser {
 
     fn id(&self) -> String {
         let digest = ring::digest::digest(&ring::digest::SHA256, &self.public_bytes());
-        B64::encode_string(&digest.as_ref()[..16])
+        digest.as_ref()[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     fn sign(&self, text: &str) -> String {
@@ -268,6 +285,7 @@ fn a_link_works_once() {
     let listed = server.store().keys();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, key.id());
+    assert_eq!(listed[0].id.len(), 32);
     assert_eq!(listed[0].origin, server.origin());
     assert_eq!(listed[0].label, "Firefox on macOS");
     let mut page = server.connect();
@@ -603,7 +621,8 @@ fn only_one_short_text_message_is_listened_to() {
 
 #[test]
 fn few_and_brief_are_the_logins_that_wait() {
-    let server = Server::start("waiting");
+    let limit = Duration::from_secs(2);
+    let server = Server::timed(scratch("waiting"), limit);
     let key = enrolled(&server);
     let mut logged_in = server.connect();
     assert_in(&logged_in.with_key(&key), &key);
@@ -617,7 +636,7 @@ fn few_and_brief_are_the_logins_that_wait() {
     }
     let after = start.elapsed();
     assert!(
-        after > Duration::from_secs(9) && after < Duration::from_secs(20),
+        after >= limit && after < Duration::from_secs(8),
         "{after:?}"
     );
     assert_in(&server.connect().with_key(&key), &key);
@@ -632,6 +651,7 @@ fn few_and_brief_are_the_logins_that_wait() {
 fn a_corrupt_keys_file_locks_out_not_opens() {
     let state = scratch("corrupt");
     std::fs::create_dir(state.join("web")).unwrap();
+    set_mode(&state.join("web"), 0o700);
     let keys = state.join("web/keys.json");
     for junk in ["not json", "{}", "[{\"id\": 1}]"] {
         std::fs::write(&keys, junk).unwrap();
@@ -706,4 +726,132 @@ fn a_state_directory_must_be_ours_and_real() {
     if !rustix::process::getuid().is_root() {
         assert!(Store::open(Path::new("/")).is_err());
     }
+}
+
+#[test]
+fn a_held_lock_stops_no_other_request() {
+    let server = Server::start("locked");
+    let key = Browser::new();
+    // Old enough that logging in saves it.
+    server
+        .store_at(2 * DAY)
+        .add_key(&key.public_bytes(), &server.origin(), "x")
+        .unwrap();
+    let new = Browser::new();
+    let (mut by_key, mut by_code) = (server.connect(), server.connect());
+    let sig = by_key.sign(&key);
+    let code = by_code.code_message(&server.code(), &new);
+
+    let lock = std::fs::File::open(server.state.join("web/lock")).unwrap();
+    flock(&lock, FlockOperation::LockExclusive).unwrap();
+    let message = json!({"t": "key", "key": key.id(), "sig": sig});
+    by_key
+        .socket
+        .send(Message::text(message.to_string()))
+        .unwrap();
+    by_code
+        .socket
+        .send(Message::text(code.to_string()))
+        .unwrap();
+    // For the server to get there; nothing says when it has.
+    thread::sleep(Duration::from_millis(200));
+    let mut page = TcpStream::connect(server.addr).unwrap();
+    page.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        page,
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    page.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    drop(lock);
+    assert_in(&by_key.hear().unwrap(), &key);
+    assert_in(&by_code.hear().unwrap(), &new);
+}
+
+#[test]
+fn a_key_used_in_the_future_counts_from_now() {
+    let state = scratch("future");
+    let at = |days: i64| {
+        Store::open_with_clock(&state, move || {
+            let by = Duration::from_secs(days.unsigned_abs() * DAY);
+            match days < 0 {
+                true => SystemTime::now() - by,
+                false => SystemTime::now() + by,
+            }
+        })
+        .unwrap()
+    };
+    let key = Browser::new();
+    at(100)
+        .add_key(&key.public_bytes(), "http://localhost", "x")
+        .unwrap();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let used = at(0).keys()[0].used;
+    assert!(used <= now + 60, "{used}");
+    // Saved, not only read so.
+    assert_eq!(at(29).keys()[0].used, used);
+    assert!(at(31).keys().is_empty());
+}
+
+#[test]
+fn an_empty_password_is_refused() {
+    let state = scratch("empty");
+    let store = Store::open(&state).unwrap();
+    store.set_password(Some(PASSWORD)).unwrap();
+    assert!(store.set_password(Some("")).is_err());
+    assert!(store.check_password(PASSWORD));
+    assert!(!store.check_password(""));
+}
+
+#[test]
+fn a_directory_others_can_write_is_refused() {
+    for (name, mode) in [("group", 0o720), ("others", 0o702)] {
+        let state = scratch(name);
+        set_mode(&state, mode);
+        let refused = Store::open(&state).err().unwrap().to_string();
+        assert!(refused.contains("write"), "{refused}");
+        set_mode(&state, 0o755);
+        Store::open(&state).unwrap();
+        set_mode(&state.join("web"), mode);
+        let refused = Store::open(&state).err().unwrap().to_string();
+        assert!(
+            refused.contains("web") && refused.contains("write"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn at_most_64_are_logged_in() {
+    let server = Server::start("online");
+    let key = enrolled(&server);
+    let login = || {
+        let mut page = server.connect();
+        assert_in(&page.with_key(&key), &key);
+        page
+    };
+    // The one `enrolled` made has gone.
+    let mut online: Vec<Page> = (0..63).map(|_| login()).collect();
+    let (mut last, mut late) = (server.connect(), server.connect());
+    assert_in(&last.with_key(&key), &key);
+    // It was let in to try, but there is no room left.
+    let sig = late.sign(&key);
+    let message = json!({"t": "key", "key": key.id(), "sig": sig});
+    late.socket
+        .send(Message::text(message.to_string()))
+        .unwrap();
+    assert_eq!(late.hear(), None);
+    let more = upgrade(server.addr, Some(&server.origin())).map(drop);
+    assert_eq!(more, Err(503));
+
+    let mut gone = online.pop().unwrap();
+    gone.socket.close(None).unwrap();
+    while gone.socket.read().is_ok() {}
+    login();
 }

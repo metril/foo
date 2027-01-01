@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use serde::Deserialize;
+use tokio::sync::OwnedMutexGuard;
 
 use crate::store::{Key, Store};
 use crate::{b64, log, random};
@@ -95,15 +96,15 @@ pub(crate) enum Refusal {
 }
 
 /// What one login is checked against.
-pub(crate) struct Visit<'a> {
+pub(crate) struct Visit {
     /// The request's `Origin`, already accepted.
-    pub origin: &'a str,
-    pub challenge: &'a str,
+    pub origin: String,
+    pub challenge: String,
     /// The browser, for a person to read.
-    pub label: &'a str,
+    pub label: String,
 }
 
-impl Visit<'_> {
+impl Visit {
     /// Whether `sig` is `public`'s signature of this visit to `host_id`.
     fn signed(&self, host_id: &str, public: &[u8; 65], sig: &str) -> bool {
         let text = format!(
@@ -158,10 +159,25 @@ impl Gate {
     }
 
     /// The key that is now logged in.
-    pub async fn admit(
-        self: &Arc<Self>,
+    pub async fn admit(self: &Arc<Self>, attempt: Attempt, visit: Visit) -> Result<Key, Refusal> {
+        let guesses = match attempt {
+            Attempt::Password { .. } => Some(self.guesses.clone().lock_owned().await),
+            _ => None,
+        };
+        let gate = self.clone();
+        // The store waits for its lock and the disk, and a password is slow to
+        // check. What has begun is finished, and counted, even if the page has
+        // gone by then.
+        tokio::task::spawn_blocking(move || gate.decide(attempt, &visit, guesses))
+            .await
+            .expect("a login check panicked")
+    }
+
+    fn decide(
+        &self,
         attempt: Attempt,
-        visit: Visit<'_>,
+        visit: &Visit,
+        guesses: Option<OwnedMutexGuard<Guesses>>,
     ) -> Result<Key, Refusal> {
         let host_id = self.store.host_id();
         match attempt {
@@ -170,7 +186,7 @@ impl Gate {
                 known
                     .and_then(|k| unb64::<65>(&k.public))
                     .filter(|public| visit.signed(host_id, public, &sig))
-                    .and_then(|_| self.store.use_key(&key, visit.origin))
+                    .and_then(|_| self.store.use_key(&key, &visit.origin))
                     .ok_or(Refusal::Key)
             }
             Attempt::Code {
@@ -185,8 +201,7 @@ impl Gate {
                 if !self.codes.redeem(&code, Instant::now()) {
                     return Err(Refusal::Code);
                 }
-                self.add(&public, visit.origin, visit.label)
-                    .ok_or(Refusal::Code)
+                self.add(&public, visit).ok_or(Refusal::Code)
             }
             Attempt::Password {
                 password,
@@ -196,30 +211,26 @@ impl Gate {
                 let public = unb64::<65>(&public_key)
                     .filter(|public| visit.signed(host_id, public, &sig))
                     .ok_or(Refusal::Password)?;
-                let mut guesses = self.guesses.clone().lock_owned().await;
+                let mut guesses = guesses.expect("the guesses are locked for a password");
                 if let Some(wait) = guesses.wait(Instant::now()) {
                     return Err(Refusal::Wait(wait));
                 }
-                let gate = self.clone();
-                let (origin, label) = (visit.origin.to_string(), visit.label.to_string());
-                // Counted even if the page has gone by the time it is known.
-                let check = tokio::task::spawn_blocking(move || {
-                    if !gate.store.check_password(&password) {
-                        guesses.wrong(Instant::now());
-                        return None;
-                    }
-                    *guesses = Guesses::default();
-                    gate.add(&public, &origin, &label)
-                });
-                check.await.ok().flatten().ok_or(Refusal::Password)
+                if !self.store.check_password(&password) {
+                    guesses.wrong(Instant::now());
+                    return Err(Refusal::Password);
+                }
+                *guesses = Guesses::default();
+                self.add(&public, visit).ok_or(Refusal::Password)
             }
         }
     }
 
-    fn add(&self, public: &[u8; 65], origin: &str, label: &str) -> Option<Key> {
-        let added = self.store.add_key(public, origin, label);
+    /// Keeps the key of a login that was right.
+    fn add(&self, public: &[u8; 65], visit: &Visit) -> Option<Key> {
+        let added = self.store.add_key(public, &visit.origin, &visit.label);
+        // The page is told it was refused: this says otherwise.
         added
-            .map_err(|e| log(format_args!("cannot save a key: {e}")))
+            .map_err(|e| log(format_args!("refused a right login, key not saved: {e}")))
             .ok()
     }
 }
@@ -276,15 +287,15 @@ mod tests {
         let public = "BEryPHFZivZuEIiD2Jzryzqrgen2G_kJAttBooIADvR5b7f-9DoBbdEtGAks8g9qPNs005srWqxrClBdFFGcoHc";
         let sig = "2HjVpjz60qBzZvTnfSnz_YpPWlep-2vP9vOPfArf_2HF7nsea_gH402rBeQrIUeXK21l3fErDVudYeEcwpthCw";
         let visit = Visit {
-            origin: "http://localhost:8940",
-            challenge: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
-            label: "",
+            origin: "http://localhost:8940".into(),
+            challenge: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8".into(),
+            label: String::new(),
         };
         let public = unb64::<65>(public).unwrap();
         let host_id = "000102030405060708090a0b0c0d0e0f";
         assert!(visit.signed(host_id, &public, sig));
         assert!(!visit.signed(&host_id.replace('f', "e"), &public, sig));
-        let digest = ring::digest::digest(&ring::digest::SHA256, &public);
-        assert_eq!(b64(&digest.as_ref()[..16]), "xrSc3RiDQjeJToq9d-96NA");
+        let id = crate::store::key_id(&public);
+        assert_eq!(id, "c6b49cdd18834237894e8abd77ef7a34");
     }
 }

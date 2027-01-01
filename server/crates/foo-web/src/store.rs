@@ -31,7 +31,7 @@ const HOST_ID: &str = "host_id";
 /// A browser that may log in.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Key {
-    /// The first 16 bytes of the SHA-256 of the public key, in base64url.
+    /// The first 16 bytes of the SHA-256 of the public key, in hex.
     pub id: String,
     /// The uncompressed point, in base64url.
     pub public: String,
@@ -102,7 +102,19 @@ impl Store {
     /// The keys that still work.
     pub fn keys(&self) -> Vec<Key> {
         match self.read_keys() {
-            Ok(keys) => self.live(keys.unwrap_or_default()),
+            Ok(keys) => {
+                let keys = keys.unwrap_or_default();
+                let now = self.now();
+                // Saved as now, or the key would last for as long as the clock
+                // was wrong by, and 30 days more.
+                if keys.iter().any(|k| k.used > now) {
+                    match self.change(|keys| keys.clone()) {
+                        Ok(saved) => return saved,
+                        Err(e) => log(format_args!("cannot save the keys: {e}")),
+                    }
+                }
+                self.live(keys)
+            }
             Err(e) => {
                 log(format_args!("cannot read the keys: {e}"));
                 Vec::new()
@@ -113,9 +125,8 @@ impl Store {
     /// Adds a key, or replaces it if it is known. Beyond 100, the one unused
     /// longest goes.
     pub fn add_key(&self, public: &[u8; 65], origin: &str, label: &str) -> io::Result<Key> {
-        let digest = ring::digest::digest(&ring::digest::SHA256, public);
         let key = Key {
-            id: b64(&digest.as_ref()[..16]),
+            id: key_id(public),
             public: b64(public),
             origin: origin.into(),
             label: label
@@ -172,6 +183,12 @@ impl Store {
 
     /// Sets the password, or with `None` ends password logins.
     pub fn set_password(&self, password: Option<&str>) -> io::Result<()> {
+        if password == Some("") {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "the password is empty",
+            ));
+        }
         // Hashed first: it takes a while, and needs no lock.
         let hash = password
             .map(|p| Argon2::default().hash_password(p.as_bytes()))
@@ -214,7 +231,10 @@ impl Store {
 
     fn live(&self, mut keys: Vec<Key>) -> Vec<Key> {
         let now = self.now();
-        keys.retain(|k| now.saturating_sub(k.used) < KEY_LIFE);
+        keys.retain_mut(|k| {
+            k.used = k.used.min(now);
+            now - k.used < KEY_LIFE
+        });
         keys
     }
 
@@ -280,13 +300,23 @@ impl Store {
     }
 }
 
-/// Refuses what is not a directory of this user's.
+/// The first 16 bytes of the SHA-256 of `public`, in hex: it is typed on a
+/// command line, so it must not start with "-".
+pub(crate) fn key_id(public: &[u8; 65]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, public);
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest.as_ref()[..16]);
+    format!("{:032x}", u128::from_be_bytes(id))
+}
+
+/// Refuses what is not a directory of this user's, or what others can write.
 fn ours(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
-    if meta.is_dir() && meta.uid() == rustix::process::getuid().as_raw() {
-        return Ok(());
+    let refuse = |why| Err(io::Error::other(format!("{} {why}", path.display())));
+    if !meta.is_dir() || meta.uid() != rustix::process::getuid().as_raw() {
+        return refuse("is not a directory of yours");
     }
-    Err(io::Error::other(format!(
-        "{} is not a directory of yours",
-        path.display()
-    )))
+    if meta.mode() & 0o022 != 0 {
+        return refuse("lets others write to it: run chmod go-w on it");
+    }
+    Ok(())
 }
