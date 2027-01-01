@@ -23,6 +23,8 @@ const DAY: u64 = 86_400;
 const KEY_LIFE: u64 = 30 * DAY;
 const MAX_KEYS: usize = 100;
 const MAX_LABEL: usize = 64;
+/// In bytes.
+pub const MAX_PASSWORD: usize = 1024;
 
 const KEYS: &str = "keys.json";
 const PASSWORD: &str = "password";
@@ -187,6 +189,12 @@ impl Store {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "the password is empty",
+            ));
+        }
+        if password.is_some_and(|p| p.len() > MAX_PASSWORD) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("the password is over {MAX_PASSWORD} bytes"),
             ));
         }
         // Hashed first: it takes a while, and needs no lock.

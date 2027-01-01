@@ -896,3 +896,28 @@ fn only_a_proxied_page_is_pinged() {
         }
     }
 }
+
+#[test]
+fn a_refused_login_holds_no_place() {
+    let server = Server::start("refused-place");
+    let key = enrolled(&server);
+    let login = || {
+        let mut page = server.connect();
+        assert_in(&page.with_key(&key), &key);
+        page
+    };
+    let _online: Vec<Page> = (0..63).map(|_| login()).collect();
+    // Refused, and it does not close its end.
+    let mut refused = server.connect();
+    assert_eq!(refused.with_key(&Browser::new()), out("key"));
+    login();
+}
+
+#[test]
+fn a_password_over_1024_bytes_is_not_kept() {
+    let store = Store::open(&scratch("long")).unwrap();
+    store.set_password(Some(&"x".repeat(1024))).unwrap();
+    let refused = store.set_password(Some(&"x".repeat(1025))).unwrap_err();
+    assert!(refused.to_string().contains("1024"), "{refused}");
+    assert!(store.check_password(&"x".repeat(1024)));
+}

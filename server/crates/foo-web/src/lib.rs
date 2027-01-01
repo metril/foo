@@ -25,7 +25,7 @@ pub use config::{Access, Config, config_dir};
 pub use control::{Request, SOCKET};
 pub use http::{Times, serve, serve_with};
 pub use login::Codes;
-pub use store::{Key, Store};
+pub use store::{Key, MAX_PASSWORD, Store};
 
 /// Where `foo web` keeps things, and what it runs.
 #[derive(Clone, Debug)]

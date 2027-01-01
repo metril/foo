@@ -246,6 +246,19 @@ fn the_service_is_installed_with_linger_and_removed_again() {
     assert_eq!(calls.contains("loginctl disable-linger"), linger_was_off);
 }
 
+#[test]
+fn installing_over_a_running_server_says_how_the_service_takes_over() {
+    let fx = Fixture::new();
+    fx.json(&["server", "start"]);
+    let report = fx.json(&["server", "install", "--service"]);
+    let warnings = report["warnings"].to_string();
+    assert!(
+        warnings.contains("systemctl --user start foo.service"),
+        "{warnings}"
+    );
+    assert!(!fx.calls().contains("start foo.service"));
+}
+
 /// With the real service manager, under a unit name of its own.
 #[test]
 fn restarting_the_unit_does_not_end_panes() {

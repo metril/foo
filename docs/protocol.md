@@ -29,7 +29,7 @@ the first 16 bytes of the SHA-256 of `P` in hex. A close with code 1013 instead
 of an answer: too many pages are logged in, and nothing was used up.
 
 After `in`, binary messages are the byte stream of `server.sock`, cut anywhere:
-at most 1 MiB + 16 bytes from the page and 64 KiB from the host. The page does
+at most 128 KiB from the page and 64 KiB from the host. The page does
 `Hello` itself, on each new stream. Text messages, from the page at most 4 KiB:
 
 | From | Message | |

@@ -7,10 +7,11 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64ct::{Base64UrlUnpadded as B64, Encoding};
 use bytes::BytesMut;
@@ -389,7 +390,7 @@ fn bytes_pass_unchanged_however_they_are_cut() {
     stream.read_exact(&mut got).unwrap();
     assert_eq!(got, sent);
     // The largest message, far over what login allows.
-    let sent = pattern((1 << 20) + 16);
+    let sent = pattern(128 << 10);
     page.send(&sent);
     let mut got = vec![0; sent.len()];
     stream.read_exact(&mut got).unwrap();
@@ -403,6 +404,75 @@ fn bytes_pass_unchanged_however_they_are_cut() {
     let stream = writer.join().unwrap().unwrap();
     drop(stream);
     page.server_is(false);
+    // One byte more than the largest ends the connection.
+    let _ = page.socket.send(Message::binary(pattern((128 << 10) + 1)));
+    page.closed();
+}
+
+/// Two of the largest messages: more than the server's socket takes unread,
+/// so writing the second one waits.
+fn stall(page: &mut Page) {
+    for _ in 0..2 {
+        page.send(&pattern(128 << 10));
+    }
+}
+
+fn no_pages_left(fx: &Fixture) {
+    wait_for("the page to be let go", || {
+        (fx.json(&["web", "status"])["pages"] == 0).then_some(())
+    });
+}
+
+#[test]
+fn a_server_that_stops_reading_does_not_hold_the_page() {
+    let fx = fixture();
+    let (url, _) = start(&fx);
+    let server = fake_server(&fx);
+    let browser = Browser::new();
+    let mut page = browser.enrol(&url);
+    let _unread = accept(&server);
+    page.server_is(true);
+    stall(&mut page);
+    // Closing is noticed.
+    page.socket.close(None).unwrap();
+    page.closed();
+    no_pages_left(&fx);
+
+    let (mut page, answer) = browser.again(&url);
+    assert_eq!(answer["t"], "in", "{answer}");
+    let _unread_too = accept(&server);
+    page.server_is(true);
+    stall(&mut page);
+    page.say(&json!({"t": "logout"}));
+    page.closed();
+    assert_eq!(fx.json(&["web", "logout"]), json!({"logins": []}));
+}
+
+#[test]
+fn a_page_can_leave_while_a_server_is_starting() {
+    let fx = fixture();
+    let (url, _) = start(&fx);
+    // `foo server start` waits for this lock, for as long as it is held.
+    let lock = File::create(fx.dir.join("r/start.lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).unwrap();
+    let browser = Browser::new();
+    let mut page = browser.enrol(&url);
+    page.server_is(false);
+    page.say(&json!({"t": "start"}));
+    page.socket.close(None).unwrap();
+    page.closed();
+    no_pages_left(&fx);
+
+    let (mut page, _) = browser.again(&url);
+    page.server_is(false);
+    page.say(&json!({"t": "start"}));
+    page.send(b"dropped");
+    page.say(&json!({"t": "logout"}));
+    let asked = Instant::now();
+    page.closed();
+    // Not only once the start has been given up.
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    drop(lock);
 }
 
 fn resident(pid: i64) -> usize {
@@ -521,6 +591,12 @@ fn a_password_is_set_and_removed() {
     assert!(text(&short.stderr).contains("8 characters"), "{short:?}");
     let piped = fx.foo(&["web", "passwd"]);
     assert_eq!(piped.status.code(), Some(2), "{piped:?}");
+    for long in ["x".repeat(1025), "x".repeat(5000), "é".repeat(513)] {
+        let out = passwd(&fx, &long);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(text(&out.stderr).contains("at most 1024 bytes"), "{out:?}");
+    }
+    assert!(passwd(&fx, &"x".repeat(1024)).status.success());
     assert!(passwd(&fx, "long enough").status.success());
 
     let (url, _) = start(&fx);
@@ -539,9 +615,10 @@ fn a_password_is_set_and_removed() {
 }
 
 /// On a terminal of the test's own: what is typed does not show, and the
-/// terminal is left as it was, also after Ctrl-C.
+/// terminal is left as it was, also after Ctrl-C and signals.
 #[test]
 fn a_password_is_typed_without_echo() {
+    use rustix::event::{PollFd, PollFlags, poll};
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
     use rustix::termios::{LocalModes, tcgetattr};
 
@@ -560,6 +637,15 @@ fn a_password_is_typed_without_echo() {
     let mut until = |master: &mut File, what: &str, count: usize| {
         let mut buf = [0; 256];
         while seen.matches(what).count() < count {
+            let limit = rustix::event::Timespec {
+                tv_sec: 30,
+                tv_nsec: 0,
+            };
+            let mut ready = [PollFd::new(&*master, PollFlags::IN)];
+            assert!(
+                poll(&mut ready, Some(&limit)).unwrap() > 0,
+                "{what}: {seen}"
+            );
             let n = master.read(&mut buf).unwrap();
             seen += &text(&buf[..n]);
         }
@@ -590,6 +676,52 @@ fn a_password_is_typed_without_echo() {
         assert_eq!(status.success(), result == "Password set", "{result}");
         assert_eq!(modes(), before, "{result}");
     }
+    // Too long is said at once, not cut.
+    let mut child = spawn();
+    until(&mut master, "New password", 4);
+    let long = format!("{}\r", "x".repeat(1025));
+    master.write_all(long.as_bytes()).unwrap();
+    until(&mut master, "at most 1024 bytes", 1);
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(modes(), before);
+
+    let signals = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
+    for (signal, count) in signals.into_iter().zip(5..) {
+        let mut child = spawn();
+        until(&mut master, "New password", count);
+        assert!(!modes().contains(LocalModes::ECHO));
+        // SAFETY: the process is this test's own.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        assert_eq!(child.wait().unwrap().signal(), Some(signal));
+        assert_eq!(modes(), before, "signal {signal}");
+    }
+
+    // A stop waits until the terminal is back as it was.
+    #[expect(clippy::zombie_processes, reason = "waitpid, to see the stop")]
+    let child = spawn();
+    let pid = child.id() as i32;
+    until(&mut master, "New password", 9);
+    // SAFETY: the process is this test's own.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTSTP) }, 0);
+    master.write_all(b"hunter2hunter2\r").unwrap();
+    until(&mut master, "Again", 3);
+    master.write_all(b"hunter2hunter2\r").unwrap();
+    loop {
+        let mut status = 0;
+        // SAFETY: the process is this test's own, and `status` outlives the call.
+        assert_eq!(
+            unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) },
+            pid
+        );
+        if !libc::WIFSTOPPED(status) {
+            assert_eq!(status, 0);
+            break;
+        }
+        assert_eq!(modes(), before, "stopped");
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGCONT) }, 0);
+    }
+    assert_eq!(modes(), before);
 }
 
 #[test]
@@ -635,7 +767,9 @@ fn the_unit_leaves_other_processes_alone() {
     fs::remove_file(fx.dir.join("calls")).unwrap();
     let report = fx.json(&["web", "install", "--service"]);
     assert!(
-        report["warnings"].to_string().contains("already running"),
+        report["warnings"]
+            .to_string()
+            .contains("systemctl --user start foo-web.service"),
         "{report}"
     );
     assert!(!fx.calls().contains("restart foo-web.service"));

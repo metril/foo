@@ -160,13 +160,15 @@ pub fn install(what: What, service: bool) -> io::Result<Report> {
             fs::write(&p.linger_marker, "")?;
         }
         match (running, what) {
-            (true, What::Server) => warnings.push(
-                "a server is already running; the service takes over after `foo server stop`"
-                    .into(),
-            ),
-            (true, What::Web) => warnings.push(
-                "foo web is already running; the service takes over after `foo web stop`".into(),
-            ),
+            // Nothing starts the service by itself once the other has gone.
+            (true, What::Server) => warnings.push(format!(
+                "a server is already running; for the service to take over, run \
+                 `foo server stop` and then `systemctl --user start {name}`"
+            )),
+            (true, What::Web) => warnings.push(format!(
+                "foo web is already running; for the service to take over, run \
+                 `foo web stop` and then `systemctl --user start {name}`"
+            )),
             (false, What::Server) => {
                 try_run(&["systemctl", "--user", "start", name]);
             }

@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -10,7 +10,8 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use foo_server::paths;
-use foo_web::{Config, Dirs, Request, Store};
+use foo_web::{Config, Dirs, MAX_PASSWORD, Request, Store};
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{FlockOperation, flock};
 use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, Termios};
 use serde_json::{Value, json};
@@ -241,57 +242,171 @@ pub fn logout(args: &Args, id: Option<&str>) -> Result<Output, Failure> {
     }
 }
 
-/// The terminal as it was, again, when dropped.
-struct Restore(Termios);
+/// Signals that would end the process with the terminal still quiet.
+const FATAL: [libc::c_int; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
 
-impl Drop for Restore {
-    fn drop(&mut self) {
-        let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+/// Holds back signals while the terminal is quiet: the fatal ones are read
+/// from `fd`, and a stop waits until they are let through again.
+struct Held {
+    fd: File,
+    before: libc::sigset_t,
+}
+
+impl Held {
+    fn new() -> io::Result<Held> {
+        // SAFETY: the sets are initialised by `sigemptyset` before use, and
+        // every pointer is to a local. The process has one thread here.
+        unsafe {
+            let mut read: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut read);
+            for signal in FATAL {
+                libc::sigaddset(&mut read, signal);
+            }
+            let mut held = read;
+            libc::sigaddset(&mut held, libc::SIGTSTP);
+            let fd = libc::signalfd(-1, &read, libc::SFD_CLOEXEC);
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let fd = File::from(OwnedFd::from_raw_fd(fd));
+            let mut before = std::mem::zeroed();
+            libc::sigprocmask(libc::SIG_BLOCK, &held, &mut before);
+            Ok(Held { fd, before })
+        }
     }
 }
 
-/// One line from the terminal, ended by Return; Ctrl-C gives up.
-fn typed(input: &mut File, prompt: &str) -> io::Result<String> {
-    eprint!("{prompt}");
-    let mut line = Vec::new();
-    let mut buf = [0; 1024];
-    loop {
-        let n = input.read(&mut buf)?;
-        line.extend_from_slice(&buf[..n]);
-        if n == 0 || line.last() == Some(&CTRL_C) {
-            eprintln!();
-            return Err(io::Error::other("interrupted"));
-        }
-        if line.last() == Some(&b'\n') {
-            eprintln!();
-            line.pop();
-            return String::from_utf8(line)
-                .map_err(|_| io::Error::other("the password is not UTF-8"));
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: `before` is the mask that `sigprocmask` gave.
+        unsafe { libc::sigprocmask(libc::SIG_SETMASK, &self.before, std::ptr::null_mut()) };
+    }
+}
+
+/// A terminal that does not echo, put back when dropped.
+struct Quiet {
+    saved: Termios,
+    /// Dropped after the terminal is back: fields go after `drop`.
+    signals: Held,
+}
+
+impl Quiet {
+    fn new() -> io::Result<Quiet> {
+        let saved = rustix::termios::tcgetattr(io::stdin())?;
+        let mut quiet = saved.clone();
+        // No signals from keys: Ctrl-C ends the line instead, and is seen.
+        quiet
+            .local_modes
+            .remove(LocalModes::ECHO | LocalModes::ECHONL | LocalModes::ISIG);
+        quiet.local_modes.insert(LocalModes::ICANON);
+        quiet.special_codes[SpecialCodeIndex::VEOL] = CTRL_C;
+        let terminal = Quiet {
+            saved,
+            signals: Held::new()?,
+        };
+        rustix::termios::tcsetattr(io::stdin(), OptionalActions::Flush, &quiet)?;
+        Ok(terminal)
+    }
+
+    /// Waits for input; a fatal signal puts the terminal back and ends the
+    /// process by it.
+    fn wait(&mut self) -> io::Result<()> {
+        loop {
+            let stdin = io::stdin();
+            let mut ready = [
+                PollFd::new(&stdin, PollFlags::IN),
+                PollFd::new(&self.signals.fd, PollFlags::IN),
+            ];
+            match poll(&mut ready, None) {
+                Err(rustix::io::Errno::INTR) => continue,
+                other => other?,
+            };
+            if ready[1].revents().is_empty() {
+                return Ok(());
+            }
+            let mut info = [0; size_of::<libc::signalfd_siginfo>()];
+            self.signals.fd.read_exact(&mut info)?;
+            let signal = i32::from_ne_bytes([info[0], info[1], info[2], info[3]]);
+            let _ = rustix::termios::tcsetattr(stdin, OptionalActions::Now, &self.saved);
+            // SAFETY: restores the default, lets the signal through and sends
+            // it to this process, which has one thread here.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::sigprocmask(
+                    libc::SIG_SETMASK,
+                    &self.signals.before,
+                    std::ptr::null_mut(),
+                );
+                libc::raise(signal);
+                libc::_exit(128 + signal);
+            }
         }
     }
+
+    /// One line, ended by Return; Ctrl-C gives up.
+    fn typed(&mut self, input: &mut File, prompt: &str) -> io::Result<String> {
+        say(prompt);
+        let mut line = Vec::new();
+        let mut buf = [0; 1024];
+        loop {
+            self.wait()?;
+            let n = input.read(&mut buf)?;
+            line.extend_from_slice(&buf[..n]);
+            if n == 0 || line.last() == Some(&CTRL_C) {
+                say("\n");
+                return Err(io::Error::other("interrupted"));
+            }
+            if line.last() == Some(&b'\n') {
+                say("\n");
+                line.pop();
+                return password(line);
+            }
+        }
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.saved);
+    }
+}
+
+/// To standard error. A terminal that has gone is not worth a panic.
+fn say(text: &str) {
+    let _ = io::stderr().write_all(text.as_bytes());
+}
+
+/// What was typed or piped, refused rather than cut if it is too long.
+fn password(bytes: Vec<u8>) -> io::Result<String> {
+    if bytes.len() > MAX_PASSWORD {
+        let long = format!("a password has at most {MAX_PASSWORD} bytes");
+        return Err(io::Error::other(long));
+    }
+    String::from_utf8(bytes).map_err(|_| io::Error::other("the password is not UTF-8"))
 }
 
 /// Asks twice, without echo.
 fn twice() -> Result<String, Failure> {
-    let saved = rustix::termios::tcgetattr(io::stdin()).map_err(io::Error::from)?;
-    let mut quiet = saved.clone();
-    // No signals: Ctrl-C ends the line instead, and is seen here, so that the
-    // terminal is always put back.
-    quiet
-        .local_modes
-        .remove(LocalModes::ECHO | LocalModes::ECHONL | LocalModes::ISIG);
-    quiet.local_modes.insert(LocalModes::ICANON);
-    quiet.special_codes[SpecialCodeIndex::VEOL] = CTRL_C;
-    let _restore = Restore(saved);
-    rustix::termios::tcsetattr(io::stdin(), OptionalActions::Flush, &quiet)
-        .map_err(io::Error::from)?;
+    let mut terminal = Quiet::new()?;
     // The descriptor itself: the standard handle would read ahead.
     let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
-    let password = typed(&mut input, "New password: ")?;
-    if typed(&mut input, "Again: ")? != password {
+    let password = terminal.typed(&mut input, "New password: ")?;
+    if terminal.typed(&mut input, "Again: ")? != password {
         return Err(io::Error::other("the two passwords differ").into());
     }
     Ok(password)
+}
+
+/// The first line of standard input.
+fn piped() -> io::Result<String> {
+    let mut line = Vec::new();
+    // Room for the line's end, and one more to see that it is too long.
+    let most = MAX_PASSWORD as u64 + 3;
+    io::stdin().lock().take(most).read_until(b'\n', &mut line)?;
+    while matches!(line.last(), Some(b'\r' | b'\n')) {
+        line.pop();
+    }
+    password(line)
 }
 
 pub fn passwd(args: &Args) -> Result<Output, Failure> {
@@ -300,9 +415,7 @@ pub fn passwd(args: &Args) -> Result<Output, Failure> {
         return done("Password removed.", json!({"password": false}));
     }
     let password = if args.stdin {
-        let mut line = String::new();
-        io::stdin().lock().take(4096).read_line(&mut line)?;
-        line.trim_end_matches(['\r', '\n']).to_owned()
+        piped()?
     } else if rustix::termios::isatty(io::stdin()) {
         twice()?
     } else {

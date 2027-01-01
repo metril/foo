@@ -40,8 +40,8 @@ const MAX_ONLINE: usize = 64;
 pub(crate) const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// A text message, and any message before login.
 const MAX_MESSAGE: usize = 4 << 10;
-/// A binary message: Foo's largest frame with its length.
-const MAX_INPUT: usize = (1 << 20) + 16;
+/// A binary message: a page splits its input at 64 KiB.
+const MAX_INPUT: usize = 128 << 10;
 /// The most read from the server at once.
 const CHUNK: usize = 64 << 10;
 const START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -327,6 +327,8 @@ async fn log_in(
             Some((key, online))
         }
         Err(refusal) => {
+            // Now: the page may take its time to close.
+            drop(online);
             let (reason, wait_s) = match refusal {
                 Refusal::Key => ("key", None),
                 Refusal::Code => ("code", None),
@@ -398,21 +400,9 @@ async fn relay(tx: &mut Out, rx: &mut In, host: &Arc<Host>, key: &Key) -> Option
             said = Some(up);
         }
         let Some(stream) = server.take() else {
-            let heard = tokio::select! {
-                heard = hear(rx) => heard?,
-                () = tick(&mut ping) => {
-                    tx.send(Message::Ping(Bytes::new())).await.ok()?;
-                    continue;
-                }
-            };
-            match heard {
-                Heard::Bytes(_) => {}
-                Heard::Said(Said::Connect) => server = host.connect().await,
-                Heard::Said(Said::Start) => match host.start().await {
-                    Ok(stream) => server = Some(stream),
-                    Err(message) => say(tx, &Reply::StartFailed { message: &message }).await?,
-                },
-                Heard::Said(Said::Logout) => break,
+            server = down(tx, rx, host, &mut ping).await?;
+            if server.is_none() {
+                break;
             }
             continue;
         };
@@ -429,6 +419,47 @@ async fn relay(tx: &mut Out, rx: &mut In, host: &Arc<Host>, key: &Key) -> Option
         log(format_args!("cannot end a login: {e}"));
     }
     None
+}
+
+/// While there is no server: waits for the page to ask for one, and keeps
+/// hearing it while one starts. `Some(None)` once it logs out, `None` once it
+/// has gone.
+async fn down(
+    tx: &mut Out,
+    rx: &mut In,
+    host: &Arc<Host>,
+    ping: &mut Option<Interval>,
+) -> Option<Option<UnixStream>> {
+    let mut starting = None;
+    loop {
+        tokio::select! {
+            heard = hear(rx) => match heard? {
+                Heard::Bytes(_) => {}
+                Heard::Said(Said::Connect) => {
+                    if let Some(stream) = host.connect().await {
+                        return Some(Some(stream));
+                    }
+                }
+                Heard::Said(Said::Start) => {
+                    starting.get_or_insert_with(|| Box::pin(host.start()));
+                }
+                Heard::Said(Said::Logout) => return Some(None),
+            },
+            started = async {
+                match &mut starting {
+                    Some(start) => start.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                starting = None;
+                match started {
+                    Ok(stream) => return Some(Some(stream)),
+                    Err(message) => say(tx, &Reply::StartFailed { message: &message }).await?,
+                }
+            }
+            () = tick(ping) => tx.send(Message::Ping(Bytes::new())).await.ok()?,
+        }
+    }
 }
 
 /// The next message that means something, or `None` once closed.
@@ -449,16 +480,39 @@ async fn hear(rx: &mut In) -> Option<Heard> {
 }
 
 /// The page's bytes to the server. Returns once it logs out, or `None` once it
-/// has gone.
+/// has gone. While a write waits, the page is still heard, until it sends more
+/// bytes: one message is held, and no more.
 async fn upload(rx: &mut In, mut to: OwnedWriteHalf) -> Option<()> {
     let mut open = true;
+    let mut held = None;
     loop {
-        match hear(rx).await? {
-            // A server that takes no more is noticed by `download`.
-            Heard::Bytes(bytes) => open = open && to.write_all(&bytes).await.is_ok(),
-            Heard::Said(Said::Logout) => return Some(()),
-            // It is connected already.
-            Heard::Said(Said::Connect | Said::Start) => {}
+        let bytes = match held.take() {
+            Some(bytes) => bytes,
+            None => match hear(rx).await? {
+                Heard::Bytes(bytes) => bytes,
+                Heard::Said(Said::Logout) => return Some(()),
+                // It is connected already.
+                Heard::Said(Said::Connect | Said::Start) => continue,
+            },
+        };
+        // A server that takes no more is noticed by `download`.
+        if !open {
+            continue;
+        }
+        let write = to.write_all(&bytes);
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                written = &mut write => {
+                    open = written.is_ok();
+                    break;
+                }
+                heard = hear(rx), if held.is_none() => match heard? {
+                    Heard::Bytes(bytes) => held = Some(bytes),
+                    Heard::Said(Said::Logout) => return Some(()),
+                    Heard::Said(Said::Connect | Said::Start) => {}
+                },
+            }
         }
     }
 }
