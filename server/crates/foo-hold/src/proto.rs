@@ -67,7 +67,8 @@
 //! character, that goes first, so that a line typed only in part is discarded
 //! rather than joined to the secret. Otherwise nothing is added: bytes typed
 //! earlier are either unread, which refuses the secret, or already the
-//! program's.
+//! program's. So at a line-mode prompt with the kill character disabled
+//! (`VKILL` undef) a partly typed line does join the secret.
 //!
 //! After writing one the holder refuses the next until it has looked again on
 //! its own, so that one prompt takes one secret. A program that has read its

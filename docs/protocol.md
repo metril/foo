@@ -89,7 +89,9 @@ is 1 to 1024 bytes of UTF-8 without control characters; Return is added. It is
 written only if the program still asks and no input is queued or unread, and is
 never queued itself. A line typed only in part is discarded first, with the
 terminal's kill character, if the terminal reads lines and has one; otherwise
-nothing is added, and bytes the program has already read stay its own.
+nothing is added, and bytes the program has already read stay its own. With the
+kill character disabled (`VKILL` undef), a partly typed line at a line-mode
+prompt does join the secret.
 
 One prompt takes one secret: of two answers sent together, or while the program
 has yet to read the first, the later gets `secret_ended`. A program that has

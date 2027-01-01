@@ -578,8 +578,8 @@ impl Holder {
 
     /// Writes a password and the Return that ends it, and returns whether all
     /// of it went at once. In line mode a kill character goes first, so that
-    /// a line typed only in part is not part of the password. The rest of a short write is dropped, because a
-    /// secret is never queued.
+    /// a line typed only in part is not part of the password. The rest of a
+    /// short write is dropped, because a secret is never queued.
     fn write_secret(&mut self, value: &[u8], modes: &Termios) -> bool {
         let Some(master) = &self.master else {
             return false;
