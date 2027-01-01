@@ -332,6 +332,11 @@ async fn text_keeps_the_shell_behind_a_full_screen_program() {
     assert_eq!(plain(&mut term), plain(&mut direct));
     assert!(plain(&mut term).contains("line 0\n"), "history");
     assert_eq!(term.cursor(), direct.cursor());
+    // Row colours, the style being written in and the modes too.
+    assert_eq!(
+        String::from_utf8(term.screen_vt().unwrap()).unwrap(),
+        String::from_utf8(direct.screen_vt().unwrap()).unwrap()
+    );
     // The shell's next output is drawn as it was going to be.
     for t in [&mut term, &mut direct] {
         t.write(b"typed");
@@ -390,6 +395,10 @@ async fn text_without_history_still_has_both_screens() {
             ..spec()
         })
         .await;
+        let Ok(Snapshot::Text { data, .. }) = pane.screen.text(history).await else {
+            panic!("not text")
+        };
+        assert!(data.len() <= max_snapshot, "{}", data.len());
         let mut term = redrawn(&pane, history).await;
         assert!(plain(&mut term).contains("file contents"));
         term.write(b"\x1b[?1049l");
@@ -402,6 +411,55 @@ async fn text_without_history_still_has_both_screens() {
         let mut direct = pane.direct();
         direct.write(b"\x1b[?1049l");
         assert_eq!(term.cursor(), direct.cursor());
+    }
+}
+
+/// A screen with every cell in colours of its own.
+fn dense(letter: char) -> Vec<u8> {
+    let mut out = b"\x1b[H".to_vec();
+    for i in 0..usize::from(SIZE.cols) * usize::from(SIZE.rows) {
+        let cell = format!("\x1b[38;2;{};2;3;48;5;{}m{letter}", i % 251, 16 + i % 200);
+        out.extend(cell.into_bytes());
+    }
+    out
+}
+
+#[tokio::test]
+async fn text_is_never_larger_than_a_snapshot_may_be() {
+    // Both screens, the program's alone, the same without styles, nothing.
+    for (max_snapshot, behind, program) in [
+        (1 << 20, true, true),
+        (64 << 10, false, true),
+        (16 << 10, false, true),
+        (256, false, false),
+    ] {
+        let mut pane = Pane::new(Spec {
+            max_snapshot,
+            ..spec()
+        });
+        pane.feed(&dense('s'));
+        pane.feed(b"\x1b[?1049h");
+        pane.feed(&dense('p'));
+        pane.settle().await;
+        for history in [10_000, 0] {
+            let Ok(Snapshot::Text { data, .. }) = pane.screen.text(history).await else {
+                panic!("not text")
+            };
+            assert!(
+                data.len() <= max_snapshot,
+                "{} > {max_snapshot}",
+                data.len()
+            );
+            let mut term = redrawn(&pane, history).await;
+            let shown = plain(&mut term);
+            assert_eq!(shown.contains("pppp"), program, "{max_snapshot}");
+            if program {
+                // Every row starts at the left edge, styled or not.
+                assert_eq!(shown.lines().filter(|l| *l == "p".repeat(80)).count(), 24);
+            }
+            term.write(b"\x1b[?1049l");
+            assert_eq!(plain(&mut term).contains("ssss"), behind, "{max_snapshot}");
+        }
     }
 }
 

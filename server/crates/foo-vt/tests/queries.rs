@@ -109,13 +109,21 @@ const OWN_MODES: &[(&str, &str)] = &[
     ("\x1b[?2048$p", "\x1b[?2048;2$y"),
 ];
 
+/// xterm.js reports these; the library calls them unknown without naming the
+/// request, so only a patched Ghostty could answer. We claim less, not more.
+const KNOWN_DIFFERENCES: &[(&str, &str)] = &[
+    ("\x1bP$q\"p\x1b\\", "\x1bP0$r\x1b\\"),
+    ("\x1bP$q\"q\x1b\\", "\x1bP0$r\x1b\\"),
+];
+
 #[test]
 fn identity_answers_match_xterm_js() {
     let all: Vec<(String, String)> =
         serde_json::from_str(include_str!("xterm-replies.json")).unwrap();
     assert!(all.len() > 40, "{}", all.len());
     for (query, xterm) in &all {
-        let own = OWN_MODES.iter().find(|(q, _)| q == query);
+        let mut ours = OWN_MODES.iter().chain(KNOWN_DIFFERENCES);
+        let own = ours.find(|(q, _)| q == query);
         let want = own.map_or(xterm.as_str(), |&(_, reply)| reply);
         for split in [false, true] {
             assert_eq!(answer(query, split), want, "{query:?}, split: {split}");

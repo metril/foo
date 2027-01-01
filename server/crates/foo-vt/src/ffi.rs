@@ -389,7 +389,8 @@ impl Raw {
             raw.set_pointer(option, function)?;
         }
         // No clipboard-read, enquiry or XTVERSION callback: the library then
-        // answers neither of the first two, and `replies` drops the third. Output must never name host files or shared memory.
+        // answers neither of the first two, and `replies` drops the third.
+        // Output must never name host files or shared memory.
         raw.set(opt::KITTY_IMAGE_STORAGE_LIMIT, &limits.image_bytes)?;
         raw.set(opt::KITTY_IMAGE_MEDIUM_FILE, &false)?;
         raw.set_pointer(opt::KITTY_IMAGE_MEDIUM_TEMP_FILE, ptr::null())?;
@@ -547,6 +548,14 @@ impl Raw {
     pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
         let selection = self.active_selection()?;
         self.format_selection(true, extra(true), ptr::from_ref(&selection).cast())
+    }
+
+    pub fn screen_plain(&mut self) -> Result<Vec<u8>, Error> {
+        let selection = self.active_selection()?;
+        let text = self.format_selection(false, extra(false), ptr::from_ref(&selection).cast())?;
+        // A terminal needs the carriage return too.
+        let rows: Vec<&[u8]> = text.split(|&b| b == b'\n').collect();
+        Ok(rows.join(&b"\r\n"[..]))
     }
 
     pub fn behind_vt(&mut self, history: bool) -> Result<Vec<u8>, Error> {

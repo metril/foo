@@ -13,7 +13,8 @@ const queries = [
   '\x1b[=c', // DA3
   '\x1b[>q', // XTVERSION
   '\x1bP+q544e\x1b\\', // XTGETTCAP "TN"
-  '\x1bP$qm\x1b\\', // DECRQSS SGR
+  // DECRQSS: SGR, margins, cursor style, conformance level, protection.
+  ...['m', 'r', ' q', '"p', '"q'].map((setting) => `\x1bP$q${setting}\x1b\\`),
   ...[2, 4, 12, 20, 99].map((mode) => `\x1b[${mode}$p`),
   ...dec.map((mode) => `\x1b[?${mode}$p`),
 ];

@@ -89,17 +89,18 @@ fn draw(term: &mut Terminal, lines: usize, limits: foo_vt::Limits) -> Result<Vec
     Ok(text)
 }
 
-/// [`draw`] within `max_snapshot`: without history when it does not fit with it.
-fn text(term: &mut Terminal, lines: usize, init: &Init) -> Result<Vec<u8>, Error> {
+/// [`draw`] within `max_snapshot`, giving up first the history, then the screen
+/// behind, the styles and at last everything. A screen that cannot be copied is
+/// drawn alone.
+fn text(term: &mut Terminal, lines: usize, init: &Init) -> Vec<u8> {
+    let fits = |text: Result<Vec<u8>, Error>| text.ok().filter(|t| t.len() <= init.max_snapshot);
     (lines > 0)
-        .then(|| draw(term, lines, init.limits).ok())
-        .flatten()
-        .filter(|text| text.len() <= init.max_snapshot)
-        .map_or_else(
-            // A screen that cannot be copied is drawn alone.
-            || draw(term, 0, init.limits).or_else(|_| term.screen_vt()),
-            Ok,
-        )
+        .then(|| draw(term, lines, init.limits))
+        .and_then(fits)
+        .or_else(|| fits(draw(term, 0, init.limits)))
+        .or_else(|| fits(term.screen_vt()))
+        .or_else(|| fits(term.screen_plain()))
+        .unwrap_or_default()
 }
 
 fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
@@ -199,9 +200,7 @@ fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
             }
             wire::TEXT => {
                 let lines = wire::Fields(&body).u64().ok_or_else(invalid)? as usize;
-                let text = sys::with_cpu_budget(whole, || text(&mut term, lines, &init))
-                    .0
-                    .map_err(io::Error::other)?;
+                let text = sys::with_cpu_budget(whole, || text(&mut term, lines, &init)).0;
                 send(socket, wire::DATA, &[&[wire::DATA_OK], &text])?;
             }
             _ => return Err(invalid()),

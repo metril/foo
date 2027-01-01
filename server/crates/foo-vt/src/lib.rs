@@ -240,6 +240,12 @@ impl Terminal {
         self.raw.behind_vt(history)
     }
 
+    /// The visible screen as unstyled output that draws it on a reset
+    /// terminal.
+    pub fn screen_plain(&mut self) -> Result<Vec<u8>, Error> {
+        self.raw.screen_plain()
+    }
+
     /// Change `Limits::scrollback_bytes`. Older pages go as output arrives.
     pub fn set_scrollback_bytes(&mut self, bytes: usize) -> Result<(), Error> {
         self.raw.set_scrollback_bytes(bytes)
