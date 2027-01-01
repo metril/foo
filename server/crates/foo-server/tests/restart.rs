@@ -366,3 +366,47 @@ fn a_pane_out_of_reach_at_one_start_is_a_session_at_the_next() {
     c.see(first, "still\r\nstill");
     assert!(c.create("exec cat") > back.session);
 }
+
+#[test]
+fn a_damaged_next_number_does_not_stop_the_server() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    fx.kill_server();
+    std::fs::write(fx.runtime().join("next"), "0").unwrap();
+    fx.start();
+    assert!(fx.connect().create("exec cat") > first);
+}
+
+#[test]
+fn a_pane_out_of_reach_keeps_its_number_when_the_saved_one_is_lost() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let second = c.create_at(&["cat"], beside(first, true));
+    let third = c.create("exec cat");
+    // First out of reach: the session of its number stays with the second.
+    let refuse = |fx: &mut Fixture, pane: u32| {
+        let socket = foo_hold::socket_path(&fx.runtime(), &pane.to_string());
+        let aside = socket.with_extension("aside");
+        std::fs::rename(&socket, &aside).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let other = std::thread::spawn(move || drop(listener.accept().unwrap()));
+        fx.start();
+        other.join().unwrap();
+        move || std::fs::rename(aside, socket).unwrap()
+    };
+    fx.kill_server();
+    let back = refuse(&mut fx, first);
+    fx.kill_server();
+    back();
+    // Now the third, whose number is the next one up.
+    std::fs::write(fx.runtime().join("next"), "1").unwrap();
+    let _back = refuse(&mut fx, third);
+    let sessions = fx.connect().sessions();
+    let moved = sessions
+        .iter()
+        .find(|s| panes_of(s) == [[first]])
+        .expect("a session of its own");
+    assert!(moved.session > third && moved.session > second);
+}

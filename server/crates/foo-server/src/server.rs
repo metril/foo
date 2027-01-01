@@ -401,8 +401,10 @@ impl Server {
             });
         }
         let ids: Vec<u32> = adopted.iter().map(|s| s.info.pane).collect();
-        let used = self.next_number.get() - 1;
-        let layout = Layout::restore(&arrange::saved(&self.config.runtime_dir), &ids, used);
+        let used = self.next_number.get().saturating_sub(1);
+        // Panes out of reach keep their numbers too.
+        let saved = arrange::saved(&self.config.runtime_dir);
+        let layout = Layout::restore(&saved, &ids, used.max(highest));
         let past = highest.max(layout.highest()).saturating_add(1);
         self.next_number.set(self.next_number.get().max(past));
         if let Err(e) = self.persist_numbers(0) {
