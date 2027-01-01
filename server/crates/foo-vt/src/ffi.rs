@@ -18,8 +18,8 @@ use std::ptr::{self, NonNull};
 use crate::replies::as_xterm;
 use crate::trim::Trim;
 use crate::{
-    Clipboard, Colors, Error, Event, Limits, MAX_PENDING_EVENTS, MAX_PENDING_REPLY_BYTES,
-    PromptKind, sanitize,
+    Clipboard, Colors, Error, Event, Limits, MAX_PENDING_EVENTS, MAX_PENDING_REPLY_BYTES, Marks,
+    sanitize,
 };
 
 type Handle = *mut c_void;
@@ -258,6 +258,9 @@ pub struct Sink {
     dark: bool,
     bell: bool,
     title: bool,
+    /// `Marks::open` as it was when the title was last set.
+    title_running: Option<bool>,
+    pub marks: Option<Marks>,
     pwd: bool,
     /// The screen as last reported.
     alternate: bool,
@@ -355,6 +358,8 @@ impl Raw {
             dark: true,
             bell: false,
             title: false,
+            title_running: None,
+            marks: None,
             pwd: false,
             alternate: false,
         });
@@ -486,9 +491,10 @@ impl Raw {
         // Only the latest is kept, even past the queue limit.
         if title {
             let title = self.title();
+            let running = self.sink_mut().title_running;
             let events = &mut self.sink_mut().events;
-            events.retain(|e| !matches!(e, Event::Title(_)));
-            events.push(Event::Title(title));
+            events.retain(|e| !matches!(e, Event::Title(..)));
+            events.push(Event::Title(title, running));
         }
         if pwd {
             let pwd = self.pwd();
@@ -502,6 +508,10 @@ impl Raw {
             let events = &mut sink.events;
             events.retain(|e| !matches!(e, Event::AlternateScreen(_)));
             events.push(Event::AlternateScreen(alternate));
+        }
+        if let Some(marks) = sink.marks {
+            sink.events.retain(|e| !matches!(e, Event::Command(_)));
+            sink.events.push(Event::Command(marks));
         }
     }
 
@@ -848,7 +858,10 @@ extern "C" fn on_bell(_: Handle, sink: *mut Sink) {
 }
 
 extern "C" fn on_title(_: Handle, sink: *mut Sink) {
-    with_sink(sink, |s| s.title = true);
+    with_sink(sink, |s| {
+        s.title = true;
+        s.title_running = s.marks.map(|m| m.open);
+    });
 }
 
 extern "C" fn on_pwd(_: Handle, sink: *mut Sink) {
@@ -949,15 +962,29 @@ extern "C" fn on_prompt(_: Handle, sink: *mut Sink, prompt: *const SemanticPromp
     with_sink(sink, |s| {
         // SAFETY: the struct is lent for this call.
         let p = unsafe { &*prompt };
-        let kind = match p.kind {
-            1 => PromptKind::PromptStart,
-            2 => PromptKind::InputStart,
-            3 => PromptKind::OutputStart,
-            4 => PromptKind::CommandEnd,
+        // A prompt, input, output or the command's end.
+        let exit = match p.kind {
+            3 => {
+                s.marks = Some(Marks {
+                    started: true,
+                    open: true,
+                    exit: None,
+                });
+                return;
+            }
+            1 => None,
+            4 => p.has_exit_code.then_some(p.exit_code),
             _ => return,
         };
-        let exit_code = p.has_exit_code.then_some(p.exit_code);
-        s.push(Event::Prompt { kind, exit_code });
+        let marks = s.marks.get_or_insert(Marks {
+            started: false,
+            open: true,
+            exit: None,
+        });
+        // Only an open command ends.
+        if std::mem::replace(&mut marks.open, false) {
+            marks.exit = exit;
+        }
     });
 }
 

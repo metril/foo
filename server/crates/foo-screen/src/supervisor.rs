@@ -20,7 +20,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::checkpoint::{Checkpoint, Store};
+use crate::checkpoint::{Checkpoint, State, Store};
 use crate::wire::{self, Fields};
 
 /// Largest piece of output in one request.
@@ -130,6 +130,9 @@ pub enum Output {
     NeedOutput {
         from: u64,
     },
+    /// Given once at the start, then on each change. A newer one replaces an
+    /// unread one, and none is dropped.
+    State(State),
     Notice(Notice),
 }
 
@@ -324,13 +327,13 @@ impl Drop for Screen {
 /// and I/O enabled. The first message is `NeedOutput` with where to read from.
 pub fn spawn(spec: Spec) -> (Screen, mpsc::Receiver<Output>) {
     let mut store = Store::new(spec.checkpoint.clone());
-    let (checkpoint, handled) = store.load().unwrap_or_else(|| {
+    let (checkpoint, handled, state) = store.load().unwrap_or_else(|| {
         let checkpoint = Checkpoint {
             seq: spec.start_seq,
             size: spec.size,
             data: Bytes::new(),
         };
-        (checkpoint, spec.start_seq)
+        (checkpoint, spec.start_seq, State::default())
     });
     let shared = Arc::new(Shared {
         inbox: Mutex::new(Inbox {
@@ -350,6 +353,7 @@ pub fn spawn(spec: Spec) -> (Screen, mpsc::Receiver<Output>) {
         size: checkpoint.size,
         ck: checkpoint,
         handled,
+        state,
         store,
         spec,
         shared: Arc::clone(&shared),
@@ -367,6 +371,7 @@ pub fn spawn(spec: Spec) -> (Screen, mpsc::Receiver<Output>) {
     supervisor.emit(Output::NeedOutput {
         from: supervisor.pos,
     });
+    supervisor.emit(Output::State(state));
     tokio::spawn(supervisor.run(tx));
     (Screen { shared }, rx)
 }
@@ -496,6 +501,8 @@ struct Supervisor {
     ck: Checkpoint,
     /// Replies and events for output before this have been passed on.
     handled: u64,
+    /// The pane as of that output.
+    state: State,
     /// Position of the next byte to send.
     pos: u64,
     size: Size,
@@ -542,6 +549,10 @@ impl Supervisor {
     /// Queue for the server. Replies and events are dropped when it is far
     /// behind; requests and notices never are.
     fn emit(&mut self, output: Output) {
+        // It weighs nothing, so only the one it replaces goes.
+        if matches!(output, Output::State(_)) {
+            self.outbox.retain(|o| !matches!(o, Output::State(_)));
+        }
         let weight = weight(&output);
         if weight == 0 || self.outbox_bytes + weight <= OUTBOX_BYTES {
             self.outbox_bytes += weight;
@@ -814,6 +825,7 @@ impl Supervisor {
                 if !self.ck.data.is_empty() && body.get(1) != Some(&1) {
                     // The checkpoint does not restore; carry on without it.
                     self.ck.data = Bytes::new();
+                    self.blank();
                 }
             }
             Sent::Output { to, .. } => {
@@ -927,19 +939,33 @@ impl Supervisor {
                 bytes: replies.to_vec(),
             });
         }
+        let mut state = self.state;
         for _ in 0..count {
-            let event = wire::event(&mut f)?;
-            self.emit(Output::Event { seq, event });
+            match wire::event(&mut f)? {
+                Event::Command(marks) => state.mark(marks),
+                Event::AlternateScreen(on) => state.alternate = on,
+                event => self.emit(Output::Event { seq, event }),
+            }
+        }
+        // Events come first: a title is judged by the state before them.
+        let changed = state != self.state;
+        if changed {
+            self.state = state;
+            self.emit(Output::State(state));
         }
         if !replies.is_empty() || count > 0 {
-            self.store.set_handled(seq);
+            self.store.set_handled(seq, state);
         }
         Some(())
     }
 
     fn save(&mut self, checkpoint: Checkpoint) {
         // A few milliseconds at worst: the directory is in memory.
-        if self.store.save(&checkpoint, self.handled).is_err() {
+        if self
+            .store
+            .save(&checkpoint, self.handled, self.state)
+            .is_err()
+        {
             self.emit(Output::Notice(Notice::CheckpointFailed));
         }
         self.ck = checkpoint;
@@ -984,10 +1010,19 @@ impl Supervisor {
         })
     }
 
+    /// The terminal is a new one: back on the main screen.
+    fn blank(&mut self) {
+        if std::mem::take(&mut self.state.alternate) {
+            self.emit(Output::State(self.state));
+            self.store.set_handled(self.handled, self.state);
+        }
+    }
+
     /// Forget the terminal; carry on with a new one from `seq`.
     fn fresh(&mut self, seq: u64) {
         self.handled = self.handled.max(seq);
         self.resizes.clear();
+        self.blank();
         self.save(Checkpoint {
             seq,
             size: self.size,
@@ -1080,6 +1115,7 @@ impl Supervisor {
         if culprit_was_ready {
             if self.restore_failed {
                 self.ck.data = Bytes::new();
+                self.blank();
             }
             self.restore_failed = true;
         }

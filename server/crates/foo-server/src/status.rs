@@ -1,7 +1,7 @@
 //! What a pane is doing, from facts about it. Pure: the clock is passed in.
 
 use foo_proto::pb;
-use foo_screen::vt::PromptKind;
+use foo_screen::State as Screen;
 use pb::attention::Kind;
 
 use crate::front::Front;
@@ -14,10 +14,11 @@ const NOTIFICATION_STANDS_MS: u64 = 5_000;
 
 /// Something learnt about a pane.
 pub enum Fact {
-    Prompt(PromptKind, Option<i32>),
-    /// The program set the title.
-    Title,
-    AlternateScreen(bool),
+    /// The shell's marks and the screen, as they now are.
+    Screen(Screen),
+    /// The program set the title; whether a command was then open, if the
+    /// same write said.
+    Title(Option<bool>),
     Bell,
     Notification(String),
     Front(Front),
@@ -36,24 +37,16 @@ pub fn running(status: &pb::PaneStatus) -> bool {
 /// Take `fact` into `status`; whether anything changed.
 pub fn apply(status: &mut pb::PaneStatus, fact: Fact, now_ms: u64) -> bool {
     match fact {
-        Fact::Prompt(PromptKind::OutputStart, _) => {
-            status.command = Some(pb::Command {
-                started_ms: now_ms,
-                ended_ms: None,
-                exit: None,
-            });
-            true
+        Fact::Screen(screen) => {
+            let alternate = screen.alternate;
+            let switched = std::mem::replace(&mut status.full_screen, alternate) != alternate;
+            command(status, screen, now_ms) | switched
         }
-        Fact::Prompt(PromptKind::CommandEnd, exit) => end(status, exit, now_ms),
-        // Its end was lost, or the shell sends none.
-        Fact::Prompt(PromptKind::PromptStart, _) => end(status, None, now_ms),
-        Fact::Prompt(PromptKind::InputStart, _) => false,
-        Fact::Title => {
-            let by_program = running(status) && !status.title_by_program;
+        Fact::Title(ran) => {
+            let by_program = ran.unwrap_or_else(|| running(status)) && !status.title_by_program;
             status.title_by_program |= by_program;
             by_program
         }
-        Fact::AlternateScreen(on) => std::mem::replace(&mut status.full_screen, on) != on,
         Fact::Bell => {
             let stands = status.attention.as_ref().is_some_and(|a| {
                 a.kind() == Kind::Notification
@@ -102,13 +95,35 @@ fn forget(status: &mut pb::PaneStatus) -> bool {
     had
 }
 
-/// End the open command, if there is one.
-fn end(status: &mut pb::PaneStatus, exit: Option<i32>, now_ms: u64) -> bool {
-    let Some(command) = status.command.as_mut().filter(|c| c.ended_ms.is_none()) else {
+/// Bring the command up to what the screen knows; whether it changed.
+fn command(status: &mut pb::PaneStatus, screen: Screen, now_ms: u64) -> bool {
+    // The shell has sent no mark.
+    if screen.number == 0 {
         return false;
-    };
-    (command.ended_ms, command.exit) = (Some(now_ms), exit);
-    forget(status);
+    }
+    let was_open = running(status);
+    let ended = (!screen.open).then_some(now_ms);
+    match &mut status.command {
+        Some(c) if c.number == screen.number && c.ended_ms.is_none() => {
+            if screen.open {
+                return false;
+            }
+            (c.ended_ms, c.exit) = (ended, screen.exit);
+        }
+        Some(c) if c.number == screen.number && !screen.open => return false,
+        command => {
+            *command = Some(pb::Command {
+                started_ms: now_ms,
+                ended_ms: ended,
+                exit: screen.exit,
+                number: screen.number,
+            });
+        }
+    }
+    // One that ended takes what was its with it.
+    if was_open || ended.is_some() {
+        forget(status);
+    }
     true
 }
 
@@ -126,7 +141,6 @@ fn attend(status: &mut pb::PaneStatus, kind: Kind, text: String, at_ms: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use PromptKind::{CommandEnd, InputStart, OutputStart, PromptStart};
     use pb::agent::State;
 
     const NOW: u64 = 1_000_000;
@@ -155,37 +169,54 @@ mod tests {
         status
     }
 
-    fn command(started: u64, ended: Option<u64>, exit: Option<i32>) -> Option<pb::Command> {
+    fn command(n: u32, started: u64, ended: Option<u64>, exit: Option<i32>) -> Option<pb::Command> {
         Some(pb::Command {
+            number: n,
             started_ms: NOW + started,
             ended_ms: ended.map(|e| NOW + e),
             exit,
         })
     }
 
+    fn screen(number: u32, open: bool, exit: Option<i32>) -> Fact {
+        Fact::Screen(Screen {
+            number,
+            open,
+            exit,
+            alternate: false,
+        })
+    }
+
     #[test]
-    fn marks_open_and_end_a_command() {
-        let start = || Fact::Prompt(OutputStart, None);
-        assert_eq!(after([start()]).command, command(0, None, None));
-        let ended = after([start(), Fact::Prompt(CommandEnd, Some(3))]);
-        assert_eq!(ended.command, command(0, Some(1000), Some(3)));
-        // A lost end: the next prompt ends it.
-        let prompt = after([start(), Fact::Prompt(PromptStart, None)]);
-        assert_eq!(prompt.command, command(0, Some(1000), None));
-        assert_eq!(after([start(), start()]).command, command(1000, None, None));
-        // Nothing is open to end.
-        let mut status = pb::PaneStatus::default();
-        for kind in [PromptStart, InputStart, CommandEnd] {
-            assert!(!apply(&mut status, Fact::Prompt(kind, Some(0)), NOW));
+    fn a_command_follows_what_the_screen_knows() {
+        let start = || screen(1, true, None);
+        assert_eq!(after([start()]).command, command(1, 0, None, None));
+        let ended = after([start(), screen(1, false, Some(3))]);
+        assert_eq!(ended.command, command(1, 0, Some(1000), Some(3)));
+        // One that started and ended unseen.
+        let unseen = after([
+            start(),
+            screen(1, false, Some(0)),
+            screen(2, false, Some(0)),
+        ]);
+        assert_eq!(unseen.command, command(2, 2000, Some(2000), Some(0)));
+        let next = after([start(), screen(2, true, None)]);
+        assert_eq!(next.command, command(2, 1000, None, None));
+        // The same again changes nothing, and no mark at all is no command.
+        for (mut status, same) in [
+            (after([start()]), start()),
+            (ended, screen(1, false, Some(3))),
+            (Default::default(), screen(0, false, None)),
+        ] {
+            assert!(!apply(&mut status, same, NOW + 9000));
         }
-        assert_eq!(status, Default::default());
     }
 
     /// An agent, its name and a title set by a program, in an open command.
     fn busy() -> Vec<Fact> {
         vec![
-            Fact::Prompt(OutputStart, None),
-            Fact::Title,
+            screen(1, true, None),
+            Fact::Title(None),
             agent("x"),
             Fact::Name("n".into()),
         ]
@@ -196,9 +227,9 @@ mod tests {
         let status = after(busy());
         assert!(status.title_by_program && status.agent.is_some());
         assert_eq!(status.agent_name, "n");
-        for end in [CommandEnd, PromptStart] {
+        for end in [screen(1, false, None), screen(2, true, None)] {
             let mut status = after(busy());
-            assert!(apply(&mut status, Fact::Prompt(end, None), NOW));
+            assert!(apply(&mut status, end, NOW));
             assert!(!status.title_by_program && status.agent.is_none());
             assert_eq!(status.agent_name, "");
         }
@@ -218,15 +249,23 @@ mod tests {
 
     #[test]
     fn the_program_in_front_and_the_screen_are_kept() {
-        let mut status = after([front("vim", false), Fact::AlternateScreen(true)]);
+        let full = |alternate| {
+            Fact::Screen(Screen {
+                alternate,
+                ..Default::default()
+            })
+        };
+        let mut status = after([front("vim", false), full(true)]);
         assert_eq!((&*status.program, status.full_screen), ("vim", true));
         // A name that could not be read changes nothing.
         assert!(!apply(&mut status, front("", false), NOW));
         assert!(!apply(&mut status, front("vim", false), NOW));
-        assert!(!apply(&mut status, Fact::AlternateScreen(true), NOW));
-        assert!(apply(&mut status, Fact::AlternateScreen(false), NOW));
-        // A title counts only while a command runs.
-        assert!(!apply(&mut status, Fact::Title, NOW));
+        assert!(!apply(&mut status, full(true), NOW));
+        assert!(apply(&mut status, full(false), NOW));
+        // A title counts only while a command runs, or ran as it was set.
+        assert!(!apply(&mut status, Fact::Title(None), NOW));
+        assert!(!apply(&mut status, Fact::Title(Some(false)), NOW));
+        assert!(apply(&mut status, Fact::Title(Some(true)), NOW));
     }
 
     #[test]

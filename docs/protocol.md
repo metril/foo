@@ -204,8 +204,8 @@ until something is known. Nothing is read from the screen, and times are the
 host's clock in Unix milliseconds.
 
 - `command` is the latest between OSC 133 marks: `C` opens it, and `D`, or else
-  the next `A`, ends it. Absent without shell integration. Ending one clears
-  `agent`, `agent_name` and `title_by_program`.
+  the next `A`, ends it. `number` counts them from 1. Absent without shell
+  integration. Ending one clears `agent`, `agent_name` and `title_by_program`.
 - `program` is the name of the foreground process group's leader. It is looked
   up when a command starts or ends, the title changes, the screen switches, an
   agent reports, on `Close`, and when a restarted server adopts the pane. With
@@ -221,7 +221,14 @@ host's clock in Unix milliseconds.
 The first change is sent at once, then at most one status a second for each
 pane, the last one always arriving. An unsent status may be replaced by a newer
 one. The status survives a server restart, and output parsed before it changes
-nothing again. A change still waiting its second is lost if the server crashes.
+nothing again.
+
+`command` and `full_screen` are state, kept with the screen's position: a crash
+or a flood of output does not lose how they now are. The times of a command
+seen only after a restart are the restart's, and of several that ran unseen
+only the last is told. A bell, a notification, `title_by_program`, `program`
+or a report still waiting its second may be lost in a crash, and the first
+three in a flood.
 
 ## Error codes
 `bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,

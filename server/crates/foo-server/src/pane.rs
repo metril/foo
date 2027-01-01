@@ -10,8 +10,8 @@ use bytes::{Bytes, BytesMut};
 use foo_hold::proto::{self, Reply, Status};
 use foo_hold::{Hello, WinSize};
 use foo_proto::pb;
-use foo_screen::vt::{Event, PromptKind};
-use foo_screen::{Notice, Output, Screen, Snapshot};
+use foo_screen::vt::Event;
+use foo_screen::{Notice, Output, Screen, Snapshot, State};
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -583,6 +583,7 @@ impl Pane {
             }
             Output::NeedOutput { from } => self.rewind(from),
             Output::Event { event, .. } => self.screen_event(event),
+            Output::State(state) => self.screen_state(state),
             Output::Notice(notice) => {
                 // Gaps and restarts are routine under a flood. The others are
                 // logged once a pane, so the log cannot grow without bound.
@@ -604,9 +605,32 @@ impl Pane {
         }
     }
 
+    /// Take in the command and screen, looking the program up if they moved.
+    fn screen_state(self: &Rc<Self>, state: State) {
+        let seen = || {
+            let info = self.info.borrow();
+            let s = info.status.as_ref()?;
+            let command = s.command.as_ref().map(|c| (c.number, c.ended_ms.is_some()));
+            Some((command, s.full_screen))
+        };
+        let before = seen().unwrap_or_default();
+        self.fact(Fact::Screen(state));
+        let after = seen().unwrap_or_default();
+        if before == after {
+            return;
+        }
+        if before.0 != after.0 && self.command_open() {
+            self.look_soon();
+        } else if before.0 != after.0 {
+            self.look();
+        } else {
+            self.look_soon();
+        }
+    }
+
     fn screen_event(self: &Rc<Self>, happened: Event) {
         match happened {
-            Event::Title(title) => {
+            Event::Title(title, ran) => {
                 let title = text::clean(&title, text::MAX_NAME);
                 let changed = self.info.borrow().title != title;
                 if changed {
@@ -615,7 +639,7 @@ impl Pane {
                     self.server
                         .broadcast(event(self.id, pb::event::Kind::Title(title)), (self.id, 1));
                 }
-                self.fact(Fact::Title);
+                self.fact(Fact::Title(ran));
                 if changed {
                     self.look();
                 }
@@ -654,19 +678,8 @@ impl Pane {
                 self.ask("notifications", said);
             }
             Event::Bell => self.fact(Fact::Bell),
-            Event::AlternateScreen(on) => {
-                self.fact(Fact::AlternateScreen(on));
-                self.look_soon();
-            }
-            Event::Prompt { kind, exit_code } => {
-                let ran = self.command_open();
-                self.fact(Fact::Prompt(kind, exit_code));
-                if kind == PromptKind::OutputStart {
-                    self.look_soon();
-                } else if ran && !self.command_open() {
-                    self.look();
-                }
-            }
+            // The screen's supervisor keeps these as state.
+            Event::AlternateScreen(_) | Event::Command(_) => {}
         }
     }
 

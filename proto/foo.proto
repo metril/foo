@@ -334,6 +334,8 @@ message Command {
   // Absent while it runs.
   optional uint64 ended_ms = 2;
   optional int32 exit = 3;
+  // Which command of the pane this is, from 1.
+  uint32 number = 4;
 }
 
 message Attention {

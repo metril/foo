@@ -491,6 +491,7 @@ fn version_3(cases: &mut Cases) {
             started_ms: 1_798_761_600_000,
             ended_ms: Some(1_798_761_601_000),
             exit: Some(1),
+            number: 2,
         }),
         attention: Some(pb::Attention {
             kind: pb::attention::Kind::Notification.into(),

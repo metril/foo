@@ -4,7 +4,7 @@
 
 use std::io::{self, Read};
 
-use foo_vt::{Clipboard, Event, Limits, PromptKind};
+use foo_vt::{Clipboard, Event, Limits, Marks};
 
 /// Largest message: a snapshot at the import limit, with room for the header.
 pub const MAX_MESSAGE: usize = (64 << 20) + 1024;
@@ -138,8 +138,8 @@ pub fn limits(f: &mut Fields) -> Option<Limits> {
 
 pub fn put_event(out: &mut Vec<u8>, event: &Event) {
     match event {
-        Event::Title(s) => {
-            out.push(0);
+        Event::Title(s, running) => {
+            out.extend([0, running.map_or(0, |r| 1 + u8::from(r))]);
             put_bytes(out, s.as_bytes());
         }
         Event::Pwd(s) => {
@@ -166,23 +166,20 @@ pub fn put_event(out: &mut Vec<u8>, event: &Event) {
             put_bytes(out, title.as_bytes());
             put_bytes(out, body.as_bytes());
         }
-        Event::Prompt { kind, exit_code } => {
-            out.push(5);
-            out.push(match kind {
-                PromptKind::PromptStart => 0,
-                PromptKind::InputStart => 1,
-                PromptKind::OutputStart => 2,
-                PromptKind::CommandEnd => 3,
-            });
-            out.push(u8::from(exit_code.is_some()));
-            out.extend(exit_code.unwrap_or(0).to_le_bytes());
+        Event::Command(m) => {
+            out.extend([5, u8::from(m.started), u8::from(m.open)]);
+            out.push(u8::from(m.exit.is_some()));
+            out.extend(m.exit.unwrap_or(0).to_le_bytes());
         }
     }
 }
 
 pub fn event(f: &mut Fields) -> Option<Event> {
     Some(match f.u8()? {
-        0 => Event::Title(f.string()?),
+        0 => {
+            let running = f.u8()?;
+            Event::Title(f.string()?, (running != 0).then_some(running == 2))
+        }
         1 => Event::Pwd(f.string()?),
         2 => Event::Bell,
         3 => {
@@ -202,18 +199,14 @@ pub fn event(f: &mut Fields) -> Option<Event> {
             body: f.string()?,
         },
         5 => {
-            let kind = match f.u8()? {
-                0 => PromptKind::PromptStart,
-                1 => PromptKind::InputStart,
-                2 => PromptKind::OutputStart,
-                _ => PromptKind::CommandEnd,
-            };
+            let (started, open) = (f.u8()? != 0, f.u8()? != 0);
             let some = f.u8()? != 0;
             let code = f.u32()? as i32;
-            Event::Prompt {
-                kind,
-                exit_code: some.then_some(code),
-            }
+            Event::Command(Marks {
+                started,
+                open,
+                exit: some.then_some(code),
+            })
         }
         6 => Event::AlternateScreen(f.u8()? != 0),
         _ => return None,

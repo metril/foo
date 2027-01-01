@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use foo_screen::{Notice, Output, Screen, Size, Snapshot, Spec};
+use foo_screen::{Notice, Output, Screen, Size, Snapshot, Spec, State};
 use foo_vt::{Event, Limits, Terminal};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
@@ -53,6 +53,7 @@ pub struct Pane {
     pub events: Vec<Event>,
     pub notices: Vec<Notice>,
     pub requested: Vec<u64>,
+    pub states: Vec<State>,
 }
 
 impl Pane {
@@ -75,6 +76,7 @@ impl Pane {
             events: Vec::new(),
             notices: Vec::new(),
             requested: Vec::new(),
+            states: Vec::new(),
         }
     }
 
@@ -98,6 +100,7 @@ impl Pane {
             Output::Reply { bytes, .. } => self.replies.extend(bytes),
             Output::Event { event, .. } => self.events.push(event),
             Output::Notice(notice) => self.notices.push(notice),
+            Output::State(state) => self.states.push(state),
             Output::NeedOutput { from } => {
                 self.requested.push(from);
                 let mut from = from as usize;

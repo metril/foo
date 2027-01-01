@@ -15,6 +15,7 @@ mod supervisor;
 mod sys;
 mod wire;
 
+pub use checkpoint::State;
 pub use child::{Hook, run, run_with};
 /// The types of [`Output::Event`].
 pub use foo_vt as vt;

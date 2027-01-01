@@ -1,6 +1,6 @@
 //! Events are only events, and everything kept is bounded.
 
-use foo_vt::{Clipboard, Event, Limits, MAX_PENDING_EVENTS, PromptKind, Terminal};
+use foo_vt::{Clipboard, Event, Limits, MAX_PENDING_EVENTS, Marks, Terminal};
 
 fn terminal(limits: Limits) -> Terminal {
     Terminal::new(80, 24, limits).unwrap()
@@ -31,16 +31,13 @@ fn host_requests_become_events() {
                 title: "Build".into(),
                 body: "done".into()
             },
-            Event::Prompt {
-                kind: PromptKind::PromptStart,
-                exit_code: None
-            },
-            Event::Prompt {
-                kind: PromptKind::CommandEnd,
-                exit_code: Some(2)
-            },
-            Event::Title("a title".into()),
+            Event::Title("a title".into(), None),
             Event::Pwd("file://h/tmp".into()),
+            Event::Command(Marks {
+                started: false,
+                open: false,
+                exit: None
+            }),
         ]
     );
     let mut replies = Vec::new();
@@ -207,4 +204,49 @@ fn a_change_of_screen_is_reported_once_and_last() {
     term.write(b"\x1bc");
     let events: Vec<_> = term.drain_events().collect();
     assert_eq!(events, [Event::AlternateScreen(false)]);
+}
+
+fn marks(started: bool, open: bool, exit: Option<i32>) -> Event {
+    Event::Command(Marks {
+        started,
+        open,
+        exit,
+    })
+}
+
+#[test]
+fn a_command_is_reported_as_state_past_any_number_of_events() {
+    let mut t = terminal(Limits::default());
+    let notes = "\x1b]9;n\x07".repeat(300);
+    let write = format!("\x1b]133;C\x07{notes}\x1b]133;D;3\x07\x1b]133;A\x07");
+    let got = events(&mut t, write.as_bytes());
+    assert_eq!(got.len(), MAX_PENDING_EVENTS + 1);
+    assert_eq!(got.last(), Some(&marks(true, false, Some(3))));
+    assert_eq!(
+        events(&mut t, b"\x1b]133;D;5\x07\x1b]133;C\x07"),
+        [marks(true, true, None)]
+    );
+    // A prompt ends an open command.
+    assert_eq!(
+        events(&mut t, b"\x1b]133;A\x07\x1b]133;D;1\x07"),
+        [marks(false, false, None)]
+    );
+    assert!(events(&mut t, b"\x1b]133;B\x07").is_empty());
+}
+
+#[test]
+fn a_title_says_whether_a_command_ran_when_it_was_set() {
+    let mut t = terminal(Limits::default());
+    for (write, running) in [
+        ("\x1b]2;a\x07", None),
+        ("\x1b]2;b\x07\x1b]133;C\x07", None),
+        ("\x1b]133;C\x07\x1b]2;c\x07\x1b]133;D\x07", Some(true)),
+        ("\x1b]133;D\x07\x1b]2;d\x07", Some(false)),
+    ] {
+        let title = (events(&mut t, write.as_bytes()).into_iter()).find_map(|e| match e {
+            Event::Title(_, running) => Some(running),
+            _ => None,
+        });
+        assert_eq!(title, Some(running), "{write:?}");
+    }
 }

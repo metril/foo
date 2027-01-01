@@ -1300,6 +1300,9 @@ public nonisolated struct Foo_V1_Command: Sendable {
   /// Clears the value of `exit`. Subsequent reads from it will return its default value.
   public mutating func clearExit() {self._exit = nil}
 
+  /// Which command of the pane this is, from 1.
+  public var number: UInt32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3690,7 +3693,7 @@ nonisolated extension Foo_V1_PaneStatus: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension Foo_V1_Command: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}started_ms\0\u{3}ended_ms\0\u{1}exit\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}started_ms\0\u{3}ended_ms\0\u{1}exit\0\u{1}number\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3701,6 +3704,7 @@ nonisolated extension Foo_V1_Command: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 1: try { try decoder.decodeSingularUInt64Field(value: &self.startedMs) }()
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self._endedMs) }()
       case 3: try { try decoder.decodeSingularInt32Field(value: &self._exit) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.number) }()
       default: break
       }
     }
@@ -3720,6 +3724,9 @@ nonisolated extension Foo_V1_Command: SwiftProtobuf.Message, SwiftProtobuf._Mess
     try { if let v = self._exit {
       try visitor.visitSingularInt32Field(value: v, fieldNumber: 3)
     } }()
+    if self.number != 0 {
+      try visitor.visitSingularUInt32Field(value: self.number, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3727,6 +3734,7 @@ nonisolated extension Foo_V1_Command: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.startedMs != rhs.startedMs {return false}
     if lhs._endedMs != rhs._endedMs {return false}
     if lhs._exit != rhs._exit {return false}
+    if lhs.number != rhs.number {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

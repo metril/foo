@@ -86,20 +86,26 @@ pub enum Clipboard {
     Primary,
 }
 
+/// What the shell's marks since the last drain come to. A command is open from
+/// its output's start to its end, or else to the next prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptKind {
-    PromptStart,
-    InputStart,
-    OutputStart,
-    CommandEnd,
+pub struct Marks {
+    /// A command started.
+    pub started: bool,
+    /// One is open after the last mark.
+    pub open: bool,
+    /// How the latest to end did, if it said.
+    pub exit: Option<i32>,
 }
 
 /// Something the program asked of the host. Nothing here has been applied.
-/// `Title`, `Pwd` and `AlternateScreen` come once, last, with the latest value.
+/// `Title`, `Pwd`, `AlternateScreen` and `Command` are state: each comes once,
+/// after the others, with the latest value, however many those are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The title changed; control characters are already removed.
-    Title(String),
+    /// The title changed; control characters are already removed. Whether a
+    /// command was open when it was set, if a mark since the last drain says.
+    Title(String, Option<bool>),
     /// The program moved to the alternate screen, or left it.
     AlternateScreen(bool),
     /// The reported working directory (usually a `file://` URL) changed.
@@ -114,10 +120,7 @@ pub enum Event {
         title: String,
         body: String,
     },
-    Prompt {
-        kind: PromptKind,
-        exit_code: Option<i32>,
-    },
+    Command(Marks),
 }
 
 /// Colours reported to programs that ask.
@@ -188,6 +191,7 @@ impl Terminal {
     pub fn drain_events(&mut self) -> std::vec::Drain<'_, Event> {
         let sink = self.raw.sink_mut();
         sink.clipboard_bytes = 0;
+        sink.marks = None;
         sink.events.drain(..)
     }
 

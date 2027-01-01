@@ -61,6 +61,20 @@ fn close(c: &mut Client, pane: u32) -> pb::close_reply::Result {
     }
 }
 
+/// The server's screen processes. Their environment is empty, so they are
+/// found as its children.
+fn screens(fx: &Fixture) -> Vec<i32> {
+    let tasks = format!("/proc/{0}/task/{0}/children", fx.pid());
+    let children = std::fs::read_to_string(tasks).unwrap();
+    (children.split_whitespace())
+        .map(|pid| pid.parse().unwrap())
+        .filter(|pid| {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            line.ends_with(b"\0screen\0")
+        })
+        .collect()
+}
+
 #[test]
 fn a_command_is_seen_to_run_and_end_with_its_status() {
     let fx = Fixture::new();
@@ -245,16 +259,7 @@ fn nothing_is_repeated_after_a_restart() {
     c.attach(pane);
     check(&mut c, "after the server");
     // The same when a screen process is replaced.
-    // Their environment is empty, so they are found as the server's children.
-    let tasks = format!("/proc/{0}/task/{0}/children", fx.pid());
-    let children = std::fs::read_to_string(tasks).unwrap();
-    let screens: Vec<i32> = (children.split_whitespace())
-        .map(|pid| pid.parse().unwrap())
-        .filter(|pid| {
-            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-            line.ends_with(b"\0screen\0")
-        })
-        .collect();
+    let screens = screens(&fx);
     assert_eq!(screens.len(), 2);
     for pid in screens {
         unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -291,4 +296,74 @@ fn hostile_text_is_cleaned() {
     let text = s.agent.unwrap().text;
     assert_eq!((text.len(), &text[..5]), (1024, "a]0;x"));
     assert_eq!((s.agent_name.len(), &s.agent_name[..5]), (256, "a]0;x"));
+}
+
+/// A server killed, with its screens or not, just after a short command ended.
+fn crash_after_a_command(screens_too: bool) {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let pane = c.create_argv("p", &["/bin/sh"]);
+    c.attach(pane);
+    c.input(
+        pane,
+        format!("{OUTPUT}; sleep 0.2; {END}; echo E\"\"ND\n").as_bytes(),
+    );
+    status(&mut c, pane, open);
+    c.see(pane, "END");
+    // Handled by the screen, and still owed to the clients.
+    c.listen(Duration::from_millis(200));
+    let screens = screens(&fx);
+    fx.kill_server();
+    if screens_too {
+        for pid in screens {
+            // It may have gone with the server.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+    fx.start();
+    let mut c = fx.connect();
+    wait_for("the command to have ended", || {
+        let command = listed(&mut c, pane)?.command?;
+        (command.ended_ms.is_some() && command.exit == Some(3)).then_some(())
+    });
+    assert_eq!(close(&mut c, pane), pb::close_reply::Result::Ended);
+}
+
+#[test]
+fn a_command_that_ended_is_ended_after_the_server_is_killed() {
+    crash_after_a_command(false);
+}
+
+#[test]
+fn a_command_that_ended_is_ended_after_all_is_killed() {
+    crash_after_a_command(true);
+}
+
+#[test]
+fn marks_are_not_lost_among_notifications() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    // One write.
+    let pane = c.create(
+        "n=$(printf '\\033]9;n\\007'); s=; i=0; while [ $i -lt 300 ]; do i=$((i+1)); s=$s$n; done; \
+         printf '\\033]133;C\\007%s\\033]133;D;3\\007\\033]133;A\\007' \"$s\"; exec cat",
+    );
+    let s = status(&mut c, pane, |s| s.command.is_some() && !open(s));
+    assert_eq!(s.command.unwrap().exit, Some(3));
+}
+
+#[test]
+fn a_title_set_before_a_command_is_the_shells() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let pane = c.create(
+        "printf '\\033]2;prompt\\007\\033]133;C\\007'; read x; printf '\\033]2;program\\007'; exec cat",
+    );
+    status(&mut c, pane, open);
+    // All of that write is taken in.
+    c.listen(QUIET);
+    assert!(!listed(&mut c, pane).unwrap().title_by_program);
+    c.attach(pane);
+    c.input(pane, b"\n");
+    status(&mut c, pane, |s| s.title_by_program);
 }

@@ -8,8 +8,17 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{Pane, SIZE, checkpoint_path, spec};
-use foo_screen::{Notice, Size, Snapshot, Spec};
+use foo_screen::{Notice, Size, Snapshot, Spec, State};
 use foo_vt::{Event, Limits, Terminal};
+
+/// A command that ended with 3, and the alternate screen.
+const MARKED: &[u8] = b"\x1b]133;C\x07\x1b]133;D;3\x07\x1b[?1049h";
+const STATE: State = State {
+    number: 1,
+    open: false,
+    exit: Some(3),
+    alternate: true,
+};
 
 fn kill(pid: u32) {
     assert!(pid > 1);
@@ -35,7 +44,10 @@ async fn replies_and_events_arrive_once_and_snapshots_match() {
     pane.settle().await;
     assert_eq!(pane.requested, [0]);
     assert_eq!(pane.replies, b"\x1b[1;5R");
-    assert_eq!(pane.events, [Event::Bell, Event::Title("title".into())]);
+    assert_eq!(
+        pane.events,
+        [Event::Bell, Event::Title("title".into(), None)]
+    );
     assert_eq!(pane.attached_text().await, "one  two");
     assert!(pane.notices.is_empty(), "{:?}", pane.notices);
 }
@@ -110,6 +122,77 @@ async fn checkpoints_bound_the_replay_and_survive_a_new_server() {
     next.feed(b"\x1b[5n");
     assert_eq!(next.attached_text().await, text);
     assert_eq!(next.replies, b"\x1b[0n");
+}
+
+#[tokio::test]
+async fn the_state_is_given_once_to_the_next_server() {
+    let mut first = Pane::new(spec());
+    first.feed(MARKED);
+    first.settle().await;
+    assert_eq!(first.states.last(), Some(&STATE));
+    assert!(first.events.is_empty(), "{:?}", first.events);
+    let (path, log) = (first.screen_spec_path(), first.log.clone());
+    drop(first);
+    let mut next = Pane::resume(
+        Spec {
+            checkpoint: path,
+            ..spec()
+        },
+        log,
+    );
+    next.settle().await;
+    assert_eq!(next.states, [STATE]);
+}
+
+#[tokio::test]
+async fn a_full_queue_keeps_the_latest_state() {
+    let mut pane = Pane::new(spec());
+    let notes = "\x1b]9;n\x07".repeat(256);
+    // Nothing is read while more arrives than is held for the server.
+    for _ in 0..40 {
+        pane.feed(notes.as_bytes());
+        pane.screen.checkpoint().await.expect("open");
+    }
+    pane.feed(MARKED);
+    pane.screen.checkpoint().await.expect("open");
+    pane.settle().await;
+    assert!(pane.events.len() < 40 * 256, "the queue was not full");
+    assert_eq!(pane.states.last(), Some(&STATE));
+}
+
+#[tokio::test]
+async fn a_blank_terminal_is_not_on_the_alternate_screen() {
+    let mut pane = Pane::new(spec());
+    pane.feed(MARKED);
+    pane.settle().await;
+    pane.feed(b"@CRASH");
+    pane.until_notice(failing).await;
+    pane.settle().await;
+    let blank = State {
+        alternate: false,
+        ..STATE
+    };
+    assert_eq!(pane.states.last(), Some(&blank));
+
+    // And when the checkpoint does not restore.
+    let mut first = Pane::new(spec());
+    first.feed(MARKED);
+    first.checkpoint().await.expect("a checkpoint");
+    first.settle().await;
+    let (path, log) = (first.screen_spec_path(), first.log.clone());
+    drop(first);
+    let mut data = std::fs::read(&path).unwrap();
+    data.truncate(data.len() - 20);
+    std::fs::write(&path, data).unwrap();
+    let mut next = Pane::resume(
+        Spec {
+            checkpoint: path,
+            ..spec()
+        },
+        log,
+    );
+    next.settle().await;
+    assert_eq!(next.states, [STATE, blank]);
 }
 
 #[tokio::test]
