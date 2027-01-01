@@ -230,11 +230,8 @@ impl Server {
         spec.cwd = Some(PathBuf::from(&cwd));
         spec.size = size;
         spec.holder = config.holder.clone();
-        spec.term = if paths::has_terminfo("xterm-ghostty") {
-            "xterm-ghostty".into()
-        } else {
-            "xterm-256color".into()
-        };
+        // What draws the screen is xterm.js, whatever is installed here.
+        spec.term = "xterm-256color".into();
         spec.env = vec![
             ("COLORTERM".into(), "truecolor".into()),
             // So that `foo` inside the pane talks to this server.

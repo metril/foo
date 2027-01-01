@@ -42,7 +42,12 @@ asks for none. A connection that sends anything malformed is closed.
   frames. `start_seq` is the position after it.
 - `SCREEN_TEXT`: for a client with another Ghostty commit. The same, holding
   escape sequences that redraw the screen and recent history on a reset
-  terminal.
+  terminal. While a full-screen program runs, they draw the screen behind it
+  with its history and then enter the alternate screen (1049) for the
+  program's.
+
+Panes run with `TERM=xterm-256color`. The server answers their queries, once,
+as xterm.js 6.0.0 would where an answer says what the terminal is or can do.
 
 No OUTPUT arrives for a pane between `Attached` and the empty frame. A new
 `Attached` for a pane replaces what came before, including an unfinished

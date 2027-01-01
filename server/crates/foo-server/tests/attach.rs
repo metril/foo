@@ -284,6 +284,19 @@ fn clipboard_and_notification_requests_go_to_the_active_client_only() {
 }
 
 #[test]
+fn new_panes_are_xterm_256color() {
+    let fx = Fixture::new();
+    // The page draws as xterm does, whatever else is installed.
+    let terminfo = fx.dir.join(".terminfo/x");
+    std::fs::create_dir_all(&terminfo).unwrap();
+    std::fs::write(terminfo.join("xterm-ghostty"), "").unwrap();
+    let mut c = fx.connect();
+    let pane = c.create("printf 'term=%s.' \"$TERM\"; exec cat");
+    c.attach(pane);
+    c.see(pane, "term=xterm-256color.");
+}
+
+#[test]
 fn terminal_queries_are_answered_once_whatever_is_attached() {
     let fx = Fixture::new();
     let mut a = fx.connect();

@@ -8,3 +8,4 @@ DerivedData/
 *.xcodeproj/
 *.xcframework/
 .DS_Store
+/web/node_modules/

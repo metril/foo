@@ -116,24 +116,24 @@ fn image(id: u32, side: usize, medium: &str, payload: &str) -> Vec<u8> {
     format!("\x1b_Ga=t,f=24,i={id},s={side},v={side},t={medium};{payload}\x1b\\").into_bytes()
 }
 
-fn reply(t: &mut Terminal, input: &[u8]) -> String {
+/// Bytes of memory that `input` adds. Nothing is answered about images, so
+/// this is how storing one shows.
+fn stored(t: &mut Terminal, input: &[u8]) -> u64 {
+    let before = t.memory_bytes();
     t.write(input);
-    let mut out = Vec::new();
-    t.drain_replies(&mut out);
-    String::from_utf8_lossy(&out).into_owned()
+    t.memory_bytes() - before
 }
 
 #[test]
 fn images_are_limited() {
     let pixels = "AAAA".repeat(32 * 32);
     let mut t = terminal(Limits::default());
-    assert!(reply(&mut t, &image(1, 32, "d", &pixels)).contains("i=1;OK"));
+    assert_eq!(stored(&mut t, &image(1, 32, "d", &pixels)), 32 * 32 * 3);
     let mut small = terminal(Limits {
         image_bytes: 1024,
         ..Limits::default()
     });
-    let refused = reply(&mut small, &image(1, 32, "d", &pixels));
-    assert!(!refused.contains("OK"), "{refused:?}");
+    assert_eq!(stored(&mut small, &image(1, 32, "d", &pixels)), 0);
 }
 
 #[test]
@@ -145,8 +145,11 @@ fn output_cannot_read_host_files_or_shared_memory() {
     let encoded = base64(file.to_str().unwrap().as_bytes());
     let mut t = terminal(Limits::default());
     for medium in ["f", "t", "s"] {
-        let got = reply(&mut t, &image(2, 1, medium, &encoded));
-        assert!(!got.contains("OK"), "{medium}: {got:?}");
+        assert_eq!(
+            stored(&mut t, &image(2, 1, medium, &encoded)),
+            0,
+            "{medium}"
+        );
     }
     assert!(file.exists(), "a temporary-file load would delete it");
 }

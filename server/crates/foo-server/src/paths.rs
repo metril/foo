@@ -78,17 +78,3 @@ pub fn state_dir() -> io::Result<PathBuf> {
     let home = var("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
     Ok(home.join(".local/state/foo"))
 }
-
-/// Whether the terminfo entry `name` is installed where programs look.
-pub fn has_terminfo(name: &str) -> bool {
-    let entry = Path::new(&name[..1]).join(name);
-    var("TERMINFO")
-        .into_iter()
-        .chain(var("HOME").map(|h| h.join(".terminfo")))
-        .chain(
-            ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"]
-                .into_iter()
-                .map(PathBuf::from),
-        )
-        .any(|dir| dir.join(&entry).is_file())
-}

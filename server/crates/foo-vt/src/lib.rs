@@ -1,5 +1,6 @@
 //! A safe wrapper around libghostty-vt: feed it a program's output, read the
-//! replies the program is owed and the events the host must decide on.
+//! replies the program is owed and the events the host must decide on. The
+//! replies are those of xterm.js, which is what draws the screen.
 //!
 //! Nothing calls back into the caller. Replies and events pile up, bounded,
 //! until drained.
@@ -8,6 +9,7 @@
 
 #[allow(unsafe_code)]
 mod ffi;
+mod replies;
 mod trim;
 
 use std::fmt;
@@ -200,11 +202,6 @@ impl Terminal {
         self.raw.set_colors(colors);
     }
 
-    /// The name answered to XTGETTCAP "TN". Names over 128 bytes are refused.
-    pub fn set_terminfo_name(&mut self, name: &str) -> Result<(), Error> {
-        self.raw.set_terminfo_name(name)
-    }
-
     pub fn size(&self) -> (u16, u16) {
         self.raw.size()
     }
@@ -235,6 +232,12 @@ impl Terminal {
     /// The visible screen alone, without history, as [`Terminal::vt_text`].
     pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
         self.raw.screen_vt()
+    }
+
+    /// The screen to draw before another one: its text, cursor and style,
+    /// and none of the state the whole terminal shares. With history or not.
+    pub fn behind_vt(&mut self, history: bool) -> Result<Vec<u8>, Error> {
+        self.raw.behind_vt(history)
     }
 
     /// Change `Limits::scrollback_bytes`. Older pages go as output arrives.

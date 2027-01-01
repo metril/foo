@@ -1,0 +1,11 @@
+{
+  "name": "foo-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "replies": "node scripts/xterm-replies.mjs"
+  },
+  "devDependencies": {
+    "@xterm/headless": "6.0.0"
+  }
+}

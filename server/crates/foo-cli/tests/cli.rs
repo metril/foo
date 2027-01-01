@@ -297,13 +297,6 @@ fn pane_term(fx: &Fixture, n: usize) -> String {
 fn install_and_uninstall_stay_under_home() {
     let fx = Fixture::new();
     let home = fx.dir.join("home");
-    let system_entry = ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"]
-        .iter()
-        .any(|d| Path::new(d).join("x/xterm-ghostty").exists());
-    if !system_entry {
-        assert_eq!(pane_term(&fx, 0), "xterm-256color");
-        fx.json(&["server", "stop"]);
-    }
     let report = fx.json(&["server", "install"]);
     assert_eq!(report["service"], false);
     let binary = home.join(".local/bin/foo");
@@ -314,7 +307,8 @@ fn install_and_uninstall_stay_under_home() {
     assert!(home.join(".terminfo/x/xterm-ghostty").is_file());
     assert!(!home.join(".config").exists());
     assert_eq!(fx.calls(), "");
-    assert_eq!(pane_term(&fx, 1), "xterm-ghostty");
+    // The installed entry is not what panes get.
+    assert_eq!(pane_term(&fx, 1), "xterm-256color");
 
     // Upgrading over a running server: it can still start panes.
     let mut installed = Command::new(&binary);
@@ -328,7 +322,7 @@ fn install_and_uninstall_stay_under_home() {
             .success()
     );
     fx.json(&["server", "install"]);
-    assert_eq!(pane_term(&fx, 2), "xterm-ghostty");
+    assert_eq!(pane_term(&fx, 2), "xterm-256color");
 
     let report = fx.json(&["server", "uninstall"]);
     assert!(!binary.exists() && !home.join(".terminfo/x/xterm-ghostty").exists());

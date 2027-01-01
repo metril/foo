@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::{Pane, SIZE, checkpoint_path, spec};
 use foo_screen::{Notice, Size, Snapshot, Spec};
-use foo_vt::Event;
+use foo_vt::{Event, Limits, Terminal};
 
 fn kill(pid: u32) {
     assert!(pid > 1);
@@ -76,7 +76,7 @@ async fn a_killed_process_is_rebuilt_without_repeating_replies() {
         "zombie"
     );
     assert_eq!(pane.requested, [0, 0]);
-    assert_eq!(pane.replies, [&replies[..], b"\x1b[?62;22c"].concat());
+    assert_eq!(pane.replies, [&replies[..], b"\x1b[?1;2c"].concat());
     assert_eq!(pane.events, events);
     assert_eq!(pane.attached_text().await, pane.direct_text());
 }
@@ -293,6 +293,116 @@ async fn an_oversized_snapshot_falls_back_to_the_screen() {
     assert_eq!(seq, pane.log.len() as u64);
     let text = String::from_utf8_lossy(&data);
     assert!(text.contains("line 1999") && !text.contains("line 1000"));
+}
+
+/// A shell with more history than 16 KiB of text holds, then a full-screen program over it.
+const PROGRAM: &[u8] =
+    b"\x1b[?1049h\x1b[H\x1b[2Jfile contents\x1b[?1002h\x1b[?1006h\x1b[2;9r\x1b[7;3H";
+
+async fn full_screen(spec: Spec) -> Pane {
+    let mut pane = Pane::new(spec);
+    pane.feed(&lines(1000));
+    pane.feed(b"\x1b[1m$ vim\x1b[0m notes\x1b[32m\r\n");
+    pane.feed(PROGRAM);
+    pane.settle().await;
+    pane
+}
+
+/// A new terminal fed the screen as text.
+async fn redrawn(pane: &Pane, history: usize) -> Terminal {
+    let Ok(Snapshot::Text { data, .. }) = pane.screen.text(history).await else {
+        panic!("not text")
+    };
+    let mut term = Terminal::new(SIZE.cols, SIZE.rows, Limits::default()).unwrap();
+    term.write(&data);
+    term
+}
+
+fn plain(term: &mut Terminal) -> String {
+    String::from_utf8(term.text().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn text_keeps_the_shell_behind_a_full_screen_program() {
+    let pane = full_screen(spec()).await;
+    let (mut term, mut direct) = (redrawn(&pane, 10_000).await, pane.direct());
+    for t in [&mut term, &mut direct] {
+        t.write(b"\x1b[?1049l");
+    }
+    assert_eq!(plain(&mut term), plain(&mut direct));
+    assert!(plain(&mut term).contains("line 0\n"), "history");
+    assert_eq!(term.cursor(), direct.cursor());
+    // The shell's next output is drawn as it was going to be.
+    for t in [&mut term, &mut direct] {
+        t.write(b"typed");
+    }
+    assert_eq!(plain(&mut term), plain(&mut direct));
+    assert_eq!(term.cursor(), direct.cursor());
+}
+
+#[tokio::test]
+async fn text_keeps_the_view_where_blank_rows_end_the_screen() {
+    for tail in ["", "\x1b[2J", "\x1b[2;20r"] {
+        let mut pane = Pane::new(spec());
+        pane.feed(&lines(100));
+        pane.feed(b"\r\n\r\n\r\n");
+        pane.feed(tail.as_bytes());
+        pane.settle().await;
+        let (mut term, mut direct) = (redrawn(&pane, 10_000).await, pane.direct());
+        for t in [&mut term, &mut direct] {
+            t.write(b"typed");
+        }
+        assert_eq!(plain(&mut term), plain(&mut direct), "{tail:?}");
+        assert_eq!(term.cursor(), direct.cursor(), "{tail:?}");
+    }
+}
+
+#[tokio::test]
+async fn text_of_a_full_screen_program_shows_its_own_screen() {
+    let pane = full_screen(spec()).await;
+    let mut term = redrawn(&pane, 10_000).await;
+    assert!(term.alternate_screen());
+    assert_eq!(term.cursor(), pane.direct().cursor());
+    let text = plain(&mut term);
+    assert!(
+        text.contains("file contents") && !text.contains("line "),
+        "{text:?}"
+    );
+    term.drain_replies(&mut Vec::new());
+    term.write(b"\x1b[?1002$p\x1b[?1006$p\x1bP$qr\x1b\\");
+    let mut modes = Vec::new();
+    term.drain_replies(&mut modes);
+    assert_eq!(
+        String::from_utf8(modes).unwrap(),
+        "\x1b[?1002;1$y\x1b[?1006;1$y\x1bP1$r2;9r\x1b\\"
+    );
+}
+
+#[tokio::test]
+async fn text_without_history_still_has_both_screens() {
+    // Asked for none, or too large with it.
+    for (max_snapshot, history) in [
+        (Spec::new("".into(), "".into(), SIZE).max_snapshot, 0),
+        (16 << 10, 10_000),
+    ] {
+        let pane = full_screen(Spec {
+            max_snapshot,
+            ..spec()
+        })
+        .await;
+        let mut term = redrawn(&pane, history).await;
+        assert!(plain(&mut term).contains("file contents"));
+        term.write(b"\x1b[?1049l");
+        let text = plain(&mut term);
+        assert!(
+            text.contains("line 999") && text.contains("$ vim notes"),
+            "{text:?}"
+        );
+        assert!(!text.contains("line 10\n"), "history: {text:?}");
+        let mut direct = pane.direct();
+        direct.write(b"\x1b[?1049l");
+        assert_eq!(term.cursor(), direct.cursor());
+    }
 }
 
 #[tokio::test]

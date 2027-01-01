@@ -7,3 +7,6 @@ publish.workspace = true
 links = "ghostty-vt"
 
 [dependencies]
+
+[dev-dependencies]
+serde_json = "1"

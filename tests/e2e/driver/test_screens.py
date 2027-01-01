@@ -69,7 +69,8 @@ def test_resize_during_output(setup, server):
         pane.wait(f"^n{20 + 40 * (step + 1)}$", history=True)
     pane.send("\x03")
     pane.line("stty size")
-    pane.wait("^28 90$")
+    # And the prompt after it, so that nothing more is to come.
+    pane.wait("^28 90\n[^\n]*\\$$")
     assert_consecutive(numbers(pane.text(history=True)), start=1)
     screen = pane.text()
     other = setup.client(host)
