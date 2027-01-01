@@ -162,8 +162,9 @@ plus the signal; it follows the pane's last output.
 `Create.target` says where the pane goes; without one it is a new session at
 the end. A target that cannot be used is an error; one that has gone by the
 time the program has started puts the pane in a session of its own. An empty
-`cwd` is the folder of the pane it goes beside, or of the first pane of the
-session it joins, if that is still a folder, else the home directory.
+`cwd` is the folder that the program of the pane it goes beside (or of the
+first pane of the session it joins) is in, else the one that pane last
+reported, if still a folder, else the home directory.
 
 `PaneInfo.session` and `tab` always say where the pane is. The rest is version
 3 only:
@@ -176,7 +177,8 @@ session it joins, if that is still a folder, else the home directory.
   session or a tab and `MoveSession` reorders the sessions. Each is answered by
   `Done` or an error.
 - `Close` closes a pane on the screen. An idle shell (the pane's program is a
-  known shell and is in the foreground; background jobs do not count) is ended:
+  known shell, given only options and no `-c`, and is in the foreground;
+  background jobs do not count) is ended:
   `CloseReply` says `ENDED`. Anything else is `KEPT`, in a new session right
   after its old one, or where it is if it was that session's only pane.
   `CloseReply.session` is where it is. `Kill` ends any pane.

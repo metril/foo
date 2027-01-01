@@ -236,7 +236,9 @@ fn a_prompt_and_a_notification_do_not_replace_each_other() {
     slow.write_frames(&frames);
     watch.until("the requests to be taken", |c| {
         c.messages.iter().find_map(|m| match &m.body {
-            Some(Reply::Event(e)) if e.pane != pane => Some(()),
+            Some(Reply::Event(e)) if e.pane != pane => {
+                matches!(e.kind, Some(Event::Created(_))).then_some(())
+            }
             _ => None,
         })
     });

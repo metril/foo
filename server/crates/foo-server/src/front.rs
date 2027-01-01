@@ -27,6 +27,24 @@ fn parse(pid: u32, stat: &str) -> Option<Front> {
     })
 }
 
+/// Whether the program was started to be typed at, not to run a script or a
+/// command. One that cannot be read counts as running one.
+pub fn interactive(program_pid: u32) -> bool {
+    std::fs::read(format!("/proc/{program_pid}/cmdline")).is_ok_and(|c| only_options(&c))
+}
+
+/// Nothing follows the name in `cmdline` but options, none of them `-c`.
+fn only_options(cmdline: &[u8]) -> bool {
+    let Some(args) = cmdline.strip_suffix(b"\0") else {
+        return false;
+    };
+    args.split(|&b| b == 0).skip(1).all(|arg| match arg {
+        [b'-', b'-', ..] => true,
+        [b'-' | b'+', short @ ..] => !short.contains(&b'c'),
+        _ => false,
+    })
+}
+
 pub fn is_shell(comm: &str) -> bool {
     matches!(
         comm,
@@ -48,6 +66,23 @@ pub fn is_shell(comm: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_shell_given_nothing_to_run_is_interactive() {
+        for line in ["sh\0", "-bash\0--posix\0", "bash\0--norc\0-i\0+m\0"] {
+            assert!(only_options(line.as_bytes()), "{line:?}");
+        }
+        for line in [
+            "",
+            "sh\0deploy.sh\0",
+            "sh\0-c\0x\0",
+            "bash\0-ec\0x\0",
+            "bash\0-x\0script\0",
+            "sh\0\0",
+        ] {
+            assert!(!only_options(line.as_bytes()), "{line:?}");
+        }
+    }
 
     #[test]
     fn a_name_with_spaces_and_parentheses_is_read_whole() {

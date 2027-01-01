@@ -347,3 +347,60 @@ fn a_target_that_vanished_still_gives_a_session() {
     );
     assert_eq!(c.list()[2].session, new.pane);
 }
+
+#[test]
+fn closing_a_script_never_ends_it() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    // Its commands run in the shell's own process group.
+    let body = "echo R\"\"UN; sleep 1000; :";
+    let script = fx.dir.join("deploy.sh");
+    std::fs::write(&script, body).unwrap();
+    let script = script.to_str().unwrap();
+    for argv in [
+        &["/bin/sh", script][..],
+        &["/bin/sh", "-c", body],
+        &["bash", "-x", script],
+        &["bash", "--norc", "-ec", body],
+    ] {
+        let pane = c.create_at(argv, beside(first, false));
+        c.attach(pane);
+        c.see(pane, "RUN");
+        assert_eq!(close(&mut c, pane).0, Closed::Kept, "{argv:?}");
+    }
+}
+
+#[test]
+fn closing_a_shell_started_with_options_ends_it() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let shell = c.create_at(&["bash", "--norc", "-i"], beside(first, false));
+    assert_eq!(close(&mut c, shell).0, Closed::Ended);
+    c.exit(shell);
+}
+
+#[test]
+fn a_split_follows_a_shell_that_changed_folder() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let sub = fx.dir.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let sub = sub.to_str().unwrap();
+    let shell = c.create_argv("s", &["/bin/sh"]);
+    c.attach(shell);
+    c.input(shell, format!("cd {sub} && echo O\"\"K\n").as_bytes());
+    c.see(shell, "OK");
+    let split = |c: &mut Client| {
+        let request = create("", &["cat"], Some(beside(shell, false)));
+        let Reply::CreateReply(r) = c.request(Request::Create(request)) else {
+            panic!()
+        };
+        cwd(c, r.pane)
+    };
+    assert_eq!(split(&mut c), sub);
+    // Deleted under it: the folder the pane started in.
+    std::fs::remove_dir(sub).unwrap();
+    assert_eq!(split(&mut c), "/");
+}

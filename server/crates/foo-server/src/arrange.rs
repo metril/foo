@@ -8,7 +8,7 @@ use foo_proto::pb;
 use pb::target::To;
 use prost::Message;
 
-use crate::front::{front, is_shell};
+use crate::front::{front, interactive, is_shell};
 use crate::layout::{Bad, Change, Layout};
 use crate::server::{Server, event, write_private};
 
@@ -182,15 +182,23 @@ impl Server {
     }
 
     /// The folder of the pane that a new one goes beside, or of the first pane
-    /// of the session it joins, if that is still a folder.
+    /// of the session it joins: where its program is, else the one it last
+    /// reported, if that is still a folder.
     pub fn folder_of(&self, target: Option<&pb::Target>) -> Option<String> {
         let pane = match target?.to.as_ref()? {
             To::Beside(beside) => beside.pane,
             &To::Session(id) => first_pane(self.layout.borrow().session(id)?)?,
             _ => return None,
         };
-        let cwd = self.pane(pane)?.info.borrow().cwd.clone();
-        Path::new(&cwd).is_dir().then_some(cwd)
+        let pane = self.pane(pane)?;
+        // The link to a deleted folder names no folder.
+        let now = std::fs::read_link(format!("/proc/{}/cwd", pane.program_pid))
+            .ok()
+            .and_then(|path| path.into_os_string().into_string().ok());
+        let reported = pane.info.borrow().cwd.clone();
+        now.into_iter()
+            .chain([reported])
+            .find(|cwd| Path::new(cwd).is_dir())
     }
 
     pub fn place(&self, place: &pb::Place) -> Result<(), Refusal> {
@@ -244,7 +252,8 @@ impl Server {
         use pb::close_reply::Result as Closed;
         let missing = || ("no_such_pane", format!("pane {pane}"));
         let found = self.pane(pane).ok_or_else(missing)?;
-        let idle = front(found.program_pid).is_some_and(|f| f.own && is_shell(&f.program));
+        let idle = front(found.program_pid).is_some_and(|f| f.own && is_shell(&f.program))
+            && interactive(found.program_pid);
         if idle {
             found.terminate();
             return Ok(pb::CloseReply {
