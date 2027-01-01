@@ -37,9 +37,9 @@ malformed is closed.
 - `REPLAY`: `have_seq` can be replayed (at most 1 MiB behind, size changes
   known) and is under 16 KiB behind or smaller than a snapshot. OUTPUT follows
   from `start_seq`; `cols`/`rows` are the size there.
-- `SNAPSHOT`: a libghostty-vt snapshot with `history_lines` of history (0:
-  2,000; at most 100,000) in SNAPSHOT frames. `start_seq` is the position
-  after it.
+- `SNAPSHOT`: a libghostty-vt snapshot with at least `history_lines` of
+  history (0: 2,000; the most is 100,000), cut at whole pages, in SNAPSHOT
+  frames. `start_seq` is the position after it.
 - `SCREEN_TEXT`: for a client with another Ghostty commit. The same, holding
   escape sequences that redraw the screen and recent history on a reset
   terminal.
