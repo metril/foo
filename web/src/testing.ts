@@ -47,6 +47,9 @@ export class FakeView implements TerminalView {
   focus() {
     this.log.push("focus");
   }
+  /** Whether the keyboard is in the terminal. */
+  keyboard = true;
+  hasKeyboard = () => this.keyboard;
   cursor = () => ({ x: 0, y: 0, height: 17 });
   text = () => this.screen;
   /** What `focusReport` answers. */

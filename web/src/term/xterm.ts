@@ -81,6 +81,10 @@ export const createView: CreateView = (el, on) => {
   term.textarea!.addEventListener("blur", focus(false));
   term.onBinary((data) => on.input(Uint8Array.from(data, (c) => c.charCodeAt(0))));
 
+  term.onWriteParsed(() => on.printed());
+  term.onScroll(() => on.moved());
+  term.onResize(() => on.moved());
+
   const screen = el.querySelector<HTMLElement>(".xterm-screen")!;
   const cell = () => ({ width: screen.clientWidth / term.cols, height: screen.clientHeight / term.rows });
   const size: TerminalView["size"] = () => {
@@ -96,6 +100,7 @@ export const createView: CreateView = (el, on) => {
   const recolor = () => Object.assign(term.options, colors());
   light.addEventListener("change", recolor);
 
+  const hasKeyboard = () => document.activeElement === term.textarea;
   const write = (bytes: Uint8Array) => new Promise<void>((done) => term.write(bytes, done));
   /** Also what programs changed: the mode for clusters, and the colours. */
   const reset = () => {
@@ -113,13 +118,15 @@ export const createView: CreateView = (el, on) => {
     },
     reset,
     focus: () => term.focus(),
+    hasKeyboard,
     focusReport: () => {
-      const here = document.hasFocus() && document.activeElement === term.textarea;
+      const here = document.hasFocus() && hasKeyboard();
       return here && term.modes.sendFocusMode ? encoder.encode(FOCUS_IN) : undefined;
     },
     cursor: () => {
       const { width, height } = cell();
-      return { x: term.buffer.active.cursorX * width, y: term.buffer.active.cursorY * height, height };
+      const { cursorX, cursorY, baseY, viewportY } = term.buffer.active;
+      return { x: cursorX * width, y: (baseY + cursorY - viewportY) * height, height };
     },
     text: () => {
       const buffer = term.buffer.active;

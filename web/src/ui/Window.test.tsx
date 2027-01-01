@@ -5,6 +5,7 @@ import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
+import type { PaneStream } from "../pane.ts";
 import type { Sessions } from "../sessions.ts";
 import { FakeView } from "../testing.ts";
 import { App } from "./App.tsx";
@@ -156,4 +157,19 @@ it("has Log out in the host block's menu", () => {
   expect($('[role="menuitem"]').textContent).toBe("Log out");
   act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
   expect(link.logout).toHaveBeenCalled();
+});
+
+it("opens the password field with ⇧⌥P, and when the shown session asks", async () => {
+  const { draw, sessions } = fake(pane(1, { canCheckSecret: true }));
+  draw();
+  await vi.waitFor(() => expect(sessions.open).toHaveBeenCalled());
+  const stream = sessions.open.mock.calls[0]![0] as PaneStream;
+  act(() => void (stream.state.value = "live"));
+  act(() => void (sessions.list.value = [pane(1, { canCheckSecret: true, asksSecret: true })]));
+  expect($(".ask .who input")).toHaveProperty("value", "ann@atlas");
+  key($("#secret-password"), { key: "Escape" });
+  expect($(".ask")).toBeNull();
+  act(() => void (sessions.list.value = [pane(1, { canCheckSecret: true })]));
+  key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
+  expect($(".ask").textContent).toContain("Foo can't check this prompt.");
 });

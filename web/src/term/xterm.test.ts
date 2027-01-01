@@ -20,7 +20,10 @@ function view() {
   const sent: string[] = [];
   const reports: [boolean, string | undefined][] = [];
   let focus = (_: boolean, __?: Uint8Array) => {};
+  const calls = { printed: 0, moved: 0 };
   const made = createView(el, {
+    printed: () => calls.printed++,
+    moved: () => calls.moved++,
     input: (bytes) => sent.push(text.decode(bytes)),
     resize: () => {},
     focus: (focused, report) => {
@@ -31,7 +34,7 @@ function view() {
   views.push(made);
   const write = (data: string) => made.write(new TextEncoder().encode(data));
   const textarea = el.querySelector("textarea")!;
-  return { view: made, el, textarea, sent, reports, write, onFocus: (f: typeof focus) => (focus = f) };
+  return { view: made, el, textarea, calls, sent, reports, write, onFocus: (f: typeof focus) => (focus = f) };
 }
 
 it("sends no report of its own while it reads output or a restore", async () => {
@@ -40,6 +43,17 @@ it("sends no report of its own while it reads output or a restore", async () => 
   await terminal.restore(new TextEncoder().encode("\x1b[?1004h\x1b]4;1;?;2;#ff0000\x07\x1b]10;#010203;?\x07"));
   await write("\x1b[?1004l\x1b[?1004h");
   expect(sent).toEqual([]);
+});
+
+it("says when output was processed and the size changed, and whether it has the keyboard", async () => {
+  const { view: terminal, textarea, calls, write } = view();
+  await write("Password: ");
+  await vi.waitFor(() => expect(calls.printed).toBeGreaterThan(0));
+  terminal.setSize(30, 5);
+  expect(calls.moved).toBeGreaterThan(0);
+  expect(terminal.hasKeyboard()).toBe(false);
+  textarea.focus();
+  expect(terminal.hasKeyboard()).toBe(true);
 });
 
 it("reports a real focus and blur, if the program asked", async () => {

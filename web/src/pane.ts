@@ -2,7 +2,7 @@
 // what the terminal has processed, and its size (docs/protocol.md).
 import { create } from "@bufbuild/protobuf";
 import { signal } from "@preact/signals";
-import { type Attached, Attached_Mode, AttachSchema, DetachSchema, FocusSchema, ResizeSchema } from "./gen/foo_pb.ts";
+import { type Attached, Attached_Mode, AttachSchema, DetachSchema, FocusSchema, ResizeSchema, SendSecretSchema } from "./gen/foo_pb.ts";
 import type { TerminalSize, TerminalView } from "./term/view.ts";
 import { type FooClient, FooError } from "./wire/client.ts";
 import { concat } from "./wire/zstd.ts";
@@ -54,6 +54,22 @@ export class PaneStream {
 
   focus(): void {
     this.view.focus();
+  }
+
+  hasKeyboard(): boolean {
+    return this.view.hasKeyboard();
+  }
+
+  cursor(): ReturnType<TerminalView["cursor"]> {
+    return this.view.cursor();
+  }
+
+  /** Answers the pane's password prompt; undefined with no connection. */
+  secret(value: Uint8Array): Promise<unknown> | undefined {
+    if (!this.client) return;
+    // The server makes the sender the active client.
+    this.activate();
+    return this.client.request({ case: "sendSecret", value: create(SendSecretSchema, { pane: this.pane, value }) });
   }
 
   /** Asks for the pane, from where the view is once it has processed what it holds. */

@@ -1,11 +1,14 @@
 // The shown session: its header and its terminal.
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { computed, useSignal } from "@preact/signals";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { PaneInfo } from "../gen/foo_pb.ts";
 import { PaneStream } from "../pane.ts";
+import { SecretPrompt } from "../secret.ts";
 import type { Sessions } from "../sessions.ts";
 import type { CreateView } from "../term/view.ts";
 import { Icon, programIcon } from "./icons.tsx";
 import { folder, sessionName } from "./names.ts";
+import { PasswordField } from "./PasswordField.tsx";
 
 export interface Terminals {
   createView: CreateView;
@@ -23,25 +26,54 @@ interface Props {
 /** One for each pane shown: give it the pane's number as its key. */
 export function PaneCard({ info, host, sessions, terminals }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const [stream, setStream] = useState<PaneStream>();
+  const [shown, setShown] = useState<{ stream: PaneStream; prompt: SecretPrompt }>();
+  // Counts what may have moved the cursor.
+  const moves = useSignal(0);
+  const latest = useMemo(() => computed(() => sessions.list.value.find((p) => p.pane === info.pane) ?? info), []);
 
   useLayoutEffect(() => {
     let made: PaneStream | undefined;
+    let prompt: SecretPrompt | undefined;
     let gone = false;
     void terminals.loadFont().then(() => {
       if (gone) return;
       const view = terminals.createView(ref.current!, {
-        input: (bytes) => made?.input(bytes),
-        resize: () => made?.fit(),
-        focus: (focused, report) => made?.focused(focused, report),
+        input: (bytes) => {
+          prompt?.typed(bytes);
+          made?.input(bytes);
+        },
+        resize: () => {
+          made?.fit();
+          moves.value++;
+        },
+        printed: () => {
+          prompt?.printed();
+          moves.value++;
+        },
+        moved: () => moves.value++,
+        // Losing the keyboard to the password field is not leaving the pane.
+        focus: (focused, report) => made?.focused(focused, prompt?.open.peek() ? undefined : report),
       });
       made = new PaneStream(info.pane, view);
       sessions.open(made);
-      setStream(made);
       view.focus();
+      prompt = new SecretPrompt(made, latest);
+      setShown({ stream: made, prompt });
     });
+    // Taken before the terminal sees it, as the window's shortcuts are.
+    const key = (event: KeyboardEvent) => {
+      if (event.code !== "KeyP" || !event.shiftKey || !event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      prompt?.openByHand();
+      // Already open, it only needs the keyboard.
+      document.getElementById("secret-password")?.focus();
+    };
+    addEventListener("keydown", key, true);
     return () => {
       gone = true;
+      removeEventListener("keydown", key, true);
+      prompt?.dispose();
       if (made) sessions.close(made);
     };
   }, []);
@@ -58,9 +90,12 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
         <h2>{name}</h2>
         <span class="folder">{folder(info.cwd, host?.user ?? "")}</span>
       </header>
-      <div class={`term ${stream?.state.value ?? ""}`}>
+      <div class={`term ${shown?.stream.state.value ?? ""}`}>
         <div ref={ref} />
       </div>
+      {shown && (
+        <PasswordField prompt={shown.prompt} pane={shown.stream} who={`${host?.user ?? ""}@${host?.name ?? ""}`} moves={moves} anchor={ref} />
+      )}
     </section>
   );
 }

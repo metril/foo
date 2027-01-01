@@ -256,3 +256,61 @@ dialog::backdrop {
   flex-direction: row-reverse;
   gap: 8px;
 }
+
+/* The password field, over the pane at its cursor. */
+.pane {
+  position: relative;
+}
+
+.ask {
+  position: absolute;
+  z-index: 5;
+  gap: 5px;
+  width: min(280px, 100% - 8px);
+  padding: 8px;
+  border: 1px solid var(--host);
+  border-radius: 11px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.who {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.who input {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.warn {
+  color: var(--warn);
+  font-size: 12px;
+}
+
+.warn:empty {
+  position: absolute;
+}
+
+.sr {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
