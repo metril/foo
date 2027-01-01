@@ -19,7 +19,9 @@ use crate::status::{Fact, apply, running};
 const BETWEEN: Duration = Duration::from_secs(1);
 /// A command that starts is looked up this long after, as the shell has yet to
 /// start the program.
-const SETTLE: Duration = Duration::from_millis(50);
+pub const SETTLE: Duration = Duration::from_millis(50);
+/// The least time between two lookups that events ask for.
+const GAP: Duration = Duration::from_millis(250);
 /// What the replaceable status event of a pane is keyed by.
 const STATUS_KEY: u8 = 8;
 
@@ -28,8 +30,44 @@ pub struct Watch {
     sent: Cell<Option<Instant>>,
     /// A change waits for its deadline.
     owed: Cell<bool>,
-    /// When to look the program up, if that is due.
-    look_at: Cell<Option<Instant>>,
+    lookups: Cell<Lookups>,
+}
+
+/// When the program is next to be looked up: at most one deadline, which later
+/// requests cannot push back.
+#[derive(Clone, Copy, Default)]
+struct Lookups {
+    last: Option<Instant>,
+    due: Option<Instant>,
+    /// The latest asked for that `due` is too early to serve.
+    again: Option<Instant>,
+}
+
+impl Lookups {
+    /// Ask for one `settle` from now or later. The deadline to keep, if none
+    /// was being kept.
+    fn ask(&mut self, now: Instant, settle: Duration) -> Option<Instant> {
+        let want = (now + settle).max(self.last.map_or(now, |last| last + GAP));
+        match self.due {
+            Some(due) => {
+                if want > due {
+                    self.again = self.again.max(Some(want));
+                }
+                None
+            }
+            None => {
+                self.due = Some(want);
+                self.due
+            }
+        }
+    }
+
+    /// One ran at `now`. The next deadline, if one is owed.
+    fn ran(&mut self, now: Instant) -> Option<Instant> {
+        self.last = Some(now);
+        self.due = self.again.take().map(|at| at.max(now + GAP));
+        self.due
+    }
 }
 
 impl Pane {
@@ -88,24 +126,33 @@ impl Pane {
         Some(found)
     }
 
-    /// Look it up once it has had time to start.
-    pub fn look_soon(self: &Rc<Self>) {
-        let mut at = Instant::now() + SETTLE;
-        if self.watch.look_at.replace(Some(at)).is_some() {
+    /// Look it up as an event asks: `settle` from now, and not too often.
+    pub fn look_later(self: &Rc<Self>, settle: Duration) {
+        let now = Instant::now();
+        let mut lookups = self.watch.lookups.get();
+        let asked = lookups.ask(now, settle);
+        self.watch.lookups.set(lookups);
+        let Some(mut due) = asked else { return };
+        let pane = Rc::clone(self);
+        let look = move |pane: &Rc<Pane>| {
+            let mut lookups = pane.watch.lookups.get();
+            let next = lookups.ran(Instant::now());
+            pane.watch.lookups.set(lookups);
+            pane.look();
+            next
+        };
+        if due <= now {
+            look(&pane);
             return;
         }
-        let pane = Rc::clone(self);
         spawn_local(async move {
             loop {
-                sleep_until(at).await;
-                // Asked again meanwhile: wait for the later one.
-                match pane.watch.look_at.get() {
-                    Some(later) if later > at => at = later,
-                    _ => break,
+                sleep_until(due).await;
+                match look(&pane) {
+                    Some(next) => due = next,
+                    None => break,
                 }
             }
-            pane.watch.look_at.set(None);
-            pane.look();
         });
     }
 }
@@ -132,5 +179,60 @@ impl Server {
             found.look();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ask at each of `asks`, run what falls due, and say when lookups ran.
+    fn lookups(asks: impl IntoIterator<Item = (u64, Duration)>) -> Vec<u64> {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_micros(ms);
+        let since = |t: Instant| t.duration_since(start).as_micros() as u64;
+        let (mut state, mut due, mut ran) = (Lookups::default(), None, Vec::new());
+        let mut run = |state: &mut Lookups, due: &mut Option<Instant>, until| {
+            while let Some(t) = due.filter(|&t| t <= until) {
+                ran.push(since(t) / 1000);
+                *due = state.ran(t);
+            }
+        };
+        for (us, settle) in asks {
+            run(&mut state, &mut due, at(us));
+            if let Some(t) = state.ask(at(us), settle) {
+                due = Some(t);
+            }
+            run(&mut state, &mut due, at(us));
+        }
+        run(&mut state, &mut due, at(3_600_000_000));
+        ran
+    }
+
+    #[test]
+    fn the_first_lookup_is_at_once_and_a_start_is_given_time() {
+        assert_eq!(lookups([(0, Duration::ZERO)]), [0]);
+        assert_eq!(lookups([(0, SETTLE)]), [50]);
+        // Quiet for a while: at once again.
+        assert_eq!(
+            lookups([(0, Duration::ZERO), (900_000, Duration::ZERO)]),
+            [0, 900]
+        );
+    }
+
+    #[test]
+    fn a_flood_is_looked_up_four_times_a_second() {
+        let asks = (0..10_000).map(|n| (n * 100, Duration::ZERO));
+        assert_eq!(lookups(asks), [0, 250, 500, 750, 1000]);
+    }
+
+    #[test]
+    fn starts_close_together_still_get_their_lookup() {
+        // The second is too late for the first one's lookup.
+        assert_eq!(lookups([(0, SETTLE), (30_000, SETTLE)]), [50, 300]);
+        // Starts that never pause push nothing back. The last, at 990 ms, is
+        // served by the lookup at 1050.
+        let asks = (0..34).map(|n| (n * 30_000, SETTLE));
+        assert_eq!(lookups(asks), [50, 300, 550, 800, 1050]);
     }
 }

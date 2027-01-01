@@ -208,7 +208,9 @@ host's clock in Unix milliseconds.
   integration. Ending one clears `agent`, `agent_name` and `title_by_program`.
 - `program` is the name of the foreground process group's leader. It is looked
   up when a command starts or ends, the title changes, the screen switches, an
-  agent reports, on `Close`, and when a restarted server adopts the pane. With
+  agent reports, on `Close`, and when a restarted server adopts the pane.
+  Lookups for marks, titles and screen switches are at most one each 250 ms,
+  the last one always made. With
   no command open, finding the pane's own idle shell (as for `Close`) also
   clears the three above.
 - `title_by_program`: the title was set while a command was open.

@@ -25,7 +25,7 @@ use crate::queue::WINDOW;
 use crate::server::{Server, event};
 use crate::status::Fact;
 use crate::text;
-use crate::watch::Watch;
+use crate::watch::{SETTLE, Watch};
 
 /// Input queued for a program that is not reading it.
 const INPUT_LIMIT: usize = 4 << 20;
@@ -616,15 +616,9 @@ impl Pane {
         let before = seen().unwrap_or_default();
         self.fact(Fact::Screen(state));
         let after = seen().unwrap_or_default();
-        if before == after {
-            return;
-        }
-        if before.0 != after.0 && self.command_open() {
-            self.look_soon();
-        } else if before.0 != after.0 {
-            self.look();
-        } else {
-            self.look_soon();
+        if before != after {
+            let started = before.0 != after.0 && self.command_open();
+            self.look_later(if started { SETTLE } else { Duration::ZERO });
         }
     }
 
@@ -641,7 +635,7 @@ impl Pane {
                 }
                 self.fact(Fact::Title(ran));
                 if changed {
-                    self.look();
+                    self.look_later(Duration::ZERO);
                 }
             }
             Event::Pwd(report) => {
