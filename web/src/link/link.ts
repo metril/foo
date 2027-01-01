@@ -95,6 +95,7 @@ export class Link {
 
   start(): void {
     this.takeCode();
+    if (document.hidden) this.hiddenAt = Date.now();
     try {
       const last = read(LAST_HOST);
       if (last) this.host.value = remembered(last);
@@ -216,6 +217,7 @@ export class Link {
 
   private blocked(): void {
     this.drop();
+    this.dropPassword();
     this.state.value = "blocked";
   }
 
@@ -224,7 +226,11 @@ export class Link {
     if (!this.socket) {
       if (this.state.value === "offline") this.connect();
     } else if (this.onlineSince === undefined) {
-      if (doubt && Date.now() - this.openedAt > SLOW_MS) this.connect();
+      if (!doubt || Date.now() - this.openedAt <= SLOW_MS) return;
+      // A password is not sent again unless the person does it.
+      if (!this.dropPassword()) return this.connect();
+      this.drop();
+      this.state.value = "login";
     } else if (doubt) {
       this.check();
     } else if (!this.serverUp.value) {
