@@ -70,7 +70,9 @@ asks for none. A connection that sends anything malformed is closed.
 
 - `REPLAY`: `have_seq` can be replayed (at most 1 MiB behind, size changes
   known) and is under 16 KiB behind or smaller than a snapshot. OUTPUT follows
-  from `start_seq`; `cols`/`rows` are the size there.
+  from `start_seq`; `cols`/`rows` are the size there. `end_seq` is the position
+  after the output the server already held: what comes before it is past. Older
+  servers do not set it.
 - `SNAPSHOT`: a libghostty-vt snapshot with at least `history_lines` of
   history (0: 2,000; the most is 100,000), cut at whole pages, in SNAPSHOT
   frames. `start_seq` is the position after it.

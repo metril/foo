@@ -380,7 +380,7 @@ impl Client {
         if let Some(attach) = self.out.borrow_mut().panes.get_mut(&pane.id) {
             attach.generation = generation;
             let request = std::mem::take(&mut attach.request);
-            let attached = Self::attached(pane, request, mode, seq, size);
+            let attached = Self::attached(pane, request, mode, seq, size, None);
             attach.queue.finish(attached, data, seq);
             self.wake.notify_one();
         }
@@ -388,7 +388,14 @@ impl Client {
 
     // Attaching.
 
-    fn attached(pane: &Pane, id: u32, mode: Mode, seq: u64, (cols, rows): (u16, u16)) -> Bytes {
+    fn attached(
+        pane: &Pane,
+        id: u32,
+        mode: Mode,
+        seq: u64,
+        (cols, rows): (u16, u16),
+        end_seq: Option<u64>,
+    ) -> Bytes {
         message(
             id,
             Reply::Attached(pb::Attached {
@@ -397,6 +404,7 @@ impl Client {
                 cols: cols.into(),
                 rows: rows.into(),
                 pane: pane.id,
+                end_seq,
             }),
         )
         .encode_to_vec()
@@ -406,13 +414,17 @@ impl Client {
     /// A queue that replays from `seq`, size changes included.
     fn replay(pane: &Pane, request: u32, seq: u64) -> Queue {
         let mut queue = Queue::new(seq, State::Live);
-        let size = pane.io.borrow().size_at(seq);
+        let (size, end) = {
+            let io = pane.io.borrow();
+            (io.size_at(seq), io.end)
+        };
         queue.items.push_back(Item::Attached(Self::attached(
             pane,
             request,
             Mode::Replay,
             seq,
             size,
+            Some(end),
         )));
         for &(pos, cols, rows) in pane.io.borrow().log.iter().filter(|r| r.0 > seq) {
             queue.resize(pos, resized(pane.id, cols, rows));
@@ -551,7 +563,7 @@ impl Client {
                     Some(from)
                 }
                 None => {
-                    let attached = Self::attached(&pane, request, mode, seq, size);
+                    let attached = Self::attached(&pane, request, mode, seq, size, None);
                     let (end, now) = {
                         let io = pane.io.borrow();
                         (io.end, io.size_at(seq))

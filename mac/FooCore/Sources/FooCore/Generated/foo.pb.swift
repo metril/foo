@@ -425,6 +425,17 @@ public nonisolated struct Foo_V1_Attached: Sendable {
   /// from a snapshot.
   public var pane: UInt32 = 0
 
+  /// REPLAY only: the position after the output the server already held when it
+  /// attached. Older servers do not set it.
+  public var endSeq: UInt64 {
+    get {_endSeq ?? 0}
+    set {_endSeq = newValue}
+  }
+  /// Returns true if `endSeq` has been explicitly set.
+  public var hasEndSeq: Bool {self._endSeq != nil}
+  /// Clears the value of `endSeq`. Subsequent reads from it will return its default value.
+  public mutating func clearEndSeq() {self._endSeq = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum Mode: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -473,6 +484,8 @@ public nonisolated struct Foo_V1_Attached: Sendable {
   }
 
   public init() {}
+
+  fileprivate var _endSeq: UInt64? = nil
 }
 
 public nonisolated struct Foo_V1_Detach: Sendable {
@@ -1490,7 +1503,7 @@ nonisolated extension Foo_V1_Attach: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Attached"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}start_seq\0\u{1}mode\0\u{1}cols\0\u{1}rows\0\u{1}pane\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}start_seq\0\u{1}mode\0\u{1}cols\0\u{1}rows\0\u{1}pane\0\u{3}end_seq\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1503,12 +1516,17 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.cols) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.rows) }()
       case 5: try { try decoder.decodeSingularUInt32Field(value: &self.pane) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self._endSeq) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.startSeq != 0 {
       try visitor.visitSingularUInt64Field(value: self.startSeq, fieldNumber: 1)
     }
@@ -1524,6 +1542,9 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if self.pane != 0 {
       try visitor.visitSingularUInt32Field(value: self.pane, fieldNumber: 5)
     }
+    try { if let v = self._endSeq {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1533,6 +1554,7 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.cols != rhs.cols {return false}
     if lhs.rows != rhs.rows {return false}
     if lhs.pane != rhs.pane {return false}
+    if lhs._endSeq != rhs._endSeq {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

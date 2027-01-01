@@ -27,8 +27,8 @@ function pane() {
     stream.attach(server.client);
     await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
     const attach = server.all("attach")[0]!;
-    const attached = (mode: Attached_Mode, startSeq: bigint, id = attach.id, cols = 80, rows = 24) =>
-      server.say({ case: "attached", value: { pane: 3, mode, startSeq, cols, rows } }, id);
+    const attached = (mode: Attached_Mode, startSeq: bigint, id = attach.id, cols = 80, rows = 24, endSeq?: bigint) =>
+      server.say({ case: "attached", value: { pane: 3, mode, startSeq, cols, rows, endSeq } }, id);
     return { ...server, attach, attached };
   };
   return { view, stream, connect };
@@ -243,26 +243,84 @@ it("a replay from an older size, then our own, leaves this page the one in use",
   expect(server.all("focus")).toEqual([]);
 });
 
-it("tells the program once, after a replay, where the focus is", async () => {
-  const { view, stream, connect } = pane();
-  view.report = new TextEncoder().encode("\x1b[I");
-  const inputs = (server: { sent: object[] }) => server.sent.flatMap((m) => ("input" in m ? [m.input] : []));
-  const server = await connect();
-  server.attached(Attached_Mode.REPLAY, 0n);
-  server.output(3, "more");
-  await vi.waitFor(() => expect(inputs(server)).toEqual(["\x1b[I"]));
+const FOCUSED = "\x1b[I";
+const inputs = (server: { sent: object[] }) => server.sent.flatMap((m) => ("input" in m ? [m.input] : []));
+/** A stream whose view says the program wants to hear of the focus. */
+function listening() {
+  const made = pane();
+  made.view.report = new TextEncoder().encode(FOCUSED);
+  /** Attached by replaying from 0 to `end`. */
+  const replay = async (end?: bigint) => {
+    const server = await made.connect();
+    server.attached(Attached_Mode.REPLAY, 0n, undefined, 80, 24, end);
+    return server;
+  };
+  /** Once the view has done all it was given. */
+  const settled = async () => {
+    await made.view.write(new Uint8Array());
+    await new Promise((done) => setTimeout(done));
+  };
+  return { ...made, replay, settled };
+}
 
-  // Turned on by the replayed output itself: told once that has been processed.
-  stream.offline();
-  view.report = undefined;
-  const next = await connect();
-  next.attached(Attached_Mode.REPLAY, 4n);
+it("tells the program of the focus once, after the last part of a replay", async () => {
+  const { view, replay } = listening();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   view.auto = false;
-  next.output(3, "1004");
-  await vi.waitFor(() => expect(view.log).toContain("write 1004"));
-  view.report = new TextEncoder().encode("\x1b[I");
+  const server = await replay(9n);
+  for (const part of ["one", "two"]) {
+    server.output(3, part);
+    await vi.advanceTimersByTimeAsync(60_000);
+    view.process();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(inputs(server)).toEqual([]);
+  }
+  server.output(3, "end");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(inputs(server)).toEqual([]);
   view.process();
-  await vi.waitFor(() => expect(inputs(next)).toEqual(["\x1b[I"]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(inputs(server)).toEqual([FOCUSED]);
+  server.output(3, "more");
+  await vi.advanceTimersByTimeAsync(0);
+  view.process();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(inputs(server)).toEqual([FOCUSED]);
+  vi.useRealTimers();
+});
+
+it.each([
+  ["nothing was missed", 0n],
+  ["the server is older and says no end", undefined],
+])("tells it at once when %s", async (_, end) => {
+  const { replay } = listening();
+  const server = await replay(end);
+  await vi.waitFor(() => expect(inputs(server)).toEqual([FOCUSED]));
+});
+
+it("says nothing when the connection is lost, or asked again, before the replay ends", async () => {
+  const { stream, replay, settled } = listening();
+  const first = await replay(9n);
+  first.output(3, "one");
+  stream.offline();
+  await settled();
+  const second = await replay(9n);
+  second.output(3, "one");
+  const third = await replay(9n);
+  await settled();
+  expect([...inputs(first), ...inputs(second), ...inputs(third)]).toEqual([]);
+});
+
+it("waits for its own size where that follows the replayed output", async () => {
+  const { stream, connect, settled } = listening();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n, undefined, 60, 20, 3n);
+  server.output(3, "one");
+  await settled();
+  expect(inputs(server)).toEqual([]);
+  stream.resized(80, 24);
+  await settled();
+  expect(inputs(server)).toEqual([FOCUSED]);
 });
 
 it("detaches, and closes its terminal, when it is done with", async () => {

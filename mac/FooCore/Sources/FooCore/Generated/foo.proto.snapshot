@@ -122,6 +122,9 @@ message Attached {
   // Also sent with id 0 when the server drops a backlog and restarts the pane
   // from a snapshot.
   uint32 pane = 5;
+  // REPLAY only: the position after the output the server already held when it
+  // attached. Older servers do not set it.
+  optional uint64 end_seq = 6;
 }
 
 message Detach {

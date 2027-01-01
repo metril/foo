@@ -299,3 +299,36 @@ fn children(pid: u32) -> Vec<i32> {
         })
         .collect()
 }
+
+#[test]
+fn a_replay_says_where_what_was_already_held_ends() {
+    let fx = Fixture::new();
+    let mut watch = fx.connect();
+    let pane = watch.create("stty -echo; echo one; read x; seq 1 100; exec cat");
+    let first = watch.attach(pane);
+    assert_eq!(first.end_seq, None, "only a replay has it");
+    watch.see(pane, "one\r\n");
+    let seq = watch.panes[&pane].seq;
+    watch.input(pane, b"\n");
+    watch.see(pane, "\n100\r\n");
+    let end = watch.panes[&pane].seq;
+
+    let mut c = fx.connect();
+    let attached = c.attach_with(pb::Attach {
+        have_seq: Some(seq),
+        ..attach(pane)
+    });
+    assert_eq!(
+        (attached.mode(), attached.start_seq, attached.end_seq),
+        (Mode::Replay, seq, Some(end))
+    );
+    c.see(pane, "\n100\r\n");
+    assert_eq!(c.panes[&pane].seq, end);
+
+    // Nothing missed.
+    let attached = c.attach_with(pb::Attach {
+        have_seq: Some(end),
+        ..attach(pane)
+    });
+    assert_eq!((attached.start_seq, attached.end_seq), (end, Some(end)));
+}

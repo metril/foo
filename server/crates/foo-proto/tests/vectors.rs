@@ -179,6 +179,7 @@ fn controls(cases: &mut Cases) {
             2,
             S::Attached(pb::Attached {
                 pane: 3,
+                end_seq: None,
                 start_seq: 1 << 40,
                 mode: pb::attached::Mode::Replay.into(),
                 cols: 80,

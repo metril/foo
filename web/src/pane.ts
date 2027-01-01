@@ -7,9 +7,6 @@ import type { TerminalSize, TerminalView } from "./term/view.ts";
 import { type FooClient, FooError } from "./wire/client.ts";
 import { concat } from "./wire/zstd.ts";
 
-/** A replay has no end marker: by then it has arrived. */
-const REPLAY_MS = 100;
-
 export class PaneStream {
   readonly state = signal<"attaching" | "live" | "offline" | "ended">("attaching");
 
@@ -35,7 +32,10 @@ export class PaneStream {
   private unechoed: string[] = [];
   /** The program has yet to hear that the focus is here, if it is. */
   private owed = false;
-  private replaying?: ReturnType<typeof setTimeout>;
+  /** The view has caught up with what the server held when it attached. */
+  private current = false;
+  /** Where that ends, while a replay is under way. */
+  private replayEnd?: bigint;
   private frame = 0;
   private disposed = false;
   /** Keeps what is handed to the view in order. */
@@ -91,7 +91,7 @@ export class PaneStream {
     this.state.value = "ended";
   }
 
-  attached({ mode, startSeq, cols, rows }: Attached): void {
+  attached({ mode, startSeq, cols, rows, endSeq }: Attached): void {
     if (!this.client) return;
     this.generation++;
     this.streaming = true;
@@ -99,12 +99,14 @@ export class PaneStream {
     this.parts = replay ? undefined : [];
     this.seq = replay ? startSeq : undefined;
     this.end = startSeq;
-    clearTimeout(this.replaying);
-    if (replay) {
-      this.state.value = "live";
-      this.replaying = setTimeout(() => this.then(() => this.written.then(() => this.tellFocus())), REPLAY_MS);
-    }
+    this.current = false;
+    // An older server does not say where it ends.
+    this.replayEnd = replay ? (endSeq ?? startSeq) : undefined;
+    if (replay) this.state.value = "live";
     this.resized(cols, rows);
+    // There may be nothing to replay.
+    const generation = this.generation;
+    if (replay) this.then(() => this.written.then(() => void (generation === this.generation && this.caughtUp())));
   }
 
   output(bytes: Uint8Array): void {
@@ -115,7 +117,9 @@ export class PaneStream {
       this.written = this.view.write(bytes).then(() => {
         if (generation !== this.generation) return;
         this.seq = end;
-        if (this.streaming) this.client?.consumed(this.pane, end, bytes.length);
+        if (!this.streaming) return;
+        this.client?.consumed(this.pane, end, bytes.length);
+        this.caughtUp();
       });
     });
   }
@@ -136,6 +140,7 @@ export class PaneStream {
         if (!this.streaming) return;
         this.client?.consumed(this.pane, start, 0);
         this.state.value = "live";
+        this.current = true;
         this.tellFocus();
       });
     });
@@ -158,6 +163,8 @@ export class PaneStream {
       await this.written;
       this.view.setSize(cols, rows);
     });
+    // Our own size can follow the replayed output.
+    this.tellFocus();
   }
 
   /** The terminal gained or lost the focus. A report of it never takes the pane. */
@@ -167,10 +174,19 @@ export class PaneStream {
     if (report) this.report(report);
   }
 
+  private caughtUp(): void {
+    if (this.replayEnd === undefined || this.seq === undefined || this.seq < this.replayEnd) return;
+    this.replayEnd = undefined;
+    this.current = true;
+    this.tellFocus();
+  }
+
   /** After a screen or a replay: xterm.js's own report went out before the mode was on, or was dropped. */
   private tellFocus(): void {
-    const report = this.owed ? this.view.focusReport() : undefined;
+    // Not yet while another's size applies, as ours may be on its way.
+    if (!this.owed || !this.current || !this.active) return;
     this.owed = false;
+    const report = this.view.focusReport();
     if (report) this.report(report);
   }
 
@@ -234,7 +250,8 @@ export class PaneStream {
     this.sent = undefined;
     this.unechoed = [];
     this.owed = false;
-    clearTimeout(this.replaying);
+    this.current = false;
+    this.replayEnd = undefined;
     this.active = false;
   }
 
