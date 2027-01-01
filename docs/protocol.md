@@ -42,8 +42,8 @@ at most 128 KiB from the page and 64 KiB from the host. The page does
 
 Unknown text messages are ignored, and so are binary ones while the server is
 down. `foo web` starts a server only on `start`, and does not watch for one:
-the page sends `connect` when it is shown again or the network returns. With `url` set and no `cert`,
-it sends a WebSocket ping every 45 seconds.
+the page sends `connect` when it is shown again or the network returns. With
+`url` set and no `cert`, it sends a WebSocket ping every 45 seconds.
 
 ## Frames
 `varint length` (of the rest), `u8 type`, `varint channel`, payload. Varints are

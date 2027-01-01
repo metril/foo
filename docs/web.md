@@ -15,11 +15,11 @@ open it in a browser on the host.
 | Command | |
 |---|---|
 | `foo web start` | start it if needed, and print a login link |
-| `foo web stop`, `status` | |
+| `foo web stop`, `status` | stop it; say whether it runs and where |
 | `foo web link` | another login link |
 | `foo web passwd [--remove \| --stdin]` | set or remove a password |
 | `foo web logout [ID \| --all]` | list logins, or end them and close their pages |
-| `foo web install [--service]` | start it at boot |
+| `foo web install [--service]` | copy the program to `~/.local/bin`; with `--service`, also run it as a user service, now and at boot |
 
 Installing Foo or starting its server never starts `foo web`.
 
@@ -28,12 +28,14 @@ Without changing any setting, over ssh:
 
     ssh -L 8940:127.0.0.1:8940 you@host
 
-Then open the link on your machine. With tunnels to several hosts, give each its
+Then open the link on your machine. If you use another local port, put it in the
+link too. With tunnels to several hosts, give each its
 own local port (`-L 8941:127.0.0.1:8940`). Two hosts tunnelled to the same local
 address share the browser's storage for that address; the page then says that a
 different host answers, and asks before it logs in.
 
-Anything else needs HTTPS. Settings are in `~/.config/foo/config.toml`, read at
+Anything else needs HTTPS. Settings are in `~/.config/foo/config.toml`. They are
+read when `foo web` starts, so after a change run `foo web stop` and
 `foo web start`:
 
 ```toml
@@ -86,6 +88,7 @@ copy it. Browsers also restrict the clipboard there.
 - ⇧⌥N new session, ⇧⌥S to the session list, ⇧⌥P the password field. In the
   list, right-click or Shift+F10 ends a session.
 - Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
+- Without WebGL 2, text after a flag emoji is drawn one cell to the left.
 - A page hidden for 10 s stops receiving output and catches up when shown. An
   idle page sends and receives nothing.
 - With several pages on one session, the one used last sets the size.
