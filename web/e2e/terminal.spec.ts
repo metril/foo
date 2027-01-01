@@ -167,18 +167,40 @@ test("several lines are pasted as they are", async ({ page, host, faults }) => {
   expect(host.read("pasted")).toBe("one two\n  three\nfour\n");
 });
 
-test("a paste cannot end itself early", async ({ page, host, faults }) => {
-  const term = await shell(host, page, faults);
-  await page.evaluate(() => {
+/** Puts `text` on the clipboard, copied with the keys, and gets back to the terminal. */
+async function copy(page: Page, text: string): Promise<void> {
+  await page.evaluate((text) => {
     const from = document.body.appendChild(document.createElement("textarea"));
     from.id = "from";
-    from.value = "one\x1b[201~two\u009b201~\tthree\n";
+    from.value = text;
     from.select();
     from.focus();
-  });
+  }, text);
   await page.keyboard.press("ControlOrMeta+c");
   await page.evaluate(() => document.getElementById("from")!.remove());
   await page.locator(".term .xterm-screen").click();
+}
+
+for (const name of ["bash", "zsh"]) {
+  test(`${name} holds a paste with control characters until Return`, async ({ page, host, faults }) => {
+    const term = await shell(host, page, faults);
+    if (name === "zsh") {
+      await term.enter("clear; zsh");
+      await term.shows(/^%/m);
+    }
+    await copy(page, "echo he\x03ld\x1c$((1+1))\necho more$((2+1))");
+    await page.keyboard.press("Shift+Insert");
+    // Both lines wait at the prompt, and neither has run.
+    await term.shows("more$((2+1))");
+    expect(await term.text()).not.toMatch(/^(held2|more3)$/m);
+    await page.keyboard.press("Enter");
+    await term.shows(/^held2\nmore3$/m);
+  });
+}
+
+test("a paste cannot end itself early", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  await copy(page, "one\x1b[201~two\u009b201~\x03\x1c\tthree\n");
   // `cat` is given the brackets too, as a program that asks for them is.
   await term.enter("clear; printf '\\e[?2004h'; echo ready; cat > pasted; echo got$((1+1))");
   await term.shows(/^ready$/m);

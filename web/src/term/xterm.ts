@@ -63,15 +63,16 @@ export const createView: CreateView = (el, on) => {
   });
 
   const encoder = new TextEncoder();
-  // Pastes are taken over, without Esc or C1 controls: xterm.js brackets the
-  // text as it is, and it could end the paste early. Nor can it then look like
-  // a report. Dropped text xterm.js does not take.
+  // Pastes are taken over, without control characters but tab and the ends of
+  // lines: xterm.js brackets the text as it is, and one could end the paste
+  // early or act on the terminal. Nor can it then look like a report. Dropped
+  // text xterm.js does not take.
   el.addEventListener(
     "paste",
     (event) => {
       event.preventDefault();
       event.stopPropagation();
-      term.paste((event.clipboardData?.getData("text/plain") ?? "").replace(/[\x1b\x80-\x9f]/g, ""));
+      term.paste((event.clipboardData?.getData("text/plain") ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
     },
     true,
   );

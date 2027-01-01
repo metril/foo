@@ -86,11 +86,11 @@ it("takes pasted text for what it is, even if it looks like a report", async () 
   expect(sent).toEqual(["[I"]);
 });
 
-it("pastes without Esc or C1 controls, so a paste cannot end early", async () => {
+it("pastes no control character but tab and the ends of lines", async () => {
   const { textarea, sent, write } = view();
   await write("\x1b[?2004h");
-  paste(textarea, "a\x1b[201~b\u009b201~c\u0080\u009f\td é\ne\x03");
-  expect(sent).toEqual(["\x1b[200~a[201~b201~c\td é\re\x03\x1b[201~"]);
+  paste(textarea, "a\x1b[201~b\u009b201~c\u0080\u009f\td é\ne\x03\x1c\x00\x08\x0b\x0c\x0e\x1f\x7f\r\nf");
+  expect(sent).toEqual(["\x1b[200~a[201~b201~c\td é\re\rf\x1b[201~"]);
 });
 
 it("still sends Esc when it is typed", () => {
