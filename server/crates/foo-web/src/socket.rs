@@ -1,5 +1,11 @@
-//! One WebSocket: login, then (to come) the relay to `foo server`.
+//! One WebSocket: login, then the relay to `foo server`.
+//!
+//! The relay copies bytes without looking into them, and waits for each send,
+//! so that `foo server`'s own flow control does the rest.
 
+use std::io;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,20 +15,39 @@ use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgr
 use axum::http::request::Parts;
 use axum::http::{Response, StatusCode, header};
 use axum::response::IntoResponse;
-use serde::Serialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
-use tokio::time::{Instant, timeout_at};
+use bytes::{BufMut, Bytes, BytesMut};
+use foo_server::paths;
+use foo_server::text::clean;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{Sink, SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::process::Command;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, broadcast, oneshot};
+use tokio::task::spawn_blocking;
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at, timeout, timeout_at};
 
 use crate::login::{Attempt, Gate, Refusal, Visit};
 use crate::store::Key;
-use crate::{Access, PAGE_VERSION, b64, random};
+use crate::{Access, Dirs, PAGE_VERSION, b64, log, random};
 
 const MAX_WAITING: usize = 32;
 /// Logged in at once: as many as `foo server` takes.
 const MAX_ONLINE: usize = 64;
 /// From taking a waiting slot until the socket is logged in, or closed.
 pub(crate) const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// A text message, and any message before login.
 const MAX_MESSAGE: usize = 4 << 10;
+/// A binary message: Foo's largest frame with its length.
+const MAX_INPUT: usize = (1 << 20) + 16;
+/// The most read from the server at once.
+const CHUNK: usize = 64 << 10;
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_WHY: usize = 512;
+/// For a browser to take the close.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What every socket shares.
 pub(crate) struct Host {
@@ -33,10 +58,18 @@ pub(crate) struct Host {
     online: Arc<Semaphore>,
     name: String,
     user: String,
+    /// The `foo` binary.
+    program: PathBuf,
+    runtime: Option<PathBuf>,
+    ping: Option<Duration>,
+    /// The ID of each login as it is ended; `None` is all of them.
+    removed: broadcast::Sender<Option<Arc<str>>>,
+    /// Held while a server is started: one at a time.
+    starting: Mutex<()>,
 }
 
 impl Host {
-    pub fn new(gate: Gate, login_timeout: Duration) -> Host {
+    pub fn new(gate: Gate, dirs: &Dirs, login_timeout: Duration, ping: Option<Duration>) -> Host {
         let uid = rustix::process::getuid().as_raw();
         // A static build cannot ask a directory service for the name.
         let user = foo_hold::user_name(uid).or_else(|| std::env::var_os("USER"));
@@ -50,7 +83,81 @@ impl Host {
                 .to_string_lossy()
                 .into_owned(),
             user: user.map_or_else(|| uid.to_string(), |u| u.to_string_lossy().into_owned()),
+            program: dirs.program.clone(),
+            runtime: dirs.runtime.clone(),
+            ping,
+            removed: broadcast::Sender::new(64),
+            starting: Mutex::new(()),
         }
+    }
+
+    /// A code for a link.
+    pub fn code(&self) -> String {
+        self.gate.codes.issue(std::time::Instant::now())
+    }
+
+    /// How many are logged in.
+    pub fn pages(&self) -> usize {
+        MAX_ONLINE - self.online.available_permits()
+    }
+
+    /// The server's socket, if one of this user's is there.
+    pub async fn connect(&self) -> Option<UnixStream> {
+        let runtime = match &self.runtime {
+            Some(dir) => dir.clone(),
+            // Looked up each time: enabling linger moves it.
+            None => spawn_blocking(paths::runtime_dir).await.ok()?.ok()?,
+        };
+        let stream = UnixStream::connect(paths::socket(&runtime)).await.ok()?;
+        let peer = stream.peer_cred().ok()?.uid();
+        (peer == rustix::process::getuid().as_raw()).then_some(stream)
+    }
+
+    /// Starts a server, if there is none, and connects to it. An error says
+    /// why not, safe to show.
+    async fn start(self: &Arc<Self>) -> Result<UnixStream, String> {
+        let host = self.clone();
+        // A task of its own, which a page that goes away does not cut short.
+        let started = tokio::spawn(async move {
+            let _one = host.starting.lock().await;
+            if let Some(stream) = host.connect().await {
+                return Ok(stream);
+            }
+            let run = Command::new(&host.program)
+                .args(["server", "start"])
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let out = timeout(START_TIMEOUT, run)
+                .await
+                .map_err(|_| "the server took too long to start".to_owned())?
+                .map_err(|e| format!("cannot run {}: {e}", host.program.display()))?;
+            if !out.status.success() {
+                let said = String::from_utf8_lossy(&out.stderr);
+                let why = said.trim().trim_start_matches("foo: ");
+                return Err(match why {
+                    "" => format!("the server did not start ({})", out.status),
+                    why => why.to_owned(),
+                });
+            }
+            let none = || "the server started, but cannot be reached".to_owned();
+            host.connect().await.ok_or_else(none)
+        });
+        let result = started.await.unwrap_or_else(|e| Err(e.to_string()));
+        result.map_err(|why| clean(&why, MAX_WHY))
+    }
+
+    /// Ends the login `id`, or every login, and closes their connections.
+    pub async fn logout(self: &Arc<Self>, id: Option<String>) -> io::Result<usize> {
+        let host = self.clone();
+        spawn_blocking(move || {
+            let ended = host.gate.store.remove(id.as_deref())?;
+            // Nobody may be listening.
+            let _ = host.removed.send(id.map(Into::into));
+            Ok(ended)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 }
 
@@ -74,6 +181,27 @@ enum Reply<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         wait_s: Option<u64>,
     },
+    Server {
+        up: bool,
+    },
+    #[serde(rename = "start_failed")]
+    StartFailed {
+        message: &'a str,
+    },
+}
+
+/// What a logged-in page says in text.
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+enum Said {
+    Connect,
+    Start,
+    Logout,
+}
+
+enum Heard {
+    Bytes(Bytes),
+    Said(Said),
 }
 
 /// Answers `GET /ws` for a `Host` that is ours.
@@ -100,8 +228,9 @@ pub(crate) async fn upgrade(host: Arc<Host>, access: &Access, mut parts: Parts) 
     match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(upgrade) => upgrade
             .read_buffer_size(MAX_MESSAGE)
-            .max_message_size(MAX_MESSAGE)
-            .max_frame_size(MAX_MESSAGE)
+            // Until it is logged in, `log_in` takes less.
+            .max_message_size(MAX_INPUT)
+            .max_frame_size(MAX_INPUT)
             .on_upgrade(move |socket| serve(socket, host, origin, label, deadline, waiting)),
         Err(rejected) => rejected.into_response(),
     }
@@ -129,12 +258,14 @@ async fn serve(
     if Instant::now() >= deadline {
         return;
     }
+    // From before the key is looked up, so that no logout is missed.
+    let removed = host.removed.subscribe();
     let login = log_in(&mut socket, &host, origin, label);
     let Ok(Some((key, online))) = timeout_at(deadline, login).await else {
         return;
     };
     drop(waiting);
-    session(socket, key).await;
+    session(socket, &host, key, removed).await;
     drop(online);
 }
 
@@ -159,7 +290,7 @@ async fn log_in(
     .await?;
     let text = loop {
         match socket.recv().await?.ok()? {
-            Message::Text(text) => break text,
+            Message::Text(text) if text.len() <= MAX_MESSAGE => break text,
             Message::Ping(_) | Message::Pong(_) => {}
             _ => return None,
         }
@@ -171,18 +302,18 @@ async fn log_in(
         challenge,
         label,
     };
+    // Its place first: a full house must not use up a code.
+    let Ok(online) = host.online.clone().try_acquire_owned() else {
+        let full = CloseFrame {
+            code: close_code::AGAIN,
+            reason: Utf8Bytes::default(),
+        };
+        socket.send(Message::Close(Some(full))).await.ok()?;
+        while socket.recv().await?.is_ok() {}
+        return None;
+    };
     match host.gate.admit(attempt, visit).await {
         Ok(key) => {
-            // The last places may have gone while this one was logging in.
-            let Ok(online) = host.online.clone().try_acquire_owned() else {
-                let full = CloseFrame {
-                    code: close_code::AGAIN,
-                    reason: Utf8Bytes::default(),
-                };
-                socket.send(Message::Close(Some(full))).await.ok()?;
-                while socket.recv().await?.is_ok() {}
-                return None;
-            };
             say(
                 socket,
                 &Reply::In {
@@ -212,15 +343,157 @@ async fn log_in(
     }
 }
 
-async fn say(socket: &mut WebSocket, reply: &Reply<'_>) -> Option<()> {
+async fn say(socket: &mut (impl Sink<Message> + Unpin), reply: &Reply<'_>) -> Option<()> {
     let text = serde_json::to_string(reply).ok()?;
     socket.send(Message::text(text)).await.ok()
 }
 
-/// A logged-in connection of `key`, until it closes. What it sends is ignored
-/// until there is a relay.
-async fn session(mut socket: WebSocket, _key: Key) {
-    while let Some(Ok(_)) = socket.recv().await {}
+type Out = SplitSink<WebSocket, Message>;
+type In = SplitStream<WebSocket>;
+
+/// A logged-in connection of `key`, until it closes or the login ends.
+async fn session(
+    socket: WebSocket,
+    host: &Arc<Host>,
+    key: Key,
+    mut removed: broadcast::Receiver<Option<Arc<str>>>,
+) {
+    let (mut tx, mut rx) = socket.split();
+    let ended = async {
+        // Having missed some ends it too.
+        while let Ok(id) = removed.recv().await {
+            if id.is_none_or(|id| *id == *key.id) {
+                break;
+            }
+        }
+    };
+    // Apart from the relay, which may be waiting for a browser that does not
+    // read.
+    tokio::select! {
+        _ = relay(&mut tx, &mut rx, host, &key) => {}
+        () = ended => {}
+    }
+    let _ = timeout(CLOSE_TIMEOUT, async {
+        tx.send(Message::Close(None)).await.ok()?;
+        while rx.next().await?.is_ok() {}
+        Some(())
+    })
+    .await;
+}
+
+/// Between the page and the server, which may come and go. `None` once the
+/// page has gone or logged out.
+async fn relay(tx: &mut Out, rx: &mut In, host: &Arc<Host>, key: &Key) -> Option<()> {
+    let mut ping = host.ping.map(|every| {
+        let mut ping = interval_at(Instant::now() + every, every);
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        ping
+    });
+    let mut server = host.connect().await;
+    let mut said = None;
+    loop {
+        let up = server.is_some();
+        if said != Some(up) {
+            say(tx, &Reply::Server { up }).await?;
+            said = Some(up);
+        }
+        let Some(stream) = server.take() else {
+            let heard = tokio::select! {
+                heard = hear(rx) => heard?,
+                () = tick(&mut ping) => {
+                    tx.send(Message::Ping(Bytes::new())).await.ok()?;
+                    continue;
+                }
+            };
+            match heard {
+                Heard::Bytes(_) => {}
+                Heard::Said(Said::Connect) => server = host.connect().await,
+                Heard::Said(Said::Start) => match host.start().await {
+                    Ok(stream) => server = Some(stream),
+                    Err(message) => say(tx, &Reply::StartFailed { message: &message }).await?,
+                },
+                Heard::Said(Said::Logout) => break,
+            }
+            continue;
+        };
+        let (from, to) = stream.into_split();
+        tokio::select! {
+            gone = download(from, tx, &mut ping) => gone?,
+            logout = upload(rx, to) => {
+                logout?;
+                break;
+            }
+        }
+    }
+    if let Err(e) = host.logout(Some(key.id.clone())).await {
+        log(format_args!("cannot end a login: {e}"));
+    }
+    None
+}
+
+/// The next message that means something, or `None` once closed.
+async fn hear(rx: &mut In) -> Option<Heard> {
+    loop {
+        match rx.next().await?.ok()? {
+            Message::Binary(bytes) => return Some(Heard::Bytes(bytes)),
+            Message::Text(text) if text.len() <= MAX_MESSAGE => {
+                if let Ok(said) = serde_json::from_str(&text) {
+                    return Some(Heard::Said(said));
+                }
+            }
+            Message::Text(_) => return None,
+            // The close is answered by reading on.
+            Message::Ping(_) | Message::Pong(_) | Message::Close(_) => {}
+        }
+    }
+}
+
+/// The page's bytes to the server. Returns once it logs out, or `None` once it
+/// has gone.
+async fn upload(rx: &mut In, mut to: OwnedWriteHalf) -> Option<()> {
+    let mut open = true;
+    loop {
+        match hear(rx).await? {
+            // A server that takes no more is noticed by `download`.
+            Heard::Bytes(bytes) => open = open && to.write_all(&bytes).await.is_ok(),
+            Heard::Said(Said::Logout) => return Some(()),
+            // It is connected already.
+            Heard::Said(Said::Connect | Said::Start) => {}
+        }
+    }
+}
+
+/// The server's bytes to the page. Returns once the server has gone, or `None`
+/// once the page has.
+async fn download(
+    mut from: OwnedReadHalf,
+    tx: &mut Out,
+    ping: &mut Option<Interval>,
+) -> Option<()> {
+    let mut buf = BytesMut::new();
+    loop {
+        // The same memory again, once what was sent is gone.
+        buf.reserve(CHUNK);
+        let mut chunk = (&mut buf).limit(CHUNK);
+        let message = tokio::select! {
+            read = from.read_buf(&mut chunk) => match read {
+                Ok(0) | Err(_) => return Some(()),
+                Ok(_) => Message::Binary(buf.split().freeze()),
+            },
+            () = tick(ping) => Message::Ping(Bytes::new()),
+        };
+        tx.send(message).await.ok()?;
+    }
+}
+
+/// The next ping's time; never, where there are none.
+async fn tick(ping: &mut Option<Interval>) {
+    match ping {
+        Some(ping) => {
+            ping.tick().await;
+        }
+        None => std::future::pending().await,
+    }
 }
 
 /// "Firefox on macOS", for a person to tell logins apart.

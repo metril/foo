@@ -2,7 +2,8 @@
 # Build the static x86-64 musl `foo` binary in Docker, into build/dist/foo, and
 # print its size and SHA-256. FOO_VT_LIB_DIR may name a musl libghostty-vt
 # already built by scripts/libghostty-vt.sh; FOO_BUILD_JOBS and
-# FOO_DOCKER_ARGS limit the load.
+# FOO_DOCKER_ARGS limit the load. There is no web page yet, so foo web serves a
+# placeholder.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 base=${FOO_RUST_IMAGE:-rust:1.100-alpine3.23}
@@ -24,6 +25,7 @@ docker run --rm ${FOO_DOCKER_ARGS:-} \
     -v "$lib:/vt:ro" \
     -e HOME=/tmp -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/target \
     -e FOO_VT_LIB_DIR=/vt \
+    -e FOO_WEB_PLACEHOLDER=1 \
     -w /src/server "$image" \
     sh -c 'cargo build --release --locked -p foo-cli -j "$1" &&
         cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /target/' sh "$jobs"

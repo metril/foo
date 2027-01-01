@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use base64ct::{Base64UrlUnpadded as B64, Encoding};
-use foo_web::{Codes, Config, Dirs, PAGE_VERSION, Store, serve_with};
+use foo_web::{Codes, Config, Dirs, PAGE_VERSION, Store, Times, serve_with};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 use rustix::fs::{FlockOperation, flock};
@@ -58,16 +58,26 @@ impl Server {
             listen: vec!["127.0.0.1:0".parse().unwrap()],
             ..Config::default()
         };
+        let times = Times {
+            login: login_timeout,
+            ..Times::default()
+        };
+        Server::configured(state, config, times)
+    }
+
+    fn configured(state: PathBuf, config: Config, times: Times) -> Server {
         let dirs = Dirs {
             config: state.clone(),
             state: state.clone(),
             program: "/bin/false".into(),
+            // No server is there, and the user's own is never looked for.
+            runtime: Some(state.clone()),
         };
         let codes = Arc::new(Codes::default());
         let (tx, rx) = channel();
         let shared = codes.clone();
         thread::spawn(move || {
-            serve_with(config, dirs, shared, login_timeout, move |ready| {
+            serve_with(config, dirs, shared, times, move |ready| {
                 tx.send(ready).unwrap()
             })
         });
@@ -641,7 +651,8 @@ fn few_and_brief_are_the_logins_that_wait() {
     );
     assert_in(&server.connect().with_key(&key), &key);
 
-    // One that is logged in stays, and what it says is ignored for now.
+    // One that is logged in stays, and what it says that is unknown is ignored.
+    assert_eq!(logged_in.hear(), Some(json!({"t": "server", "up": false})));
     logged_in.socket.send(Message::text("{}")).unwrap();
     logged_in.socket.send(Message::Ping("here".into())).unwrap();
     assert!(matches!(logged_in.socket.read().unwrap(), Message::Pong(p) if p == "here"));
@@ -840,9 +851,9 @@ fn at_most_64_are_logged_in() {
     let mut online: Vec<Page> = (0..63).map(|_| login()).collect();
     let (mut last, mut late) = (server.connect(), server.connect());
     assert_in(&last.with_key(&key), &key);
-    // It was let in to try, but there is no room left.
-    let sig = late.sign(&key);
-    let message = json!({"t": "key", "key": key.id(), "sig": sig});
+    // It was let in to try, but there is no room left: the code is not used up.
+    let (code, new) = (server.code(), Browser::new());
+    let message = late.code_message(&code, &new);
     late.socket
         .send(Message::text(message.to_string()))
         .unwrap();
@@ -853,5 +864,35 @@ fn at_most_64_are_logged_in() {
     let mut gone = online.pop().unwrap();
     gone.socket.close(None).unwrap();
     while gone.socket.read().is_ok() {}
-    login();
+    assert_in(&server.connect().with_code(&code, &new), &new);
+}
+
+/// Proxies drop quiet connections: behind a `url` without a certificate of our
+/// own, there is a ping, and otherwise nothing at all.
+#[test]
+fn only_a_proxied_page_is_pinged() {
+    for proxied in [true, false] {
+        let state = scratch(if proxied { "ping" } else { "quiet" });
+        let config = Config {
+            listen: vec!["127.0.0.1:0".parse().unwrap()],
+            url: proxied.then(|| "https://box.example".into()),
+            ..Config::default()
+        };
+        let times = Times {
+            ping: Duration::from_millis(20),
+            ..Times::default()
+        };
+        let server = Server::configured(state, config, times);
+        let key = Browser::new();
+        let mut page = server.connect();
+        assert_in(&page.with_code(&server.code(), &key), &key);
+        assert_eq!(page.hear(), Some(json!({"t": "server", "up": false})));
+        let limit = Duration::from_millis(if proxied { 30_000 } else { 200 });
+        page.socket.get_ref().set_read_timeout(Some(limit)).unwrap();
+        let heard = page.socket.read();
+        match proxied {
+            true => assert!(matches!(heard, Ok(Message::Ping(_))), "{heard:?}"),
+            false => assert!(heard.is_err(), "{heard:?}"),
+        }
+    }
 }

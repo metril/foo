@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use foo_web::{Config, Dirs, serve};
+use foo_web::{Config, Dirs, Times, serve_with};
 use rustix::process::{Pid, Signal, kill_process};
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
@@ -24,12 +24,22 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// `foo_web::serve` without the control socket, which is the command's tests'.
+fn serve(
+    config: Config,
+    dirs: Dirs,
+    ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
+) -> ExitCode {
+    serve_with(config, dirs, Default::default(), Times::default(), ready)
+}
+
 fn dirs() -> Dirs {
     let dir = scratch("dirs");
     Dirs {
         config: dir.clone(),
         state: dir,
         program: "/bin/false".into(),
+        runtime: Some("/nonexistent".into()),
     }
 }
 

@@ -1,0 +1,317 @@
+//! The `foo web` commands.
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use foo_server::paths;
+use foo_web::{Config, Dirs, Request, Store};
+use rustix::fs::{FlockOperation, flock};
+use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, Termios};
+use serde_json::{Value, json};
+
+use crate::commands::{Args, Failure, NO_SERVER, Output, done, shown, usage};
+use crate::{conn, daemon};
+
+const MIN_PASSWORD: usize = 8;
+const CTRL_C: u8 = 3;
+
+fn dirs() -> io::Result<Dirs> {
+    Ok(Dirs {
+        config: foo_web::config_dir()?,
+        state: paths::state_dir()?,
+        program: daemon::exe(),
+        runtime: None,
+    })
+}
+
+/// `foo web run`: `foo web` itself.
+pub fn run(report: bool) -> ExitCode {
+    let tell = daemon::teller(report);
+    let loaded = dirs().map_err(|e| e.to_string()).and_then(|dirs| {
+        let config = Config::load(&dirs.config.join("config.toml"))?;
+        Ok((config, dirs))
+    });
+    match loaded {
+        Ok((config, dirs)) => foo_web::serve(config, dirs, |ready| tell(ready.map(drop))),
+        Err(e) => {
+            tell(Err(e));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The control socket of the running `foo web`, and its process, wherever it
+/// put it.
+pub fn find() -> io::Result<Option<(UnixStream, i32)>> {
+    for dir in paths::runtime_dirs()? {
+        match conn::socket(&dir.join(foo_web::SOCKET)) {
+            Ok(found) => return Ok(Some(found)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+fn not_running() -> Failure {
+    Failure {
+        code: NO_SERVER,
+        name: "not_running",
+        message: "foo web is not running; start it with: foo web start".into(),
+    }
+}
+
+fn ask(mut stream: &UnixStream, request: &Request) -> io::Result<Value> {
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let request = serde_json::to_string(request)?;
+    stream.write_all(format!("{request}\n").as_bytes())?;
+    let mut line = String::new();
+    BufReader::new(stream.take(64 << 10)).read_line(&mut line)?;
+    let reply: Value = serde_json::from_str(&line)
+        .map_err(|_| io::Error::other("foo web gave no answer; try again"))?;
+    match reply["error"].as_str() {
+        Some(e) => Err(io::Error::other(shown(e))),
+        None => Ok(reply),
+    }
+}
+
+fn running() -> Result<(UnixStream, i32), Failure> {
+    find()?.ok_or_else(not_running)
+}
+
+fn new_link(stream: &UnixStream) -> io::Result<String> {
+    let reply = ask(stream, &Request::Link)?;
+    let url = reply["url"].as_str().ok_or(io::ErrorKind::InvalidData)?;
+    Ok(url.to_owned())
+}
+
+fn link_text(url: &str) -> String {
+    format!("Open {}\nWorks once, for 10 minutes.", shown(url))
+}
+
+/// Starts `foo web` unless it runs, and says where to log in.
+pub fn start() -> Result<Output, Failure> {
+    let mut started = false;
+    if find()?.is_none() {
+        let runtime = paths::runtime_dir()?;
+        paths::private_dir(&runtime)?;
+        // One starter at a time.
+        let lock = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(runtime.join("web.start.lock"))?;
+        flock(&lock, FlockOperation::LockExclusive).map_err(io::Error::from)?;
+        if find()?.is_none() {
+            detach()?;
+            started = true;
+        }
+    }
+    let (stream, pid) = running()?;
+    let url = new_link(&stream)?;
+    done(
+        link_text(&url),
+        json!({"running": true, "pid": pid, "already_running": !started, "url": url}),
+    )
+}
+
+fn detach() -> io::Result<()> {
+    let state = paths::state_dir()?;
+    fs::create_dir_all(state.parent().unwrap_or(Path::new("/")))?;
+    paths::private_dir(&state)?;
+    // It runs in "/", so what was named must be named in full. What was not is
+    // left for it to look up: enabling linger moves the runtime directory.
+    let mut named = Vec::new();
+    for name in ["FOO_RUNTIME_DIR", "FOO_STATE_DIR", "FOO_CONFIG_DIR"] {
+        if let Some(value) = std::env::var_os(name).filter(|v| !v.is_empty()) {
+            named.push((name, std::path::absolute(value)?));
+        }
+    }
+    let envs: Vec<(&str, &Path)> = named.iter().map(|(n, v)| (*n, v.as_path())).collect();
+    daemon::detach(&["web", "run", "--report"], &state.join("web.log"), &envs)?;
+    Ok(())
+}
+
+pub fn link() -> Result<Output, Failure> {
+    let url = new_link(&running()?.0)?;
+    done(link_text(&url), json!({"url": url}))
+}
+
+pub fn stop() -> Result<Output, Failure> {
+    let (stream, pid) = running()?;
+    // Held from before it is asked, so that its number is still its own.
+    let process = daemon::watch(pid)?;
+    ask(&stream, &Request::Stop)?;
+    if !daemon::exited(&process) {
+        return Err(io::Error::other("foo web did not stop").into());
+    }
+    done("foo web stopped", json!({"stopped": true}))
+}
+
+pub fn status() -> Result<Output, Failure> {
+    let Some((stream, _)) = find()? else {
+        return Ok(Output {
+            text: "not running".into(),
+            json: json!({
+                "running": false, "pid": null, "version": null,
+                "addresses": [], "pages": null, "server": null,
+            }),
+            code: NO_SERVER,
+        });
+    };
+    let mut status = ask(&stream, &Request::Status)?;
+    let addresses: Vec<String> = status["addresses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str().map(shown))
+        .collect();
+    let text = format!(
+        "running: pid {}, version {}\nlistening on: {}\nopen pages: {}\nFoo server: {}",
+        status["pid"],
+        shown(status["version"].as_str().unwrap_or_default()),
+        addresses.join(", "),
+        status["pages"],
+        if status["server"] == true {
+            "running"
+        } else {
+            "not running"
+        }
+    );
+    status["running"] = true.into();
+    done(text, status)
+}
+
+fn store() -> io::Result<Store> {
+    Store::open(&paths::state_dir()?)
+}
+
+/// "today", or how many days ago.
+fn ago(then: u64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    match now.map_or(0, |d| d.as_secs()).saturating_sub(then) / 86_400 {
+        0 => "today".into(),
+        1 => "1 day ago".into(),
+        days => format!("{days} days ago"),
+    }
+}
+
+/// Lists the logins, or ends the one named, or all.
+pub fn logout(args: &Args, id: Option<&str>) -> Result<Output, Failure> {
+    if id.is_some() && args.all {
+        return Err(usage("give an ID or --all, not both"));
+    }
+    if id.is_none() && !args.all {
+        let keys = store()?.keys();
+        let text = keys
+            .iter()
+            .map(|k| format!("{}\t{}\t{}", shown(&k.id), shown(&k.label), ago(k.used)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let logins: Vec<Value> = keys
+            .iter()
+            .map(|k| json!({"id": k.id, "browser": k.label, "origin": k.origin, "used": k.used}))
+            .collect();
+        return done(text, json!({"logins": logins}));
+    }
+    // Through a running one, which closes their pages too.
+    let ended = match find()? {
+        Some((stream, _)) => {
+            let id = id.map(str::to_owned);
+            ask(&stream, &Request::Logout { id })?["ended"]
+                .as_u64()
+                .unwrap_or(0)
+        }
+        None => store()?.remove(id)? as u64,
+    };
+    match id {
+        Some(id) if ended == 0 => Err(io::Error::other(format!("no login {}", shown(id))).into()),
+        _ => done(format!("ended {ended} login(s)"), json!({"ended": ended})),
+    }
+}
+
+/// The terminal as it was, again, when dropped.
+struct Restore(Termios);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = rustix::termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.0);
+    }
+}
+
+/// One line from the terminal, ended by Return; Ctrl-C gives up.
+fn typed(input: &mut File, prompt: &str) -> io::Result<String> {
+    eprint!("{prompt}");
+    let mut line = Vec::new();
+    let mut buf = [0; 1024];
+    loop {
+        let n = input.read(&mut buf)?;
+        line.extend_from_slice(&buf[..n]);
+        if n == 0 || line.last() == Some(&CTRL_C) {
+            eprintln!();
+            return Err(io::Error::other("interrupted"));
+        }
+        if line.last() == Some(&b'\n') {
+            eprintln!();
+            line.pop();
+            return String::from_utf8(line)
+                .map_err(|_| io::Error::other("the password is not UTF-8"));
+        }
+    }
+}
+
+/// Asks twice, without echo.
+fn twice() -> Result<String, Failure> {
+    let saved = rustix::termios::tcgetattr(io::stdin()).map_err(io::Error::from)?;
+    let mut quiet = saved.clone();
+    // No signals: Ctrl-C ends the line instead, and is seen here, so that the
+    // terminal is always put back.
+    quiet
+        .local_modes
+        .remove(LocalModes::ECHO | LocalModes::ECHONL | LocalModes::ISIG);
+    quiet.local_modes.insert(LocalModes::ICANON);
+    quiet.special_codes[SpecialCodeIndex::VEOL] = CTRL_C;
+    let _restore = Restore(saved);
+    rustix::termios::tcsetattr(io::stdin(), OptionalActions::Flush, &quiet)
+        .map_err(io::Error::from)?;
+    // The descriptor itself: the standard handle would read ahead.
+    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let password = typed(&mut input, "New password: ")?;
+    if typed(&mut input, "Again: ")? != password {
+        return Err(io::Error::other("the two passwords differ").into());
+    }
+    Ok(password)
+}
+
+pub fn passwd(args: &Args) -> Result<Output, Failure> {
+    if args.remove {
+        store()?.set_password(None)?;
+        return done("Password removed.", json!({"password": false}));
+    }
+    let password = if args.stdin {
+        let mut line = String::new();
+        io::stdin().lock().take(4096).read_line(&mut line)?;
+        line.trim_end_matches(['\r', '\n']).to_owned()
+    } else if rustix::termios::isatty(io::stdin()) {
+        twice()?
+    } else {
+        return Err(usage("standard input is not a terminal; use --stdin"));
+    };
+    if password.chars().count() < MIN_PASSWORD {
+        let short = format!("a password has at least {MIN_PASSWORD} characters");
+        return Err(io::Error::other(short).into());
+    }
+    store()?.set_password(Some(&password))?;
+    done("Password set.", json!({"password": true}))
+}

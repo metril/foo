@@ -10,6 +10,40 @@ and then bridges its standard input and output to that socket. The client
 discards up to 64 KiB before `FOO1\n` (login banners). `connect` never starts a
 server: without one it exits 3.
 
+## Browser
+`foo web` carries the same stream over a WebSocket at `/ws`, which needs an
+accepted `Host` and `Origin`. Text messages are JSON with a type in `t`; binary
+values are base64url without padding.
+
+Login, one attempt within 10 seconds, messages of at most 4 KiB:
+
+| From | Message |
+|---|---|
+| host | `{"t":"challenge","challenge":C,"host_id":H,"password":B}` |
+| page | `{"t":"key","key":ID,"sig":S}`, `{"t":"code","code":X,"public_key":P,"sig":S}` or `{"t":"password","password":W,"public_key":P,"sig":S}` |
+| host | `{"t":"in","key":ID,"name":hostname,"user":user,"version":V}`, or `{"t":"out","reason":"key"\|"code"\|"password"\|"wait","wait_s":N}` and a close |
+
+`C` is 32 random bytes, `P` an uncompressed P-256 point, `S` an ECDSA P-256 /
+SHA-256 signature (r then s) of `foo-web-login-1\n{H}\n{origin}\n{C}`, `ID`
+the first 16 bytes of the SHA-256 of `P` in hex. A close with code 1013 instead
+of an answer: too many pages are logged in, and nothing was used up.
+
+After `in`, binary messages are the byte stream of `server.sock`, cut anywhere:
+at most 1 MiB + 16 bytes from the page and 64 KiB from the host. The page does
+`Hello` itself, on each new stream. Text messages, from the page at most 4 KiB:
+
+| From | Message | |
+|---|---|---|
+| host | `{"t":"server","up":B}` | first, and on each change; a new stream starts with each `true` |
+| host | `{"t":"start_failed","message":M}` | `M` is at most 512 bytes |
+| page | `{"t":"connect"}` | look for the server again |
+| page | `{"t":"start"}` | start the server, then connect |
+| page | `{"t":"logout"}` | end this login and close all its connections |
+
+Unknown text messages are ignored, and so are binary ones while the server is
+down. `foo web` starts a server only on `start`. With `url` set and no `cert`,
+it sends a WebSocket ping every 45 seconds.
+
 ## Frames
 `varint length` (of the rest), `u8 type`, `varint channel`, payload. Varints are
 minimal LEB128 `u32`. Length is at most 1 MiB; larger closes the connection.
@@ -144,8 +178,17 @@ or `FOO_SCROLLBACK_LINES`).
 | `foo new [NAME] [--cwd DIR] [-- CMD...]` | starts the server if needed |
 | `foo ls`, `foo kill PANE` | `PANE` is a number or a unique name |
 | `foo connect`, `foo version` | |
+| `foo web start` | start it detached if needed, and print a login link |
+| `foo web stop`, `status`, `link` | exit 3 when not running |
+| `foo web logout [ID \| --all]` | list logins, or end them and close their pages |
+| `foo web passwd [--remove \| --stdin]` | at least 8 characters; asked twice, or one line of standard input |
+| `foo web install [--service]` | as `server install`; `server uninstall` removes both |
 
-Exit status: 0, 1 failure, 2 usage, 3 no server.
+Exit status: 0, 1 failure, 2 usage, 3 no server (or no `foo web`).
+
+A running `foo web` listens on `<runtime>/web.sock` (mode 0600, same user only)
+for the commands, one JSON line each way. It logs to `<state>/web.log` when
+started detached; links are never logged.
 
 `sandboxed` says whether the kernel confines every pane's screen process, and
 is null with no panes. `panes_left` is null if the server could not be asked.
@@ -164,7 +207,14 @@ One object on standard output. Fields may be added, never renamed or removed.
 | `ls` | `{"panes":[{"pane":N,"session":N,"tab":N,"name":S,"title":S,"cwd":S,"cols":N,"rows":N}]}` |
 | `kill` | `{"killed":N}` |
 | `version` | `{"version":S,"protocol":N,"ghostty_commit":S}` |
+| `web start` | `{"running":true,"pid":N,"already_running":B,"url":S}` |
+| `web stop` | `{"stopped":true}` |
+| `web status` | `{"running":B,"pid":N\|null,"version":S\|null,"addresses":[S],"pages":N\|null,"server":B\|null}` |
+| `web link` | `{"url":S}` |
+| `web logout` | `{"logins":[{"id":S,"browser":S,"origin":S,"used":N}]}`, or `{"ended":N}` |
+| `web passwd` | `{"password":B}` |
+| `web install` | `{"installed":[S],"service":B,"warnings":[S]}` |
 
 Errors go to standard error as `{"error":{"code":S,"message":S}}`, with code
-`usage`, `no_server` or `failed`. `connect` writes only the bridge to standard
+`usage`, `no_server`, `not_running` or `failed`. `connect` writes only the bridge to standard
 output.

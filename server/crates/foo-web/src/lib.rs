@@ -7,6 +7,7 @@
 
 mod assets;
 mod config;
+mod control;
 mod http;
 mod login;
 mod socket;
@@ -21,7 +22,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 pub use assets::PAGE_VERSION;
 pub use config::{Access, Config, config_dir};
-pub use http::{serve, serve_with};
+pub use control::{Request, SOCKET};
+pub use http::{Times, serve, serve_with};
 pub use login::Codes;
 pub use store::{Key, Store};
 
@@ -32,6 +34,8 @@ pub struct Dirs {
     pub state: PathBuf,
     /// The `foo` binary, to run as `server start`.
     pub program: PathBuf,
+    /// The runtime directory, if it is not to be looked up at each use.
+    pub runtime: Option<PathBuf>,
 }
 
 /// One line on stderr. Nobody may be reading it: that is not worth a panic.

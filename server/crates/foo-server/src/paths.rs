@@ -43,16 +43,14 @@ fn in_use(dir: &Path) -> bool {
     socket(dir).exists() || foo_hold::list(dir).is_ok_and(|p| !p.is_empty())
 }
 
-/// The runtime directory. Enabling linger changes the preferred one, so one
-/// that already has a server or panes wins over an empty preferred one.
-pub fn runtime_dir() -> io::Result<PathBuf> {
+/// Where a server may have put its files: the preferred runtime directory
+/// first, then the others that exist. Enabling linger changes which one is
+/// preferred.
+pub fn runtime_dirs() -> io::Result<Vec<PathBuf>> {
     if let Some(dir) = var("FOO_RUNTIME_DIR") {
-        return absolute(dir);
+        return Ok(vec![absolute(dir)?]);
     }
     let preferred = foo_hold::default_runtime_dir()?;
-    if in_use(&preferred) {
-        return Ok(preferred);
-    }
     let uid = rustix::process::getuid().as_raw();
     let other = var("XDG_RUNTIME_DIR")
         .map(|d| d.join("foo"))
@@ -60,11 +58,20 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
         .chain([PathBuf::from(format!("/tmp/foo-{uid}"))])
         // Never trust a name in /tmp that is not privately ours.
         .filter(|d| {
-            fs::symlink_metadata(d)
-                .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
+            *d != preferred
+                && fs::symlink_metadata(d)
+                    .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o077 == 0)
         })
-        .find(|d| *d != preferred && in_use(d));
-    Ok(other.unwrap_or(preferred))
+        .collect::<Vec<_>>();
+    Ok([preferred].into_iter().chain(other).collect())
+}
+
+/// The runtime directory. One that already has a server or panes wins over an
+/// empty preferred one.
+pub fn runtime_dir() -> io::Result<PathBuf> {
+    let mut dirs = runtime_dirs()?;
+    let at = dirs.iter().position(|d| in_use(d)).unwrap_or(0);
+    Ok(dirs.swap_remove(at))
 }
 
 /// `FOO_STATE_DIR`, else `$XDG_STATE_HOME/foo`, else `~/.local/state/foo`.

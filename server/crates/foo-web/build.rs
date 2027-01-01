@@ -1,4 +1,6 @@
-//! Embeds the built page: `$FOO_WEB_DIST`, else `build/web/dist`.
+//! Embeds the built page: `$FOO_WEB_DIST`, else `build/web/dist`. A release
+//! build without one fails, unless `FOO_WEB_PLACEHOLDER=1` asks for the line
+//! that a debug build embeds.
 
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -9,6 +11,7 @@ const PLACEHOLDER: &str = "<!doctype html><title>Foo</title>The page was not bui
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FOO_WEB_DIST");
+    println!("cargo:rerun-if-env-changed=FOO_WEB_PLACEHOLDER");
     // A relative path is from the repository's root.
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest.ancestors().nth(3).unwrap();
@@ -30,7 +33,8 @@ fn main() {
         (version.trim().to_string(), assets)
     } else {
         assert!(
-            env::var("PROFILE").unwrap() != "release",
+            env::var("PROFILE").unwrap() != "release"
+                || env::var_os("FOO_WEB_PLACEHOLDER").is_some_and(|v| v == "1"),
             "no web page in {}: build it first, or set FOO_WEB_DIST to one",
             dist.display()
         );

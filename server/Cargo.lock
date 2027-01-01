@@ -498,15 +498,19 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 name = "foo-cli"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "bytes",
  "foo-hold",
  "foo-proto",
  "foo-screen",
  "foo-server",
+ "foo-web",
  "libc",
  "prost",
+ "ring",
  "rustix",
  "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
@@ -575,7 +579,10 @@ dependencies = [
  "argon2",
  "axum",
  "base64ct",
+ "bytes",
  "foo-hold",
+ "foo-server",
+ "futures-util",
  "hyper",
  "hyper-util",
  "rcgen",

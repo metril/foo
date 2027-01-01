@@ -34,6 +34,7 @@ use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::assets::{ASSETS, Asset};
+use crate::control::{self, Control};
 use crate::login::Gate;
 use crate::socket::{self, Host, LOGIN_TIMEOUT};
 use crate::{Access, Codes, Config, Dirs, Store, log};
@@ -43,6 +44,27 @@ const MAX_CONNECTIONS: usize = 256;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HEAD: usize = 16 << 10;
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+/// Proxies drop connections that say nothing for long.
+const PING: Duration = Duration::from_secs(45);
+
+/// The deadlines of a connection.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Times {
+    /// From the upgrade until it is logged in.
+    pub login: Duration,
+    /// Between pings, where there are any.
+    pub ping: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Times {
+            login: LOGIN_TIMEOUT,
+            ping: PING,
+        }
+    }
+}
 
 const POLICY: [(&str, &str); 5] = [
     (
@@ -58,23 +80,36 @@ const POLICY: [(&str, &str); 5] = [
     ("cross-origin-opener-policy", "same-origin"),
 ];
 
-/// Serves until SIGTERM or SIGINT. `ready` is called once, with the addresses
-/// listened on or why there are none.
+/// Serves until SIGTERM, SIGINT or `stop` on the control socket, as the one
+/// `foo web` of its state directory. `ready` is called once, with the
+/// addresses listened on or why there are none.
 pub fn serve(
     config: Config,
     dirs: Dirs,
     ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
 ) -> ExitCode {
-    serve_with(config, dirs, Arc::default(), LOGIN_TIMEOUT, ready)
+    run(config, dirs, Arc::default(), Times::default(), true, ready)
 }
 
-/// [`serve`] with the codes to accept, and how long a login may take.
+/// [`serve`] without the control socket, with the codes to accept and the
+/// deadlines.
 #[doc(hidden)]
 pub fn serve_with(
     config: Config,
     dirs: Dirs,
     codes: Arc<Codes>,
-    login_timeout: Duration,
+    times: Times,
+    ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
+) -> ExitCode {
+    run(config, dirs, codes, times, false, ready)
+}
+
+fn run(
+    config: Config,
+    dirs: Dirs,
+    codes: Arc<Codes>,
+    times: Times,
+    controlled: bool,
     ready: impl FnOnce(Result<Vec<SocketAddr>, String>),
 ) -> ExitCode {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -83,17 +118,24 @@ pub fn serve_with(
         .build();
     let started = runtime.map_err(|e| e.to_string()).and_then(|runtime| {
         Ok((
-            runtime.block_on(start(config, &dirs, codes, login_timeout))?,
+            runtime.block_on(start(config, &dirs, codes, times, controlled))?,
             runtime,
         ))
     });
     match started {
-        Ok(((bound, mut terminate, mut interrupt), runtime)) => {
-            ready(Ok(bound));
+        Ok((mut started, runtime)) => {
+            ready(Ok(started.bound));
             runtime.block_on(async {
+                let stopped = async {
+                    match &mut started.control {
+                        Some(control) => control.stopped().await,
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
-                    _ = terminate.recv() => {}
-                    _ = interrupt.recv() => {}
+                    _ = started.terminate.recv() => {}
+                    _ = started.interrupt.recv() => {}
+                    () = stopped => {}
                 }
             });
             ExitCode::SUCCESS
@@ -107,15 +149,26 @@ pub fn serve_with(
 
 type Signal = tokio::signal::unix::Signal;
 
+struct Started {
+    bound: Vec<SocketAddr>,
+    terminate: Signal,
+    interrupt: Signal,
+    /// Dropped last: it holds the lock that says this one is running.
+    control: Option<Control>,
+}
+
 /// Listens on every address, or on none.
 async fn start(
     mut config: Config,
     dirs: &Dirs,
     codes: Arc<Codes>,
-    login_timeout: Duration,
-) -> Result<(Vec<SocketAddr>, Signal, Signal), String> {
+    times: Times,
+    controlled: bool,
+) -> Result<Started, String> {
     config.access()?;
     let store = Store::open(&dirs.state).map_err(|e| format!("cannot keep logins: {e}"))?;
+    // Before the addresses, so that a second one is told why.
+    let lock = controlled.then(|| control::lock(&dirs.state)).transpose()?;
     let tls = config.tls.as_ref().map(acceptor).transpose()?;
     let watch = |kind| signal(kind).map_err(|e| format!("cannot watch for signals: {e}"));
     let terminate = watch(SignalKind::terminate())?;
@@ -127,14 +180,28 @@ async fn start(
         *addr = listener.local_addr().map_err(error)?;
         listeners.push(listener);
     }
+    // Proxies are what drop a quiet connection: with a certificate there is
+    // usually none in front.
+    let proxied = config.url.is_some() && config.tls.is_none();
+    let ping = proxied.then_some(times.ping);
+    let host = Arc::new(Host::new(Gate::new(store, codes), dirs, times.login, ping));
+    let control = match lock {
+        Some(lock) => Some(Control::open(lock, dirs, &config, host.clone())?),
+        None => None,
+    };
     // Again, for the ports that port 0 turned into.
     let served = Arc::new(Served {
         access: config.access()?,
-        host: Arc::new(Host::new(Gate::new(store, codes), login_timeout)),
+        host,
     });
     let app = Router::new().fallback(page).with_state(served);
     tokio::spawn(accept(listeners, tls, app));
-    Ok((config.listen, terminate, interrupt))
+    Ok(Started {
+        bound: config.listen,
+        terminate,
+        interrupt,
+        control,
+    })
 }
 
 /// One wait over all the listeners, so that an idle one holds no slot.
