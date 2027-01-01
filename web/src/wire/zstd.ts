@@ -1,6 +1,6 @@
 // The one zstd frame that a compressed payload is, as strictly as foo-proto
 // reads it.
-import { Decompress, decompress } from "fzstd";
+import { Decompress } from "fzstd";
 import { ProtocolError } from "./error.ts";
 
 const MAX_PAYLOAD = 4 << 20;
@@ -44,19 +44,20 @@ function inspect(src: Uint8Array): number | undefined {
 
 export function unzstd(src: Uint8Array): Uint8Array {
   const declared = inspect(src);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    if (declared !== undefined) return decompress(src);
-    const chunks: Uint8Array[] = [];
-    let total = 0;
+    // Streamed, because fzstd's one call pads a frame that is shorter than it says.
     new Decompress((chunk) => {
       total += chunk.length;
       if (total > MAX_PAYLOAD) throw new ProtocolError("payload_too_large");
       chunks.push(chunk);
     }).push(src, true);
-    return concat(chunks, total);
   } catch (e) {
     throw e instanceof ProtocolError ? e : new ProtocolError("bad_zstd");
   }
+  if (declared !== undefined && total !== declared) throw new ProtocolError("bad_zstd");
+  return chunks.length === 1 ? chunks[0]! : concat(chunks, total);
 }
 
 export function concat(parts: Uint8Array[], length: number): Uint8Array {

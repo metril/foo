@@ -12,7 +12,11 @@ export interface LoginKey {
 }
 
 type Bytes = Uint8Array<ArrayBuffer>;
-type Stored = { publicKey: Bytes } & ({ private: CryptoKey } | { secret: Bytes });
+type Pair = { publicKey: Bytes } & ({ private: CryptoKey } | { secret: Bytes });
+type Stored = Pair & { id: string };
+
+/** The browser does not let the page keep anything. */
+export class StorageError extends Error {}
 
 const ALGORITHM = { name: "ECDSA", namedCurve: "P-256" };
 const STORE = "keys";
@@ -25,36 +29,36 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 async function store<T>(mode: IDBTransactionMode, run: (keys: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const open = indexedDB.open("foo", 1);
-  open.onupgradeneeded = () => open.result.createObjectStore(STORE);
-  const db = await done(open);
   try {
-    const transaction = db.transaction(STORE, mode);
-    const result = await done(run(transaction.objectStore(STORE)));
-    // A write counts once the transaction has.
-    if (mode === "readwrite") {
-      await new Promise((resolve, reject) => {
-        transaction.oncomplete = resolve;
-        transaction.onabort = () => reject(transaction.error);
-      });
+    const open = indexedDB.open("foo", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+    const db = await done(open);
+    try {
+      const transaction = db.transaction(STORE, mode);
+      const result = await done(run(transaction.objectStore(STORE)));
+      // A write counts once the transaction has.
+      if (mode === "readwrite") {
+        await new Promise((resolve, reject) => {
+          transaction.oncomplete = resolve;
+          transaction.onabort = () => reject(transaction.error);
+        });
+      }
+      return result;
+    } finally {
+      db.close();
     }
-    return result;
-  } finally {
-    db.close();
+  } catch (cause) {
+    throw new StorageError("storage", { cause });
   }
 }
 
 /** noble, which only a page without `crypto.subtle` fetches. */
 const noble = () => import("./noble.ts");
 
-async function loginKey(record: Stored): Promise<LoginKey> {
-  const { publicKey } = record;
-  const digest = crypto.subtle
-    ? new Uint8Array(await crypto.subtle.digest("SHA-256", publicKey))
-    : (await noble()).sha256(publicKey);
+function loginKey(record: Stored): LoginKey {
   return {
-    id: Array.from(digest.subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join(""),
-    publicKey,
+    id: record.id,
+    publicKey: record.publicKey,
     async sign(text) {
       const data = new TextEncoder().encode(text);
       if ("secret" in record) return (await noble()).sign(data, record.secret);
@@ -69,18 +73,30 @@ export async function loadKey(hostId: string): Promise<LoginKey | undefined> {
 }
 
 export async function createKey(hostId: string): Promise<LoginKey> {
-  let record: Stored;
+  let pair: Pair;
   if (crypto.subtle) {
-    const pair = await crypto.subtle.generateKey(ALGORITHM, false, ["sign", "verify"]);
-    const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
-    record = { publicKey, private: pair.privateKey };
+    const made = await crypto.subtle.generateKey(ALGORITHM, false, ["sign", "verify"]);
+    const publicKey = new Uint8Array(await crypto.subtle.exportKey("raw", made.publicKey));
+    pair = { publicKey, private: made.privateKey };
   } else {
-    record = (await noble()).generate();
+    pair = (await noble()).generate();
   }
+  const digest = crypto.subtle
+    ? new Uint8Array(await crypto.subtle.digest("SHA-256", pair.publicKey))
+    : (await noble()).sha256(pair.publicKey);
+  const id = Array.from(digest.subarray(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+  const record = { ...pair, id };
   await store("readwrite", (keys) => keys.put(record, hostId));
   return loginKey(record);
 }
 
-export async function forgetKey(hostId: string): Promise<void> {
-  await store("readwrite", (keys) => keys.delete(hostId));
+/** Forgets the key `id` of `hostId`, not one that has replaced it. */
+export async function forgetKey(hostId: string, id: string): Promise<void> {
+  await store("readwrite", (keys) => {
+    const got = keys.get(hostId);
+    got.addEventListener("success", () => {
+      if ((got.result as Stored | undefined)?.id === id) keys.delete(hostId);
+    });
+    return got;
+  });
 }

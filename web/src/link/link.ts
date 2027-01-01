@@ -3,12 +3,13 @@
 // for one deadline at a time.
 import { create } from "@bufbuild/protobuf";
 import { signal } from "@preact/signals";
-import { HelloSchema } from "../gen/foo_pb.ts";
+import { HelloSchema, ListSchema } from "../gen/foo_pb.ts";
 import { type ClientEvents, FooClient } from "../wire/client.ts";
-import { createKey, forgetKey, loadKey, type LoginKey } from "./keys.ts";
-import { answer, type Credential, type HostMessage, refusal } from "./login.ts";
+import { createKey, forgetKey, loadKey, type LoginKey, StorageError } from "./keys.ts";
+import { answer, type Credential, type HostMessage, hostMessage, refusal } from "./login.ts";
 
-export type LinkState = "connecting" | "login" | "other-host" | "online" | "offline";
+/** "blocked" is final: the browser lets the page keep nothing. */
+export type LinkState = "connecting" | "login" | "other-host" | "online" | "offline" | "blocked";
 
 export interface HostName {
   name: string;
@@ -22,14 +23,36 @@ const MAX_WAIT_S = 30;
 const SETTLED_MS = 5_000;
 /** The host's close when too many pages are logged in: nothing was used up. */
 const FULL = 1013;
+/** Hidden this long, a connection may have died unnoticed (sleep, a network change). */
+const AWAY_MS = 30_000;
+/** An attempt older than this is replaced when there is reason to doubt it. */
+const SLOW_MS = 3_000;
+/** For the host to say anything once asked. */
+const ANSWER_MS = 5_000;
 
 /** The ID of the host last logged in to at this address. */
 const LAST_HOST = "foo.host";
 const RELOADED = "foo.reloaded";
 
+/** Runs `use` on the browser's storage, which may refuse at any step. */
+function storage<T>(use: () => T): T {
+  try {
+    return use();
+  } catch (cause) {
+    throw new StorageError("storage", { cause });
+  }
+}
+const read = (key: string) => storage(() => localStorage.getItem(key));
+const write = (key: string, value: string) => storage(() => localStorage.setItem(key, value));
+
 function remembered(id: string): HostName | undefined {
-  const saved = localStorage.getItem(`${LAST_HOST}.${id}`);
-  return saved ? (JSON.parse(saved) as HostName) : undefined;
+  const saved = read(`${LAST_HOST}.${id}`);
+  try {
+    return saved ? (JSON.parse(saved) as HostName) : undefined;
+  } catch {
+    // Spoilt: the next login writes it again.
+    return undefined;
+  }
 }
 
 export class Link {
@@ -50,13 +73,19 @@ export class Link {
   /** A link's code or a typed password, until the host has answered it. */
   private credential?: Credential;
   private hostId = "";
+  /** The ID of the key last sent to it. */
+  private keyId = "";
   /** The ID of the host that answered in place of the remembered one. */
   private otherId = "";
   private retry?: ReturnType<typeof setTimeout>;
   private deadline?: ReturnType<typeof setTimeout>;
   /** Until a password may be tried again; it outlasts the connection. */
   private waited?: ReturnType<typeof setTimeout>;
+  /** For an answer to what was asked of a doubted connection. */
+  private probe?: ReturnType<typeof setTimeout>;
   private attempts = 0;
+  private openedAt = 0;
+  private hiddenAt?: number;
   private onlineSince?: number;
 
   constructor(
@@ -66,16 +95,24 @@ export class Link {
 
   start(): void {
     this.takeCode();
-    const last = localStorage.getItem(LAST_HOST);
-    if (last) this.host.value = remembered(last);
-    addEventListener("online", () => this.wake());
+    try {
+      const last = read(LAST_HOST);
+      if (last) this.host.value = remembered(last);
+    } catch {
+      return this.blocked();
+    }
+    addEventListener("online", () => this.wake(true));
     addEventListener("hashchange", () => {
       // A link opened where the page already is.
       if (this.takeCode() && (this.state.value === "login" || this.state.value === "offline")) this.connect();
     });
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) return this.wake();
-      clearTimeout(this.retry);
+      if (document.hidden) {
+        this.hiddenAt = Date.now();
+        clearTimeout(this.retry);
+      } else {
+        this.wake(this.hiddenAt !== undefined && Date.now() - this.hiddenAt >= AWAY_MS);
+      }
     });
     this.connect();
   }
@@ -91,8 +128,12 @@ export class Link {
 
   /** Makes the host that answers now the one for this address. */
   acceptHost(): void {
-    localStorage.setItem(LAST_HOST, this.otherId);
-    this.host.value = remembered(this.otherId);
+    try {
+      write(LAST_HOST, this.otherId);
+      this.host.value = remembered(this.otherId);
+    } catch {
+      return this.blocked();
+    }
     this.state.value = "connecting";
     this.connect();
   }
@@ -106,7 +147,7 @@ export class Link {
     this.say({ t: "logout" });
     this.drop();
     this.state.value = "login";
-    void forgetKey(this.hostId);
+    forgetKey(this.hostId, this.keyId).catch(() => this.blocked());
   }
 
   /** Reads `#code=` and takes it out of the address at once. */
@@ -123,11 +164,12 @@ export class Link {
     const socket = new WebSocket(`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`);
     socket.binaryType = "arraybuffer";
     socket.onmessage = ({ data }) => {
-      if (typeof data === "string") void this.text(socket, JSON.parse(data) as HostMessage);
-      else this.bytes(new Uint8Array(data as ArrayBuffer));
+      this.answered();
+      void this.heard(socket, data as string | ArrayBuffer);
     };
     socket.onclose = ({ code }) => this.lost(code);
     this.socket = socket;
+    this.openedAt = Date.now();
     this.deadline = setTimeout(() => this.lost(), LOGIN_MS);
   }
 
@@ -135,6 +177,7 @@ export class Link {
   private drop(): void {
     clearTimeout(this.retry);
     clearTimeout(this.deadline);
+    this.answered();
     if (this.socket) {
       this.socket.onmessage = this.socket.onclose = null;
       this.socket.close();
@@ -149,9 +192,10 @@ export class Link {
     if (this.onlineSince !== undefined && Date.now() - this.onlineSince >= SETTLED_MS) this.attempts = 0;
     this.drop();
     // A password is not kept to be tried again on its own.
-    if (code !== FULL && this.credential?.password !== undefined) {
-      this.credential = undefined;
-      this.busy.value = false;
+    if (this.dropPassword() && code === FULL) {
+      this.error.value = "This host has too many pages open. Close one and try again.";
+      this.state.value = "login";
+      return;
     }
     this.state.value = "offline";
     // A hidden page waits until it is shown.
@@ -162,14 +206,68 @@ export class Link {
     this.retry = setTimeout(() => this.connect(), seconds * 1000 * (1 - 0.2 * Math.random()));
   }
 
-  /** The network is back, or the page is shown. */
-  private wake(): void {
-    if (this.state.value === "offline" && !this.socket) this.connect();
-    else if (this.state.value === "online" && !this.serverUp.value) this.say({ t: "connect" });
+  /** Whether there was a typed password to drop. */
+  private dropPassword(): boolean {
+    if (this.credential?.password === undefined) return false;
+    this.credential = undefined;
+    this.busy.value = false;
+    return true;
+  }
+
+  private blocked(): void {
+    this.drop();
+    this.state.value = "blocked";
+  }
+
+  /** The network is back, or the page is shown; `doubt` if the connection may be dead. */
+  private wake(doubt: boolean): void {
+    if (!this.socket) {
+      if (this.state.value === "offline") this.connect();
+    } else if (this.onlineSince === undefined) {
+      if (doubt && Date.now() - this.openedAt > SLOW_MS) this.connect();
+    } else if (doubt) {
+      this.check();
+    } else if (!this.serverUp.value) {
+      this.say({ t: "connect" });
+    }
+  }
+
+  /** Asks for something, and reconnects if nothing at all comes back. */
+  private check(): void {
+    if (this.probe !== undefined) return;
+    // With no server there is nothing to ask: a new connection looks for one.
+    if (!this.stream) {
+      this.state.value = "offline";
+      return this.connect();
+    }
+    this.stream.request({ case: "list", value: create(ListSchema) }).catch(() => {});
+    this.probe = setTimeout(() => {
+      this.attempts = 0;
+      this.lost();
+    }, ANSWER_MS);
+  }
+
+  private answered(): void {
+    clearTimeout(this.probe);
+    this.probe = undefined;
   }
 
   private say(message: object): void {
     this.socket?.send(JSON.stringify(message));
+  }
+
+  /** Everything the host sends: nothing that goes wrong with it goes unhandled. */
+  private async heard(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    try {
+      // Bytes are taken before this returns, in the order they came.
+      if (typeof data !== "string") return this.stream?.receive(new Uint8Array(data));
+      const message = hostMessage(data);
+      if (message) await this.text(socket, message);
+    } catch (e) {
+      if (e instanceof StorageError) return this.blocked();
+      console.error(e);
+      if (socket === this.socket) this.lost();
+    }
   }
 
   private async text(socket: WebSocket, message: HostMessage): Promise<void> {
@@ -182,14 +280,14 @@ export class Link {
         this.busy.value = false;
         this.error.value = "";
         const host = { name: message.name, user: message.user };
-        localStorage.setItem(LAST_HOST, this.hostId);
-        localStorage.setItem(`${LAST_HOST}.${this.hostId}`, JSON.stringify(host));
+        write(LAST_HOST, this.hostId);
+        write(`${LAST_HOST}.${this.hostId}`, JSON.stringify(host));
         this.host.value = host;
         this.onlineSince = Date.now();
         this.state.value = "online";
         // The host serves a newer page than this one: once for each.
-        if (message.version !== this.version && sessionStorage.getItem(RELOADED) !== message.version) {
-          sessionStorage.setItem(RELOADED, message.version);
+        if (message.version !== this.version && storage(() => sessionStorage.getItem(RELOADED)) !== message.version) {
+          storage(() => sessionStorage.setItem(RELOADED, message.version));
           location.reload();
         }
         return;
@@ -209,8 +307,10 @@ export class Link {
   private async challenge(socket: WebSocket, challenge: Extract<HostMessage, { t: "challenge" }>): Promise<void> {
     const id = challenge.host_id;
     this.passwordOffered.value = challenge.password;
-    const last = localStorage.getItem(LAST_HOST);
+    const last = read(LAST_HOST);
     if (last && last !== id) {
+      // A password was typed for the remembered host, not this one.
+      this.dropPassword();
       // Nothing is signed for a host that the person has not accepted.
       this.otherId = id;
       this.drop();
@@ -233,25 +333,26 @@ export class Link {
       return;
     }
     const message = await answer(key, challenge, credential);
-    if (socket === this.socket) this.say(message);
+    if (socket !== this.socket) return;
+    this.keyId = key.id;
+    this.say(message);
   }
 
   private async refused(reason: Extract<HostMessage, { t: "out" }>["reason"], seconds: number): Promise<void> {
     this.drop();
-    // Either the host no longer knows the key, or never took it.
-    const forgotten = forgetKey(this.hostId);
-    if (reason === "key") {
-      await forgotten;
-      // A link or a password that was not needed until now.
-      if (this.credential) this.connect();
-      else this.state.value = "login";
-      return;
+    if (reason !== "key") {
+      this.credential = undefined;
+      this.error.value = refusal(reason, seconds);
+      this.busy.value = reason === "wait";
+      if (reason === "wait") this.waited = setTimeout(() => (this.busy.value = false), seconds * 1000);
+      this.state.value = "login";
     }
-    this.credential = undefined;
-    this.error.value = refusal(reason, seconds);
-    this.busy.value = reason === "wait";
-    if (reason === "wait") this.waited = setTimeout(() => (this.busy.value = false), seconds * 1000);
-    this.state.value = "login";
+    // Either the host no longer knows the key, or never took it.
+    await forgetKey(this.hostId, this.keyId);
+    if (reason !== "key") return;
+    // A link or a password that was not needed until now.
+    if (this.credential) this.connect();
+    else this.state.value = "login";
   }
 
   private greet(socket: WebSocket): void {
@@ -265,15 +366,6 @@ export class Link {
       // The stream ended first.
       () => {},
     );
-  }
-
-  private bytes(bytes: Uint8Array): void {
-    try {
-      this.stream?.receive(bytes);
-    } catch (e) {
-      console.error(e);
-      this.lost();
-    }
   }
 
   private endStream(): void {

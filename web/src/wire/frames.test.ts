@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { zstdCompressSync } from "node:zlib";
 import { fromBinary, toJson, type DescMessage } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 import { ClientMessageSchema, ServerMessageSchema } from "../gen/foo_pb.ts";
@@ -86,4 +87,28 @@ it("hands over an uncompressed payload without copying it", () => {
 it("skips unknown types", () => {
   const wire = new Uint8Array([...encodeFrame(9, 1, new Uint8Array([1])), ...encodeFrame(3, 1, new Uint8Array([2]))]);
   expect(read(wire, Infinity)).toEqual({ frames: [{ type: 3, channel: 1, payload: "02" }], error: undefined });
+});
+
+/** A compressed output frame: one raw block of 3 bytes, declaring `size`. */
+const declaring = (size: number) => bytes(`0e820128b52ffd20${size.toString(16).padStart(2, "0")}190000616263`);
+
+it("takes a zstd frame that is the size it declares", () => {
+  expect(read(declaring(3), Infinity)).toEqual({ frames: [{ type: 2, channel: 1, payload: "616263" }], error: undefined });
+});
+it("rejects a zstd frame longer than it declares", () => {
+  expect(read(declaring(2), Infinity).error).toBe("bad_zstd");
+});
+it("rejects a zstd frame shorter than it declares", () => {
+  expect(read(declaring(5), Infinity).error).toBe("bad_zstd");
+});
+
+it("reads a zstd frame of many blocks", () => {
+  const payload = new Uint8Array(1 << 20);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i % 251) ^ (i >> 12);
+  const packed = zstdCompressSync(payload);
+  const head = encodeFrame(2, 1, packed);
+  head[head.length - packed.length - 2] = 0x82;
+  let got: Uint8Array | undefined;
+  new FrameReader((_, __, p) => (got = p)).push(head);
+  expect(Buffer.compare(got!, payload)).toBe(0);
 });

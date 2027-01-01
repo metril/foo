@@ -37,7 +37,8 @@ export function Login({ link }: { link: Link }) {
       ) : (
         <>
           <p>
-            Run <code>foo web link</code> on the host and open the link.
+            Run <code>foo web link</code> on the host and open the link
+            {link.passwordOffered.value ? ", or use the password." : "."}
           </p>
           {link.passwordOffered.value && (
             <form onSubmit={submit}>

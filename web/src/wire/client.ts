@@ -77,7 +77,7 @@ export class FooClient {
 
   input(pane: number, bytes: Uint8Array): void {
     for (let at = 0; at < bytes.length; at += INPUT_CHUNK) {
-      this.send(encodeFrame(INPUT, pane, bytes.subarray(at, at + INPUT_CHUNK)));
+      this.transmit(encodeFrame(INPUT, pane, bytes.subarray(at, at + INPUT_CHUNK)));
     }
   }
 
@@ -109,7 +109,12 @@ export class FooClient {
 
   private control(id: number, body: ClientMessage["body"]): void {
     const message = create(ClientMessageSchema, { id, body });
-    this.send(encodeFrame(CONTROL, 0, toBinary(ClientMessageSchema, message)));
+    this.transmit(encodeFrame(CONTROL, 0, toBinary(ClientMessageSchema, message)));
+  }
+
+  /** Nothing is sent once closed. */
+  private transmit(bytes: Uint8Array): void {
+    if (!this.closed) this.send(bytes);
   }
 
   private ack(pane: number): void {

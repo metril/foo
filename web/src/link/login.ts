@@ -8,6 +8,35 @@ export type HostMessage =
   | { t: "server"; up: boolean }
   | { t: "start_failed"; message: string };
 
+const REASONS: unknown[] = ["key", "code", "password", "wait"];
+
+/** What each message must have. */
+const SHAPES: Record<HostMessage["t"], (m: Record<string, unknown>) => boolean> = {
+  challenge: (m) => strings(m.challenge, m.host_id) && typeof m.password === "boolean",
+  in: (m) => strings(m.key, m.name, m.user, m.version),
+  out: (m) => REASONS.includes(m.reason) && (m.wait_s === undefined || Number.isFinite(m.wait_s)),
+  server: (m) => typeof m.up === "boolean",
+  start_failed: (m) => strings(m.message),
+};
+
+function strings(...values: unknown[]): boolean {
+  return values.every((value) => typeof value === "string");
+}
+
+/**
+ * The host's text message, or undefined for a type this page does not know.
+ * Throws on anything else.
+ */
+export function hostMessage(text: string): HostMessage | undefined {
+  const message: unknown = JSON.parse(text);
+  if (typeof message !== "object" || message === null || !("t" in message) || typeof message.t !== "string") {
+    throw new Error("not a message");
+  }
+  if (!Object.hasOwn(SHAPES, message.t)) return undefined;
+  if (!SHAPES[message.t as HostMessage["t"]](message as Record<string, unknown>)) throw new Error(`bad ${message.t}`);
+  return message as HostMessage;
+}
+
 /** What the page has to log in with, besides a key the host knows. */
 export interface Credential {
   code?: string;

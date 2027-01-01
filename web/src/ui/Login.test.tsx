@@ -4,6 +4,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Link, LinkState } from "../link/link.ts";
+import { App } from "./App.tsx";
 import { Login } from "./Login.tsx";
 
 function fake() {
@@ -28,6 +29,7 @@ it("says how to get a link, and asks for a password only when the host has one",
   expect(document.querySelector("form")).toBeNull();
 
   act(() => void (link.passwordOffered.value = true));
+  expect(document.body.textContent).toContain("Run foo web link on the host and open the link, or use the password.");
   expect(field("username").value).toBe("foo");
   field("current-password").value = "secret words";
   act(() => void document.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true })));
@@ -52,4 +54,11 @@ it("asks before logging in to a different host", () => {
   expect(document.body.textContent).toContain("This address used to be atlas. A different Foo host answers now.");
   act(() => void document.querySelector("button")!.click());
   expect(link.acceptHost).toHaveBeenCalled();
+});
+
+it("says that storage is blocked", () => {
+  const link = fake();
+  link.state.value = "blocked";
+  act(() => render(<App link={link as unknown as Link} />, document.body));
+  expect(document.body.textContent).toBe("Your browser is blocking storage for this page, so Foo can't keep you logged in.");
 });

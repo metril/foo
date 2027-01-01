@@ -39,7 +39,9 @@ it("keeps a key for each host, which signs", async () => {
   expect((await loadKey("b"))!.id).not.toBe(loaded.id);
   expect(verifies(loaded.publicKey, "text", await loaded.sign("text"))).toBe(true);
 
-  await forgetKey("a");
+  await forgetKey("a", "another");
+  expect(await loadKey("a")).toBeDefined();
+  await forgetKey("a", loaded.id);
   expect(await loadKey("a")).toBeUndefined();
   expect(await loadKey("b")).toBeDefined();
 });

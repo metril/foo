@@ -28,6 +28,12 @@ export function App({ link }: { link: Link }) {
     case "login":
     case "other-host":
       return <Login link={link} />;
+    case "blocked":
+      return (
+        <p class="card error" role="alert">
+          Your browser is blocking storage for this page, so Foo can't keep you logged in.
+        </p>
+      );
     default:
       return (
         <p class="status" role="status">

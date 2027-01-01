@@ -4,7 +4,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ClientMessageSchema, ServerMessageSchema } from "../gen/foo_pb.ts";
 import { encodeFrame, FrameReader } from "../wire/frames.ts";
-import { loadKey } from "./keys.ts";
+import { createKey, loadKey } from "./keys.ts";
 import { Link } from "./link.ts";
 
 class Socket {
@@ -426,4 +426,229 @@ it("takes a code from a link opened in the same tab", async () => {
   Socket.last.challenge();
   await said(Socket.last);
   expect(Socket.last.texts[0]).toMatchObject({ t: "code", code: "late" });
+});
+
+it("does not send a password typed for one host to another", async () => {
+  await online();
+  Socket.last.say({ t: "out", reason: "key" });
+  await turns();
+  const link = links[0]!;
+  link.login("for atlas");
+  Socket.last.challenge("host-b", true);
+  await turns();
+  expect(link.state.value).toBe("other-host");
+  expect(link.busy.value).toBe(false);
+  link.acceptHost();
+  Socket.last.challenge("host-b", true);
+  await turns();
+  expect(Socket.last.sent).toEqual([]);
+  expect(link.state.value).toBe("login");
+});
+
+it("keeps a link's code for the host that is accepted", async () => {
+  await online();
+  Socket.last.say({ t: "out", reason: "key" });
+  await turns();
+  const link = start("#code=for-b");
+  Socket.last.challenge("host-b");
+  await turns();
+  link.acceptHost();
+  Socket.last.challenge("host-b");
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "code", code: "for-b" });
+});
+
+it.each([
+  ["bad JSON", "{"],
+  ["not an object", "null"],
+  ["no type", "{}"],
+  ["a challenge without a host", '{"t":"challenge","challenge":"c","password":false}'],
+  ["a login without a name", '{"t":"in","key":"k","user":"u","version":"v"}'],
+  ["an unknown refusal", '{"t":"out","reason":"no"}'],
+  ["a wait that is not a number", '{"t":"out","reason":"wait","wait_s":"1"}'],
+  ["a server state that is not one", '{"t":"server","up":1}'],
+  ["a failure without words", '{"t":"start_failed"}'],
+])("drops a connection that says %s", async (_, data) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const link = start();
+  Socket.last.onmessage!({ data });
+  await turns();
+  expect(Socket.all[0]!.closed).toBe(true);
+  expect(link.state.value).toBe("offline");
+});
+
+it("ignores a message of a type it does not know", async () => {
+  const link = start();
+  Socket.last.say({ t: "later" });
+  await turns();
+  expect(Socket.last.closed).toBe(false);
+  expect(link.state.value).toBe("connecting");
+});
+
+const broken = { open: () => { throw new Error("denied"); } };
+async function blocked(link: Link) {
+  await until(() => link.state.value === "blocked");
+  const opened = Socket.all.length;
+  expect(Socket.last.closed).toBe(true);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  show("visible");
+  dispatchEvent(new Event("online"));
+  expect(Socket.all).toHaveLength(opened);
+}
+
+it("says so when a key cannot be loaded", async () => {
+  vi.stubGlobal("indexedDB", broken);
+  const link = start();
+  Socket.last.challenge();
+  await blocked(link);
+});
+
+it("says so when a key cannot be made", async () => {
+  const real = indexedDB;
+  let opened = 0;
+  vi.stubGlobal("indexedDB", { open: (name: string, version: number) => (opened++ ? broken.open() : real.open(name, version)) });
+  const link = start("#code=abc");
+  Socket.last.challenge();
+  await blocked(link);
+});
+
+it("says so when a key cannot be forgotten", async () => {
+  const link = await online();
+  vi.stubGlobal("indexedDB", broken);
+  link.logout();
+  await blocked(link);
+});
+
+it("says so when a refused key cannot be forgotten", async () => {
+  const link = await online();
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge();
+  await said(Socket.last);
+  vi.stubGlobal("indexedDB", broken);
+  Socket.last.say({ t: "out", reason: "key" });
+  await blocked(link);
+});
+
+it("says so, and opens nothing, without localStorage", () => {
+  vi.stubGlobal("localStorage", { getItem: () => { throw new Error("denied"); } });
+  const link = start();
+  expect(link.state.value).toBe("blocked");
+  expect(Socket.all).toHaveLength(0);
+});
+
+it("leaves another tab's key alone", async () => {
+  await online();
+  const link = start();
+  Socket.last.challenge();
+  await said(Socket.last);
+  const newer = await createKey("host-a");
+  Socket.last.say({ t: "out", reason: "key" });
+  await turns();
+  expect(link.state.value).toBe("login");
+  expect((await loadKey("host-a"))?.id).toBe(newer.id);
+});
+
+it("drops a typed password when the house is full, and says why", async () => {
+  const link = start();
+  link.login("right one");
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  Socket.last.drop(1013);
+  expect(link.state.value).toBe("login");
+  expect(link.busy.value).toBe(false);
+  expect(link.error.value).toBe("This host has too many pages open. Close one and try again.");
+  const opened = Socket.all.length;
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(Socket.all).toHaveLength(opened);
+});
+
+it("stops a running retry when hidden", async () => {
+  await online();
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.drop();
+  expect(vi.getTimerCount()).toBe(1);
+  show("hidden");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("takes at most 20% off a delay", async () => {
+  vi.mocked(Math.random).mockReturnValue(0.999999);
+  await online();
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(799);
+  expect(Socket.all).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(Socket.all).toHaveLength(3);
+});
+
+async function serving() {
+  await online();
+  Socket.last.say({ t: "server", up: true });
+  return Socket.last;
+}
+const away = async (ms: number) => {
+  show("hidden");
+  await vi.advanceTimersByTimeAsync(ms);
+  show("visible");
+};
+/** The requests sent, by name. */
+function asked(socket: Socket) {
+  const names: string[] = [];
+  const reader = new FrameReader((_, __, p) => names.push(fromBinary(ClientMessageSchema, p).body.case!));
+  for (const sent of socket.sent) if (typeof sent !== "string") reader.push(sent);
+  return names;
+}
+
+it.each([
+  ["shown after 30 s", () => away(30_000)],
+  ["back on the network", async () => void dispatchEvent(new Event("online"))],
+])("asks once for the list when %s, and reconnects without an answer", async (_, wake) => {
+  const socket = await serving();
+  await wake();
+  expect(asked(socket)).toEqual(["hello", "list"]);
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(socket.closed).toBe(false);
+  await vi.advanceTimersByTimeAsync(2);
+  expect(socket.closed).toBe(true);
+  expect(Socket.all).toHaveLength(2);
+});
+
+it("stays on a connection that answers", async () => {
+  const socket = await serving();
+  dispatchEvent(new Event("online"));
+  dispatchEvent(new Event("online"));
+  expect(asked(socket)).toEqual(["hello", "list"]);
+  socket.say({ t: "server", up: true });
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(socket.closed).toBe(false);
+  expect(Socket.all).toHaveLength(1);
+});
+
+it("asks nothing after a short absence", async () => {
+  const socket = await serving();
+  await away(29_999);
+  expect(asked(socket)).toEqual(["hello"]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("replaces, on those events, a connection with no server to ask", async () => {
+  await online();
+  Socket.last.say({ t: "server", up: false });
+  await away(30_000);
+  expect(Socket.all).toHaveLength(2);
+});
+
+it("replaces an attempt that has been connecting for over 3 s", async () => {
+  start();
+  await vi.advanceTimersByTimeAsync(3000);
+  dispatchEvent(new Event("online"));
+  expect(Socket.all).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  dispatchEvent(new Event("online"));
+  expect(Socket.all).toHaveLength(2);
+  expect(Socket.all[0]!.closed).toBe(true);
 });

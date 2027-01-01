@@ -117,6 +117,14 @@ it("splits input at 64 KiB", () => {
   expect(input.map((p) => p.length)).toEqual([64 * KiB, 64 * KiB, 5]);
 });
 
+it("sends nothing once closed", () => {
+  const { client, sent, input } = setup();
+  client.close();
+  client.input(1, new Uint8Array([1]));
+  client.reply(1, true);
+  expect([sent, input]).toEqual([[], []]);
+});
+
 describe("close", () => {
   it("rejects waiting requests when closed", async () => {
     const { client, sent } = setup();
