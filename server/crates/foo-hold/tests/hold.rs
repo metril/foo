@@ -1060,6 +1060,33 @@ fn the_next_prompt_takes_the_next_secret() {
 }
 
 #[test]
+fn a_partly_typed_line_does_not_join_the_secret() {
+    // With no kill character there is no way to discard it.
+    for (stty, got) in [
+        ("", "s3cret"),
+        ("stty kill ^T; ", "s3cret"),
+        ("stty kill undef; ", "abcs3cret"),
+    ] {
+        let fx = Fixture::new();
+        let (mut c, mut seen) = gated(&fx, &format!("{stty}{GETPASS}"));
+        follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+        c.write(b"abc").unwrap();
+        follow(&mut c, &mut seen, |s| s.taken == 3);
+        c.write_secret(b"s3cret").unwrap();
+        follow(&mut c, &mut seen, |s| {
+            s.secrets.len() > 1 && text(s).ends_with("]\r\n")
+        });
+        assert_eq!(seen.results, [true], "{stty}");
+        // Nothing is echoed or printed for the discarded line.
+        assert_eq!(
+            text(&seen),
+            format!("Password: \r\ngot[{got}]\r\n"),
+            "{stty}"
+        );
+    }
+}
+
+#[test]
 fn a_version_1_server_never_hears_of_secrets() {
     let fx = Fixture::new();
     let h = fx.sh(

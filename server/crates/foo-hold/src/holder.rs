@@ -12,7 +12,9 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use rustix::pty::OpenptFlags;
-use rustix::termios::{InputModes, LocalModes, OptionalActions, Winsize};
+use rustix::termios::{
+    InputModes, LocalModes, OptionalActions, SpecialCodeIndex, Termios, Winsize,
+};
 
 use crate::conn::Conn;
 use crate::endpoint::Endpoint;
@@ -313,25 +315,26 @@ impl Holder {
         }
     }
 
-    /// Whether the program is asking for a password: no echo, but reading
-    /// lines or echoing their ends.
-    fn asking(&self) -> bool {
-        let modes = self.master.as_ref().map(rustix::termios::tcgetattr);
-        let Some(Ok(modes)) = modes else { return false };
-        let local = modes.local_modes;
-        !local.contains(LocalModes::ECHO)
-            && local.intersects(LocalModes::ICANON | LocalModes::ECHONL)
+    /// The terminal's settings, while there is one.
+    fn modes(&self) -> Option<Termios> {
+        rustix::termios::tcgetattr(self.master.as_ref()?).ok()
     }
 
-    /// Looks at the terminal, and returns the answer if it has changed.
-    fn look(&mut self) -> Option<bool> {
-        let asking = self.asking();
+    /// Looks at the settings, and returns the answer to whether a password is
+    /// being asked for if it has changed: no echo, but reading lines or
+    /// echoing their ends.
+    fn look(&mut self, modes: Option<&Termios>) -> Option<bool> {
+        let asking = modes.is_some_and(|modes| {
+            let local = modes.local_modes;
+            !local.contains(LocalModes::ECHO)
+                && local.intersects(LocalModes::ICANON | LocalModes::ECHONL)
+        });
         (std::mem::replace(&mut self.asking, asking) != asking).then_some(asking)
     }
 
     /// Looks, and tells the server of a change.
     fn look_and_tell(&mut self) {
-        if let Some(asking) = self.look()
+        if let Some(asking) = self.look(self.modes().as_ref())
             && let Some(server) = &mut self.server
         {
             server.secret(asking);
@@ -574,19 +577,24 @@ impl Holder {
     }
 
     /// Writes a password and the Return that ends it, and returns whether all
-    /// of it went at once. The rest of a short write is dropped, because a
+    /// of it went at once. In line mode a kill character goes first, so that
+    /// a line typed only in part is not part of the password. The rest of a short write is dropped, because a
     /// secret is never queued.
-    fn write_secret(&mut self, value: &[u8]) -> bool {
+    fn write_secret(&mut self, value: &[u8], modes: &Termios) -> bool {
         let Some(master) = &self.master else {
             return false;
         };
-        let parts = [IoSlice::new(value), IoSlice::new(b"\r")];
+        // Zero is `_POSIX_VDISABLE`.
+        let kill = Some(modes.special_codes[SpecialCodeIndex::VKILL])
+            .filter(|&c| c != 0 && modes.local_modes.contains(LocalModes::ICANON));
+        let kill = kill.as_slice();
+        let parts = [kill, value, b"\r"].map(IoSlice::new);
         let result = rustix::io::retry_on_intr(|| rustix::io::writev(master, &parts));
         // A newline the terminal echoes is not the program answering, so only
         // the look that follows allows another secret.
         self.answered = true;
         self.look_soon();
-        line_written(result, value.len() + 1)
+        line_written(result, kill.len() + value.len() + 1)
     }
 
     fn reap(&mut self) {
@@ -763,10 +771,12 @@ impl Holder {
                 Some(Request::AckExit) => self.acknowledged = self.final_status().is_some(),
                 Some(Request::Ping) => proto::encode_pong(&mut server.replies),
                 Some(Request::WriteSecret(value)) if server.version >= 2 => {
-                    if let Some(asking) = self.look() {
+                    let modes = self.modes();
+                    if let Some(asking) = self.look(modes.as_ref()) {
                         server.secret(asking);
                     }
-                    let written = self.takes_secret() && self.write_secret(value);
+                    let written = self.takes_secret()
+                        && modes.is_some_and(|modes| self.write_secret(value, &modes));
                     proto::encode_secret_result(&mut server.replies, written);
                 }
                 _ => return,

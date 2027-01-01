@@ -63,11 +63,21 @@
 //!
 //! WriteSecret looks again, and writes the bytes and a carriage return only if
 //! the answer is yes, no input is queued and the terminal holds none the program
-//! has yet to read. After writing one it refuses the next until it has looked
-//! again on its own, so that one prompt takes one secret. It is not counted by Taken, and is
-//! answered with SecretResult. The secret is never queued: if the terminal does
-//! not take all of it at once the rest is dropped and the answer is no, which
-//! in that case alone can leave part of a line in the terminal.
+//! has yet to read. While the terminal reads lines (`ICANON`) and has a kill
+//! character, that goes first, so that a line typed only in part is discarded
+//! rather than joined to the secret. Otherwise nothing is added: bytes typed
+//! earlier are either unread, which refuses the secret, or already the
+//! program's.
+//!
+//! After writing one the holder refuses the next until it has looked again on
+//! its own, so that one prompt takes one secret. A program that has read its
+//! line but keeps echo off beyond that look cannot be told from a new prompt,
+//! and can be given another.
+//!
+//! WriteSecret is not counted by Taken, and is answered with SecretResult. The
+//! secret is never queued: if the terminal does not take all of it at once the
+//! rest is dropped and the answer is no, which in that case alone can leave
+//! part of a line in the terminal.
 //!
 //! # Terminate
 //!
