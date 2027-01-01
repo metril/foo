@@ -115,6 +115,36 @@ it("a short glance away and back with the terminal focused sends nothing", async
   expect(server.all("focus")).toHaveLength(1);
 });
 
+it("counts an absence from the latest time the window was left", async () => {
+  const { sessions, server, list } = setup();
+  list(1);
+  const { stream } = await live(sessions, server);
+  const before = server.sent.length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  dispatchEvent(new Event("blur"));
+  await vi.advanceTimersByTimeAsync(5_000);
+  dispatchEvent(new Event("blur"));
+  dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  stream.focused(true);
+  expect(server.sent).toHaveLength(before);
+});
+
+it("drops an old error with the connection, and once a request succeeds", async () => {
+  const { sessions, server, link, list } = setup();
+  list(1);
+  link.error.value = "Couldn't start a session: too many panes";
+  link.client.value = undefined;
+  expect(link.error.value).toBe("");
+
+  link.error.value = "no room";
+  const next = connection(sessions.events);
+  link.client.value = next.client;
+  next.say({ case: "listReply", value: { panes: panes(1) } }, next.all("list")[0]!.id);
+  await vi.waitFor(() => expect(link.error.value).toBe(""));
+  expect(server.all("list")).toHaveLength(1);
+});
+
 it("keeps the screen while the connection is down, and attaches on the next one", async () => {
   const { sessions, server, link, list } = setup();
   list(1);

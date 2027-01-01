@@ -71,14 +71,13 @@ export function useServerWidths(term: Pick<Terminal, "unicode" | "parser">) {
   };
 
   const charProperties = (c: number, preceding: number): number => {
+    // Most output: printable ASCII, which is one column and joins nothing.
+    if (c < 0x7f) return pack(c === 0x23 || c === 0x2a || (c >= 0x30 && c <= 0x39) ? SELECTABLE : 0, 1, false);
     const state = preceding >> 3;
     const before = (preceding >> 1) & 3;
     let width: number = wcwidth(c);
     const emoji = within(EMOJI, c);
-    const own =
-      (emoji ? EMOJI_BASE | SELECTABLE : 0) |
-      (c === 0x23 || c === 0x2a || (c >= 0x30 && c <= 0x39) ? SELECTABLE : 0) |
-      (isFlagHalf(c) ? LONE_FLAG_HALF : 0);
+    const own = (emoji ? EMOJI_BASE | SELECTABLE : 0) | (isFlagHalf(c) ? LONE_FLAG_HALF : 0);
 
     if (clusters && before) {
       const toned = c >= 0x1f3fb && c <= 0x1f3ff && state & EMOJI_BASE;

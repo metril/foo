@@ -17,6 +17,8 @@ export interface TerminalView {
   restore(bytes: Uint8Array): Promise<void>;
   reset(): void;
   focus(): void;
+  /** What to tell the program now, if it asked about the focus and the keyboard is here. */
+  focusReport(): Uint8Array | undefined;
   /** The cursor's place in the element, in pixels. */
   cursor(): { x: number; y: number; height: number };
   /** The visible rows, for tests. */

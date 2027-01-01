@@ -213,6 +213,58 @@ it("forwards a focus report only while this page is the one in use", async () =>
   expect(server.sent.slice(2).map((m) => ("input" in m ? m.input : m.body.case))).toEqual(["focus", "\x1b[I"]);
 });
 
+it("another's size is not taken for one this page told earlier", async () => {
+  const { view, stream, connect } = pane();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n);
+  stream.resized(80, 24);
+  const resize = (cols: number) => {
+    view.fits = { ...view.fits, cols };
+    stream.activate();
+    frame();
+  };
+  stream.resized(90, 24);
+  resize(90);
+  stream.resized(100, 24);
+  resize(100);
+  stream.resized(90, 24);
+  const before = server.all("focus").length;
+  stream.activate();
+  expect(server.all("focus")).toHaveLength(before + 1);
+});
+
+it("a replay from an older size, then our own, leaves this page the one in use", async () => {
+  const { stream, connect } = pane();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n, undefined, 60, 20);
+  stream.resized(70, 22);
+  stream.resized(80, 24);
+  stream.activate();
+  expect(server.all("focus")).toEqual([]);
+});
+
+it("tells the program once, after a replay, where the focus is", async () => {
+  const { view, stream, connect } = pane();
+  view.report = new TextEncoder().encode("\x1b[I");
+  const inputs = (server: { sent: object[] }) => server.sent.flatMap((m) => ("input" in m ? [m.input] : []));
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n);
+  server.output(3, "more");
+  await vi.waitFor(() => expect(inputs(server)).toEqual(["\x1b[I"]));
+
+  // Turned on by the replayed output itself: told once that has been processed.
+  stream.offline();
+  view.report = undefined;
+  const next = await connect();
+  next.attached(Attached_Mode.REPLAY, 4n);
+  view.auto = false;
+  next.output(3, "1004");
+  await vi.waitFor(() => expect(view.log).toContain("write 1004"));
+  view.report = new TextEncoder().encode("\x1b[I");
+  view.process();
+  await vi.waitFor(() => expect(inputs(next)).toEqual(["\x1b[I"]));
+});
+
 it("detaches, and closes its terminal, when it is done with", async () => {
   const { view, stream, connect } = pane();
   const server = await connect();

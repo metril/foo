@@ -46,7 +46,7 @@ export function SessionList({ link, sessions }: { link: Link; sessions: Sessions
         </span>
         <div>
           <h1>{host?.name}</h1>
-          {link.error.value ? (
+          {!lost && link.error.value ? (
             <p class="error" role="alert" title={link.error.value}>{link.error.value}</p>
           ) : (
             <p>{lost ? "Reconnecting…" : "Foo server"}</p>

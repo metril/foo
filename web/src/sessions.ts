@@ -41,7 +41,10 @@ export class Sessions {
   follow(link: Followed): () => void {
     this.link = link;
     const visibility = () => this.visibility();
-    const blur = () => (this.leaving = setTimeout(() => this.stream?.away(), AWAY_MS));
+    const blur = () => {
+      clearTimeout(this.leaving);
+      this.leaving = setTimeout(() => this.stream?.away(), AWAY_MS);
+    };
     const focus = () => clearTimeout(this.leaving);
     document.addEventListener("visibilitychange", visibility);
     addEventListener("blur", blur);
@@ -116,9 +119,11 @@ export class Sessions {
 
   /** A request of the person's: what the server refuses is said in the host block. */
   private async asked<T>(failure: string, request: Promise<T>): Promise<T | undefined> {
-    if (this.link) this.link.error.value = "";
+    this.unsaid();
     try {
-      return await request;
+      const reply = await request;
+      this.unsaid();
+      return reply;
     } catch (error) {
       // Cut off with its connection, which the page already shows.
       if (this.link && error instanceof FooError && error.code !== "closed") {
@@ -127,14 +132,26 @@ export class Sessions {
     }
   }
 
+  private unsaid(): void {
+    if (this.link) this.link.error.value = "";
+  }
+
   private of(pane: number): PaneStream | undefined {
     return this.stream?.pane === pane ? this.stream : undefined;
   }
 
   private connected(client: FooClient | undefined): void {
+    const had = this.client;
     this.client = client;
-    if (!client) return this.stream?.offline();
-    client.request({ case: "list", value: create(ListSchema) }).catch(() => {});
+    if (!client) {
+      // What was refused on a connection that is gone no longer matters.
+      if (had) this.unsaid();
+      return this.stream?.offline();
+    }
+    client.request({ case: "list", value: create(ListSchema) }).then(
+      () => this.unsaid(),
+      () => {},
+    );
     if (!this.parked) this.stream?.attach(client);
   }
 

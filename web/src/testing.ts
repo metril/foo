@@ -49,6 +49,9 @@ export class FakeView implements TerminalView {
   }
   cursor = () => ({ x: 0, y: 0, height: 17 });
   text = () => this.screen;
+  /** What `focusReport` answers. */
+  report?: Uint8Array;
+  focusReport = () => this.report;
   dispose() {
     this.disposed = true;
   }

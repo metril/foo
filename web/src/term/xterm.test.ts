@@ -93,6 +93,86 @@ it("a program's focus reports reach the server once, from the page in use only",
   vi.unstubAllGlobals();
 });
 
+/** A terminal on a pane of `server`, attached and holding the keyboard, as a shown session is. */
+async function mount(report: string[]) {
+  const made = view();
+  const stream = new PaneStream(1, made.view);
+  made.onFocus((focused, bytes) => stream.focused(focused, bytes));
+  const server = connection({
+    attached: (a) => stream.attached(a),
+    output: (_, b) => stream.output(b),
+    snapshot: (_, b) => stream.snapshot(b),
+  });
+  made.view.focus();
+  stream.attach(server.client);
+  await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
+  const inputs = () => server.sent.flatMap((m) => ("input" in m ? [m.input] : []));
+  const attached = (mode: Attached_Mode, cols: number, rows: number) =>
+    server.say({ case: "attached", value: { pane: 1, mode, startSeq: 0n, cols, rows } });
+  /** The server's answer: a screen to restore, at our size unless told. */
+  const restore = async (screen: string, size = server.all("attach")[0]!) => {
+    attached(Attached_Mode.SCREEN_TEXT, size.cols, size.rows);
+    server.snapshot(1, screen);
+    server.snapshot(1, "");
+    await vi.waitFor(() => expect(stream.state.value).toBe("live"));
+    report.push(...inputs());
+  };
+  return { ...made, stream, server, inputs, restore };
+}
+
+function focusedWindow(has = true) {
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.spyOn(document, "hasFocus").mockReturnValue(has);
+}
+
+it("tells a program that the focus is back when its session is shown again, or the page reloaded", async () => {
+  focusedWindow();
+  const first: string[] = [];
+  const shown = await mount(first);
+  await shown.restore("\x1b[?1004hx");
+  expect(first).toEqual(["\x1b[I"]);
+  shown.textarea.blur();
+  expect(shown.inputs()).toEqual(["\x1b[I", "\x1b[O"]);
+  shown.stream.dispose();
+  views = [];
+
+  const again: string[] = [];
+  await (await mount(again)).restore("\x1b[?1004hx");
+  expect(again).toEqual(["\x1b[I"]);
+});
+
+it("does not tell it twice when the focus moves before the screen is there", async () => {
+  focusedWindow();
+  const sent: string[] = [];
+  const shown = await mount(sent);
+  await shown.restore("\x1b[?1004h");
+  // The connection drops, and the pane is asked for again with its screen in place.
+  shown.stream.offline();
+  const next = connection({ attached: (a) => shown.stream.attached(a) });
+  shown.stream.attach(next.client);
+  await vi.waitFor(() => expect(next.all("attach")).toHaveLength(1));
+  shown.textarea.blur();
+  shown.textarea.focus();
+  const { cols, rows } = next.all("attach")[0]!;
+  next.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.REPLAY, startSeq: 0n, cols, rows } });
+  await shown.view.write(new Uint8Array());
+  expect(next.sent.flatMap((m) => ("input" in m ? [m.input] : []))).toEqual(["\x1b[O", "\x1b[I"]);
+});
+
+it.each([
+  ["the window is elsewhere", false, "\x1b[?1004h", undefined, false],
+  ["another client's size applies", true, "\x1b[?1004h", { cols: 7, rows: 3 }, false],
+  ["the keyboard is elsewhere", true, "\x1b[?1004h", undefined, true],
+  ["the program did not ask", true, "x", undefined, false],
+])("says nothing of the focus when %s", async (_, window, screen, size, away) => {
+  focusedWindow(window);
+  const sent: string[] = [];
+  const shown = await mount(sent);
+  if (away) shown.textarea.blur();
+  await shown.restore(screen, size as never);
+  expect(sent).toEqual([]);
+});
+
 it("reset and restore bring the theme's colours back", async () => {
   // The colours are xterm.js's own business, so the test looks inside.
   let term: Terminal | undefined;

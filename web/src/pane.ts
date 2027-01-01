@@ -7,6 +7,9 @@ import type { TerminalSize, TerminalView } from "./term/view.ts";
 import { type FooClient, FooError } from "./wire/client.ts";
 import { concat } from "./wire/zstd.ts";
 
+/** A replay has no end marker: by then it has arrived. */
+const REPLAY_MS = 100;
+
 export class PaneStream {
   readonly state = signal<"attaching" | "live" | "offline" | "ended">("attaching");
 
@@ -26,10 +29,13 @@ export class PaneStream {
   private parts?: Uint8Array[];
   /** What the server was last told fits, for this attachment. */
   private sent?: TerminalSize;
-  /** Sizes told to the server that it has not said back, oldest first. */
-  private unechoed: string[] = [];
   /** Whether the server takes this page for the one in use. */
   private active = false;
+  /** Earlier sizes told, whose echoes may still be on their way. */
+  private unechoed: string[] = [];
+  /** The program has yet to hear that the focus is here, if it is. */
+  private owed = false;
+  private replaying?: ReturnType<typeof setTimeout>;
   private frame = 0;
   private disposed = false;
   /** Keeps what is handed to the view in order. */
@@ -61,6 +67,7 @@ export class PaneStream {
       const size = this.view.size();
       this.client = client;
       this.tell(size);
+      this.owed = true;
       const value = create(AttachSchema, { pane: this.pane, ...size, haveSeq: this.seq });
       client.request({ case: "attach", value }).catch((error: unknown) => {
         if (error instanceof FooError && error.code === "no_such_pane") this.ended();
@@ -92,7 +99,11 @@ export class PaneStream {
     this.parts = replay ? undefined : [];
     this.seq = replay ? startSeq : undefined;
     this.end = startSeq;
-    if (replay) this.state.value = "live";
+    clearTimeout(this.replaying);
+    if (replay) {
+      this.state.value = "live";
+      this.replaying = setTimeout(() => this.then(() => this.written.then(() => this.tellFocus())), REPLAY_MS);
+    }
     this.resized(cols, rows);
   }
 
@@ -125,17 +136,24 @@ export class PaneStream {
         if (!this.streaming) return;
         this.client?.consumed(this.pane, start, 0);
         this.state.value = "live";
+        this.tellFocus();
       });
     });
   }
 
   /** The pane's size, which the terminal takes whether or not it fits. */
   resized(cols: number, rows: number): void {
-    // One of ours coming back, maybe behind what we have told since. Else it is
-    // not ours, and another client is in use.
+    // Ours: the last told, or an earlier one on its way back. Any other is
+    // another client's, and then no echo is waited for.
     const echo = this.unechoed.indexOf(`${cols}x${rows}`);
-    if (echo >= 0) this.unechoed.splice(0, echo + 1);
-    else if (cols !== this.sent?.cols || rows !== this.sent.rows) this.active = false;
+    if (cols === this.sent?.cols && rows === this.sent.rows) {
+      this.active = true;
+      this.unechoed = [];
+    } else if (echo >= 0) this.unechoed.splice(0, echo + 1);
+    else {
+      this.active = false;
+      this.unechoed = [];
+    }
     this.then(async () => {
       await this.written;
       this.view.setSize(cols, rows);
@@ -146,7 +164,20 @@ export class PaneStream {
   focused(focused: boolean, report?: Uint8Array): void {
     if (focused) this.activate();
     // The server takes any input for use of the page.
-    if (report && this.active) this.client?.input(this.pane, report);
+    if (report) this.report(report);
+  }
+
+  /** After a screen or a replay: xterm.js's own report went out before the mode was on, or was dropped. */
+  private tellFocus(): void {
+    const report = this.owed ? this.view.focusReport() : undefined;
+    this.owed = false;
+    if (report) this.report(report);
+  }
+
+  private report(bytes: Uint8Array): void {
+    if (!this.client || !this.active) return;
+    this.owed = false;
+    this.client.input(this.pane, bytes);
   }
 
   input(bytes: Uint8Array): void {
@@ -202,6 +233,8 @@ export class PaneStream {
     this.parts = undefined;
     this.sent = undefined;
     this.unechoed = [];
+    this.owed = false;
+    clearTimeout(this.replaying);
     this.active = false;
   }
 

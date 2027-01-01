@@ -77,6 +77,8 @@ it("keeps the window, and the terminal, while reconnecting", async () => {
   await vi.waitFor(() => expect(views).toHaveLength(1));
   act(() => void (link.state.value = "offline"));
   expect($(".host p").textContent).toBe("Reconnecting…");
+  act(() => void (link.error.value = "no room"));
+  expect($(".host p").textContent).toBe("Reconnecting…");
   act(() => void (link.state.value = "connecting"));
   expect($(".window")).not.toBeNull();
   expect(views[0]!.disposed).toBe(false);

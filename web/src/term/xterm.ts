@@ -113,6 +113,10 @@ export const createView: CreateView = (el, on) => {
     },
     reset,
     focus: () => term.focus(),
+    focusReport: () => {
+      const here = document.hasFocus() && document.activeElement === term.textarea;
+      return here && term.modes.sendFocusMode ? encoder.encode(FOCUS_IN) : undefined;
+    },
     cursor: () => {
       const { width, height } = cell();
       return { x: term.buffer.active.cursorX * width, y: term.buffer.active.cursorY * height, height };
