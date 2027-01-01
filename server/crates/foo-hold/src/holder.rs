@@ -1,7 +1,7 @@
 //! The holder process: one thread, one `poll`, one PTY.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, IoSlice, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use rustix::pty::OpenptFlags;
-use rustix::termios::{InputModes, OptionalActions, Winsize};
+use rustix::termios::{InputModes, LocalModes, OptionalActions, Winsize};
 
 use crate::conn::Conn;
 use crate::endpoint::Endpoint;
@@ -29,6 +29,8 @@ const HANGUP_GRACE: Duration = Duration::from_secs(3);
 /// or it has been quiet this long, or for this long altogether.
 const DRAIN_QUIET: Duration = Duration::from_millis(100);
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
+/// How long the terminal is left to settle before looking for a password prompt.
+const PROMPT_QUIET: Duration = Duration::from_millis(50);
 
 /// The body of `foo hold`. It reads its instructions from standard input, so it
 /// is only useful when started by [`crate::spawn`]. It must be called before
@@ -222,6 +224,9 @@ fn start() -> io::Result<Holder> {
         pidfd: Some(pidfd),
         input: Vec::new(),
         input_sent: 0,
+        uncounted: 0,
+        asking: false,
+        look_at: None,
         pending: None,
         server: None,
         wait_for_server: true,
@@ -260,6 +265,11 @@ struct Holder {
     pidfd: Option<OwnedFd>,
     input: Vec<u8>,
     input_sent: usize,
+    /// Bytes at the front of the queue that Taken must not count.
+    uncounted: usize,
+    /// Whether a password was being asked for at the last look.
+    asking: bool,
+    look_at: Option<Instant>,
     /// A connection that has not said Hello. A newer one replaces it.
     pending: Option<Conn>,
     server: Option<Conn>,
@@ -303,6 +313,35 @@ impl Holder {
         }
     }
 
+    /// Whether the program is asking for a password: no echo, but reading
+    /// lines or echoing their ends.
+    fn asking(&self) -> bool {
+        let modes = self.master.as_ref().map(rustix::termios::tcgetattr);
+        let Some(Ok(modes)) = modes else { return false };
+        let local = modes.local_modes;
+        !local.contains(LocalModes::ECHO)
+            && local.intersects(LocalModes::ICANON | LocalModes::ECHONL)
+    }
+
+    /// Looks at the terminal, and returns the answer if it has changed.
+    fn look(&mut self) -> Option<bool> {
+        let asking = self.asking();
+        (std::mem::replace(&mut self.asking, asking) != asking).then_some(asking)
+    }
+
+    /// Looks, and tells the server of a change.
+    fn look_and_tell(&mut self) {
+        if let Some(asking) = self.look()
+            && let Some(server) = &mut self.server
+        {
+            server.secret(asking);
+        }
+    }
+
+    fn look_soon(&mut self) {
+        self.look_at = Some(Instant::now() + PROMPT_QUIET);
+    }
+
     fn update_patience(&mut self, now: Instant) {
         let pin = self.server.as_ref().and_then(Conn::pin);
         if pin.is_none_or(|p| p == self.ring.next()) {
@@ -322,6 +361,10 @@ impl Holder {
     fn serve(&mut self) {
         loop {
             let now = Instant::now();
+            if self.look_at.is_some_and(|t| now >= t) {
+                self.look_at = None;
+                self.look_and_tell();
+            }
             self.flush();
             self.update_patience(now);
             if self.ending.as_ref().is_some_and(|e| now >= e.kill_at) {
@@ -402,6 +445,7 @@ impl Holder {
         let drain = self.drain.as_ref().filter(|_| self.master.is_some());
         let deadline = [
             self.stalled_until,
+            self.look_at,
             self.ending.as_ref().map(|e| e.kill_at),
             self.leave_at
                 .filter(|_| self.master.is_none() && self.ending.is_none()),
@@ -457,6 +501,7 @@ impl Holder {
                 Ok(n) if n > 0 => {
                     self.ring.commit(n);
                     total += n;
+                    self.look_soon();
                     if let Some(drain) = &mut self.drain {
                         drain.quiet_at = Instant::now() + DRAIN_QUIET;
                     }
@@ -473,6 +518,8 @@ impl Holder {
         self.take_input(self.queued_input());
         self.input = Vec::new();
         self.input_sent = 0;
+        self.look_at = None;
+        self.look_and_tell();
     }
 
     fn queued_input(&self) -> usize {
@@ -482,15 +529,23 @@ impl Holder {
     /// Removes input from the queue and tells the server there is room.
     fn take_input(&mut self, n: usize) {
         self.input_sent += n;
+        let uncounted = n.min(self.uncounted);
+        self.uncounted -= uncounted;
         if let Some(server) = &mut self.server {
-            server.taken += n;
+            server.taken += n - uncounted;
         }
     }
 
     fn write_input(&mut self) {
         let Some(master) = &self.master else { return };
         match rustix::io::write(master, &self.input[self.input_sent..]) {
-            Ok(n) => self.take_input(n),
+            Ok(n) => {
+                self.take_input(n);
+                // Input may end a prompt, but never starts one.
+                if self.asking {
+                    self.look_soon();
+                }
+            }
             Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
             Err(_) => self.take_input(self.queued_input()),
         }
@@ -499,6 +554,27 @@ impl Holder {
             self.input.drain(..self.input_sent);
             self.input_sent = 0;
         }
+    }
+
+    /// Writes a password and the Return that ends it, if the queue is empty.
+    /// What the terminal does not take at once is queued as uncounted input.
+    fn write_secret(&mut self, value: &[u8]) -> bool {
+        let Some(master) = &self.master else {
+            return false;
+        };
+        let parts = [IoSlice::new(value), IoSlice::new(b"\r")];
+        let n = match rustix::io::writev(master, &parts) {
+            Ok(n) => n,
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => 0,
+            Err(_) => return false,
+        };
+        if n <= value.len() {
+            self.input.extend_from_slice(&value[n..]);
+            self.input.push(b'\r');
+            self.uncounted = self.input.len();
+        }
+        self.look_soon();
+        true
     }
 
     fn reap(&mut self) {
@@ -587,10 +663,12 @@ impl Holder {
                 next_seq: self.ring.next(),
             },
         );
+        conn.version = version;
         self.server = Some(conn);
         // What an earlier server queued and the program has not taken.
         self.input = Vec::new();
         self.input_sent = 0;
+        self.uncounted = 0;
         self.wait_for_server = true;
         self.stalled_until = None;
         self.handle_requests();
@@ -649,6 +727,9 @@ impl Holder {
                 Some(Request::Read { from_seq }) if from_seq <= self.ring.next() => {
                     server.cursor = Some(from_seq);
                     server.exit_sent = false;
+                    if self.asking {
+                        server.secret(true);
+                    }
                 }
                 Some(Request::Write(bytes)) => {
                     if self.master.is_none() {
@@ -670,6 +751,14 @@ impl Holder {
                 Some(Request::Terminate) => self.terminate(),
                 Some(Request::AckExit) => self.acknowledged = self.final_status().is_some(),
                 Some(Request::Ping) => proto::encode_pong(&mut server.replies),
+                Some(Request::WriteSecret(value)) if server.version >= 2 => {
+                    if let Some(asking) = self.look() {
+                        server.secret(asking);
+                    }
+                    let written =
+                        self.asking && self.queued_input() == 0 && self.write_secret(value);
+                    proto::encode_secret_result(&mut server.replies, written);
+                }
                 _ => return,
             }
             at += used;

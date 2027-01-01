@@ -28,6 +28,14 @@ pub enum Event<'a> {
     Taken {
         bytes: u32,
     },
+    /// The program started or stopped asking for a password.
+    Secret {
+        asking: bool,
+    },
+    /// Whether the last [`Client::write_secret`] reached the program.
+    SecretResult {
+        written: bool,
+    },
 }
 
 pub struct Client {
@@ -123,6 +131,19 @@ impl Client {
         Ok(n)
     }
 
+    /// Answers a password prompt with `value` and Return. The holder writes
+    /// nothing unless it is still asked; see [`Event::SecretResult`]. Fails
+    /// with `Unsupported` on a version 1 holder.
+    pub fn write_secret(&mut self, value: &[u8]) -> io::Result<()> {
+        if self.hello.version < 2 {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        if value.len() > proto::MAX_SECRET {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.send(|b| proto::encode_write_secret(b, value))
+    }
+
     pub fn resize(&mut self, size: WinSize) -> io::Result<()> {
         self.send(|b| proto::encode_resize(b, size))
     }
@@ -156,6 +177,8 @@ impl Client {
                 self.queued = self.queued.saturating_sub(bytes as usize);
                 Event::Taken { bytes }
             }
+            Some(Reply::Secret { asking }) => Event::Secret { asking },
+            Some(Reply::SecretResult { written }) => Event::SecretResult { written },
             Some(Reply::Error(e)) => return Err(invalid(e)),
             _ => return Err(invalid("unexpected message")),
         })

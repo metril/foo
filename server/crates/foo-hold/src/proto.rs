@@ -1,4 +1,4 @@
-//! The holder's socket protocol, version 1.
+//! The holder's socket protocol, version 2.
 //!
 //! It belongs to the holder alone, because a holder outlives server upgrades:
 //! a newer server must keep speaking every version a running holder may use.
@@ -18,6 +18,7 @@
 //! | 0x06 | server | AckExit | empty; the exit status has been recorded |
 //! | 0x07 | server | Ping    | empty |
 //! | 0x08 | server | Terminate | empty; end the pane |
+//! | 0x09 | server | WriteSecret | at most [`MAX_SECRET`] bytes (version 2) |
 //! | 0x81 | holder | Hello   | `u16 version`, `u32 pid`, `u64 first_seq`, `u64 next_seq` |
 //! | 0x82 | holder | Data    | `u64 seq`, output bytes starting at `seq` |
 //! | 0x83 | holder | Gone    | `u64 first_seq`; older output was overwritten |
@@ -25,6 +26,8 @@
 //! | 0x85 | holder | Error   | UTF-8 text; the connection closes |
 //! | 0x86 | holder | Pong    | empty |
 //! | 0x87 | holder | Taken   | `u32` count of Write bytes no longer queued |
+//! | 0x88 | holder | Secret  | `u8` 1 if a password is being asked for, else 0 (version 2) |
+//! | 0x89 | holder | SecretResult | `u8` 1 if the WriteSecret was written, else 0 (version 2) |
 //!
 //! The first message must be Hello. The holder answers with the highest common
 //! version, and only then does the connection replace the previous server.
@@ -50,6 +53,18 @@
 //! replaces it, what the holder had accepted is still delivered; a Write it
 //! was paused at is lost.
 //!
+//! # Password prompts
+//!
+//! The program is asking for a password while its terminal does not echo and is
+//! either reading lines or echoing newlines (`ICANON` or `ECHONL`). The holder
+//! looks once, 50 ms after the newest output; input makes it look again only
+//! while the answer is yes, so input can end a prompt but not start one. Secret
+//! is sent when the answer changes, and after Read while it is yes.
+//!
+//! WriteSecret looks again, and writes the bytes and a carriage return only if
+//! the answer is yes and no input is queued. It is not counted by Taken, and is
+//! answered with SecretResult.
+//!
 //! # Terminate
 //!
 //! Every process in the program's session (the program, its foreground and
@@ -60,13 +75,15 @@
 //! ended and this is over.
 
 /// The newest version this build speaks.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// The oldest version this build speaks.
 pub const MIN_VERSION: u16 = 1;
 /// Largest Data or Write payload.
 pub const MAX_CHUNK: usize = 64 * 1024;
 /// Input a server may have sent and not yet seen taken.
 pub const INPUT_WINDOW: usize = 256 * 1024;
+/// Largest WriteSecret payload.
+pub const MAX_SECRET: usize = 1024;
 /// Largest `length` field.
 pub const MAX_MESSAGE: usize = MAX_CHUNK + 9;
 
@@ -109,6 +126,7 @@ pub enum Request<'a> {
     AckExit,
     Ping,
     Terminate,
+    WriteSecret(&'a [u8]),
 }
 
 /// A message from the holder.
@@ -121,6 +139,8 @@ pub enum Reply<'a> {
     Error(&'a str),
     Pong,
     Taken { bytes: u32 },
+    Secret { asking: bool },
+    SecretResult { written: bool },
 }
 
 fn header(out: &mut Vec<u8>, kind: u8, payload_len: usize) {
@@ -168,6 +188,20 @@ pub fn encode_ping(out: &mut Vec<u8>) {
 
 pub fn encode_terminate(out: &mut Vec<u8>) {
     message(out, 0x08, &[]);
+}
+
+/// `value` must not exceed [`MAX_SECRET`].
+pub fn encode_write_secret(out: &mut Vec<u8>, value: &[u8]) {
+    debug_assert!(value.len() <= MAX_SECRET);
+    message(out, 0x09, &[value]);
+}
+
+pub(crate) fn encode_secret(out: &mut Vec<u8>, asking: bool) {
+    message(out, 0x88, &[&[asking.into()]]);
+}
+
+pub(crate) fn encode_secret_result(out: &mut Vec<u8>, written: bool) {
+    message(out, 0x89, &[&[written.into()]]);
 }
 
 pub(crate) fn encode_taken(out: &mut Vec<u8>, bytes: u32) {
@@ -239,6 +273,13 @@ impl<'a> Fields<'a> {
         self.0 = rest;
         Some(*head)
     }
+    fn bool(&mut self) -> Option<bool> {
+        match self.take()? {
+            [0] => Some(false),
+            [1] => Some(true),
+            _ => None,
+        }
+    }
     fn u16(&mut self) -> Option<u16> {
         self.take().map(u16::from_le_bytes)
     }
@@ -282,6 +323,7 @@ pub fn decode_request(body: &[u8]) -> Option<Request<'_>> {
         0x06 => Request::AckExit,
         0x07 => Request::Ping,
         0x08 => Request::Terminate,
+        0x09 if payload.len() <= MAX_SECRET => Request::WriteSecret(f.rest()),
         _ => return None,
     };
     f.0.is_empty().then_some(request)
@@ -321,6 +363,8 @@ pub fn decode_reply(body: &[u8]) -> Option<Reply<'_>> {
         0x85 => Reply::Error(std::str::from_utf8(f.rest()).ok()?),
         0x86 => Reply::Pong,
         0x87 => Reply::Taken { bytes: f.u32()? },
+        0x88 => Reply::Secret { asking: f.bool()? },
+        0x89 => Reply::SecretResult { written: f.bool()? },
         _ => return None,
     };
     f.0.is_empty().then_some(reply)

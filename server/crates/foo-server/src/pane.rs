@@ -456,7 +456,8 @@ impl Pane {
                             spawn_local(Rc::clone(&self).end(code, task, true));
                         }
                     }
-                    Some(Reply::Pong) => {}
+                    // Password prompts are not passed on yet.
+                    Some(Reply::Pong | Reply::Secret { .. } | Reply::SecretResult { .. }) => {}
                     _ => break 'connection,
                 }
             }
