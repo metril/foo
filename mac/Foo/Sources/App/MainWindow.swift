@@ -506,9 +506,8 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         if size.columns == 0 || size.rows == 0 { size = (80, 24) }
         // Called on the feed's queue, which is drained before the surface is freed.
         nonisolated(unsafe) let surfaceHandle = target
-        let position = view.scrollPosition
         session.attach(pane: pane, size: PaneSize(cols: UInt32(size.columns), rows: UInt32(size.rows)), feed: feed) { [weak self] data in
-            let restored = restoreKeepingView(surfaceHandle, data, position: position)
+            let restored = restoreSnapshot(surfaceHandle, data)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.binding?.pane == pane else { return }
                 self.history.loaded()

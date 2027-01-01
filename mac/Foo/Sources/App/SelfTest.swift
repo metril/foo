@@ -631,8 +631,7 @@ private final class SurfaceScenarioTerminal: ScenarioTerminal, @unchecked Sendab
         feed = terminal.feed
         size = PaneSize(cols: UInt32(grid.columns), rows: UInt32(grid.rows))
         nonisolated(unsafe) let target = surface
-        let position = view.scrollPosition
-        restore = { restoreKeepingView(target, $0, position: position) }
+        restore = { restoreSnapshot(target, $0) }
     }
 
     func scroll(rows: Int) {

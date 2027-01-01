@@ -1,0 +1,75 @@
+Keep a scrolled view on the same lines when a snapshot replaces the terminal.
+
+diff --git a/src/termio/Termio.zig b/src/termio/Termio.zig
+index ed95bdb..65af5cb 100644
+--- a/src/termio/Termio.zig
++++ b/src/termio/Termio.zig
+@@ -881,6 +881,14 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
+         var it = t.screens.all.iterator();
+         while (it.next()) |entry| entry.value.*.kitty_images.dirty = images_dirty;
+ 
++        // How far the view is scrolled up, counted from the end: loading
++        // more history only adds rows at the other one.
++        const rows_below = below: {
++            if (old.screens.active_key != .primary) break :below 0;
++            const bar = old.screens.active.pages.scrollbar();
++            break :below bar.total - bar.offset - bar.len;
++        };
++
+         std.mem.swap(terminalpkg.Terminal, &self.terminal, &t);
+ 
+         // Drop our own unfinished input and take on the snapshot's.
+@@ -895,6 +903,11 @@ pub fn restoreSnapshot(self: *Termio, data: []const u8) !void {
+             .bytes => |bytes| stream.nextSlice(bytes),
+         }
+ 
++        if (rows_below > 0 and self.terminal.screens.active_key == .primary) {
++            const bar = self.terminal.screens.active.pages.scrollbar();
++            self.terminal.scrollViewport(.{ .row = bar.total -| bar.len -| rows_below });
++        }
++
+         // The IO thread tracks this mode itself.
+         self.queueMessage(.{
+             .linefeed_mode = self.terminal.modes.get(.linefeed),
+@@ -1219,6 +1232,41 @@ test "restore snapshot: alternate screen, modes and scrollback round-trip" {
+     try rt.expectScreen("line 1\nline 2\nline 3\nline 4");
+ }
+ 
++test "restore snapshot: a scrolled view keeps its lines" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++
++    // The same end, first with little history and then with more.
++    var input: std.Io.Writer.Allocating = .init(alloc);
++    defer input.deinit();
++    for (901..1001) |i| try input.writer.print("line {d}\r\n", .{i});
++    const short = try testSnapshot(20, 4, input.written(), "");
++    defer alloc.free(short);
++    input.clearRetainingCapacity();
++    for (1..1001) |i| try input.writer.print("line {d}\r\n", .{i});
++    const long = try testSnapshot(20, 4, input.written(), "");
++    defer alloc.free(long);
++
++    const rt = try RestoreTest.create(20, 4);
++    defer rt.destroy();
++    const t = &rt.io.terminal;
++    try rt.io.restoreSnapshot(short);
++    t.scrollViewport(.{ .delta = -50 });
++    try rt.expectScreen("line 948\nline 949\nline 950\nline 951");
++    try rt.io.restoreSnapshot(long);
++    try rt.expectScreen("line 948\nline 949\nline 950\nline 951");
++
++    // Less history than the view was scrolled by shows the oldest there is.
++    t.scrollViewport(.top);
++    try rt.io.restoreSnapshot(short);
++    try rt.expectScreen("line 901\nline 902\nline 903\nline 904");
++
++    // At the bottom it stays there.
++    t.scrollViewport(.bottom);
++    try rt.io.restoreSnapshot(long);
++    try rt.expectScreen("line 998\nline 999\nline 1000");
++}
++
+ test "restore snapshot: bad data changes nothing" {
+     const testing = std.testing;
+     const alloc = testing.allocator;

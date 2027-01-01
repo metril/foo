@@ -75,21 +75,4 @@ final class HistoryPagerTests: XCTestCase {
         pager.unavailable = true
         XCTAssertNil(scroll(&pager, 2024, to: 0))
     }
-
-    func testRowsBelowTheView() {
-        XCTAssertEqual(HistoryPager.rowsBelow(nil, total: 100), 0)
-        XCTAssertEqual(HistoryPager.rowsBelow(bar(100, 76), total: 100), 0)
-        // Output has arrived since the last frame.
-        XCTAssertEqual(HistoryPager.rowsBelow(bar(100, 10), total: 130), 96)
-        XCTAssertEqual(HistoryPager.steps(70_000), [32_767, 32_767, 4466])
-        XCTAssertEqual(HistoryPager.steps(0), [])
-    }
-
-    func testCountsRows() {
-        for rows in [1, 2, 24, 4097, 100_000] {
-            var probes = 0
-            XCTAssertEqual(HistoryPager.countRows { probes += 1; return $0 < rows }, rows)
-            XCTAssertLessThan(probes, 40)
-        }
-    }
 }
