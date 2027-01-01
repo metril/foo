@@ -37,7 +37,7 @@ impl Fixture {
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         fs::create_dir_all(dir.join("home")).unwrap();
         fs::create_dir_all(dir.join("stubs")).unwrap();
-        for name in ["systemctl", "loginctl"] {
+        for name in ["systemctl", "loginctl", "journalctl"] {
             let stub = dir.join("stubs").join(name);
             fs::write(
                 &stub,

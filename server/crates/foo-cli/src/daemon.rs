@@ -1,6 +1,5 @@
 //! Starting, stopping and describing the server.
 
-use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -222,22 +221,9 @@ pub fn exited(process: &OwnedFd) -> bool {
     readable(process, Instant::now() + DEADLINE)
 }
 
-pub fn user_name() -> Option<String> {
-    let mut buf = vec![0; 16 * 1024];
-    // SAFETY: all pointers are valid for the lengths given, and `pw_name`
-    // points into `buf`, which outlives its use.
-    unsafe {
-        let mut entry: libc::passwd = std::mem::zeroed();
-        let mut found = std::ptr::null_mut();
-        let uid = libc::getuid();
-        let failed = libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found);
-        (failed == 0 && !found.is_null())
-            .then(|| CStr::from_ptr(entry.pw_name).to_string_lossy().into_owned())
-    }
-}
-
 pub fn has_linger() -> bool {
-    user_name().is_some_and(|n| Path::new("/var/lib/systemd/linger").join(n).exists())
+    foo_hold::user_name(rustix::process::getuid().as_raw())
+        .is_some_and(|n| Path::new("/var/lib/systemd/linger").join(n).exists())
 }
 
 /// Whether logind kills a user's processes at logout, from its configuration

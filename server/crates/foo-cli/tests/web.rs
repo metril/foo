@@ -787,15 +787,91 @@ fn the_link_uses_the_url_or_https() {
     assert_eq!(parts(&url).0, "https://box.example");
 }
 
+/// A `systemctl` that, besides noting its calls, does `then`.
+fn service_manager(fx: &Fixture, then: &str) {
+    let calls = fx.dir.join("calls");
+    let script = format!(
+        "#!/bin/sh\necho systemctl \"$@\" >> {}\n{then}\n",
+        calls.display()
+    );
+    fs::write(fx.dir.join("stubs/systemctl"), script).unwrap();
+}
+
+/// One whose restart of the unit starts `foo web`, as the real one would.
+fn starting_manager(fx: &Fixture) {
+    let then = format!(
+        "case \"$*\" in *\"restart foo-web.service\") {BIN} web start >/dev/null 2>&1 ;; esac"
+    );
+    service_manager(fx, &then);
+}
+
+/// Why `install --service` failed.
+fn not_started(fx: &Fixture) -> String {
+    let out = fx.foo(&["web", "install", "--service"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let error = text(&out.stderr);
+    assert!(error.contains("foo web did not start"), "{error}");
+    assert!(error.contains("systemctl --user status foo-web"), "{error}");
+    error
+}
+
+#[test]
+fn a_service_that_does_not_answer_is_a_failure() {
+    let fx = fixture();
+    assert!(not_started(&fx).contains("no answer"));
+    assert!(fx.calls().contains("restart foo-web.service"));
+}
+
+#[test]
+fn a_service_with_a_bad_config_says_what_is_wrong() {
+    let fx = configured("listen = \"0.0.0.0:0\"");
+    let error = not_started(&fx);
+    assert!(error.contains("reachable from other hosts"), "{error}");
+}
+
+#[test]
+fn a_service_that_fails_to_start_says_what_it_logged() {
+    let fx = fixture();
+    service_manager(&fx, "case \"$*\" in *restart*) exit 1 ;; esac");
+    let journal = "#!/bin/sh\necho 'error: cannot listen on 10.0.0.9:1: not there'\necho more\n";
+    fs::write(fx.dir.join("stubs/journalctl"), journal).unwrap();
+    let error = not_started(&fx);
+    assert!(
+        error.contains("cannot listen on 10.0.0.9:1: not there"),
+        "{error}"
+    );
+}
+
+#[test]
+fn uninstall_says_that_a_foo_web_outside_the_service_still_runs() {
+    let fx = fixture();
+    start(&fx);
+    let report = fx.json(&["server", "uninstall"]);
+    assert!(
+        report["warnings"]
+            .to_string()
+            .contains("foo web is still running"),
+        "{report}"
+    );
+    assert_eq!(fx.json(&["web", "status"])["running"], true);
+}
+
 #[test]
 fn the_unit_leaves_other_processes_alone() {
     let fx = fixture();
+    starting_manager(&fx);
     let report = fx.json(&["web", "install", "--service"]);
     let unit_path = fx.dir.join("home/.config/systemd/user/foo-web.service");
     let unit = fs::read_to_string(&unit_path).unwrap();
     let binary = fx.dir.join("home/.local/bin/foo");
     assert!(unit.contains(&format!("ExecStart=\"{}\" web run\n", binary.display())));
     assert!(unit.contains("KillMode=process\n"), "{unit}");
+    // An address that comes late at boot is waited for, not given up on.
+    let (head, service) = unit.split_once("[Service]").unwrap();
+    assert!(head.contains("StartLimitIntervalSec=0\n"), "{unit}");
+    assert!(service.contains("RestartSec=5\n"), "{unit}");
+    // Starting it waits until it is ready, or has failed.
+    assert!(service.contains("Type=notify\n"), "{unit}");
     let calls = fx.calls();
     for call in [
         "systemctl --user daemon-reload",
@@ -809,7 +885,6 @@ fn the_unit_leaves_other_processes_alone() {
     assert_eq!(mode & 0o777, 0o700);
 
     // One that the service did not start is left running.
-    start(&fx);
     fs::remove_file(fx.dir.join("calls")).unwrap();
     let report = fx.json(&["web", "install", "--service"]);
     assert!(
@@ -854,6 +929,11 @@ fn stopping_the_unit_does_not_end_the_server() {
         format!("--unit={unit}"),
         "-p".to_owned(),
         "KillMode=process".to_owned(),
+        // As the installed unit: started means ready.
+        "-p".to_owned(),
+        "Type=notify".to_owned(),
+        "-p".to_owned(),
+        "TimeoutStartSec=20".to_owned(),
     ];
     for (name, dir) in [
         ("HOME", "home"),
@@ -890,6 +970,9 @@ fn stopping_the_unit_does_not_end_the_server() {
     page.say(&json!({"t": "start"}));
     page.server_is(true);
     let pid = fx.json(&["server", "status"])["pid"].clone();
+    // The socket that says "ready" is the unit's alone.
+    let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+    assert!(!String::from_utf8_lossy(&environ).contains("NOTIFY_SOCKET"));
     let stopped = manager("systemctl", &["--user", "stop", &unit]);
     assert!(stopped.status.success(), "{stopped:?}");
     page.closed();

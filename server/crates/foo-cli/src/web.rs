@@ -3,8 +3,10 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -31,15 +33,42 @@ fn dirs() -> io::Result<Dirs> {
     })
 }
 
+/// Tells a service manager that waits for it (`Type=notify`) that this is
+/// ready. Its socket is not passed on to what is started here.
+fn ready_notice() -> impl FnOnce() {
+    let to = std::env::var_os("NOTIFY_SOCKET");
+    // SAFETY: the process has one thread here.
+    unsafe { std::env::remove_var("NOTIFY_SOCKET") };
+    move || {
+        let Some(to) = to else { return };
+        // A leading `@` names a socket that has no file.
+        let address = match to.as_bytes().strip_prefix(b"@") {
+            Some(name) => SocketAddr::from_abstract_name(name),
+            None => SocketAddr::from_pathname(&to),
+        };
+        let sent =
+            address.and_then(|address| UnixDatagram::unbound()?.send_to_addr(b"READY=1", &address));
+        if let Err(e) = sent {
+            eprintln!("foo web: cannot say that it is ready: {e}");
+        }
+    }
+}
+
 /// `foo web run`: `foo web` itself.
 pub fn run(report: bool) -> ExitCode {
+    let ready = ready_notice();
     let tell = daemon::teller(report);
     let loaded = dirs().map_err(|e| e.to_string()).and_then(|dirs| {
         let config = Config::load(&dirs.config.join("config.toml"))?;
         Ok((config, dirs))
     });
     match loaded {
-        Ok((config, dirs)) => foo_web::serve(config, dirs, |ready| tell(ready.map(drop))),
+        Ok((config, dirs)) => foo_web::serve(config, dirs, |started| {
+            if started.is_ok() {
+                ready();
+            }
+            tell(started.map(drop))
+        }),
         Err(e) => {
             tell(Err(e));
             ExitCode::FAILURE
@@ -84,6 +113,21 @@ fn ask(mut stream: &UnixStream, request: &Request) -> io::Result<Value> {
         Some(e) => Err(io::Error::other(shown(e))),
         None => Ok(reply),
     }
+}
+
+/// Whether a `foo web` answers on its control socket.
+pub fn answers() -> bool {
+    find()
+        .ok()
+        .flatten()
+        .is_some_and(|(stream, _)| ask(&stream, &Request::Status).is_ok())
+}
+
+/// What keeps `foo web` from reading its settings, if anything does.
+pub fn config_error() -> Option<String> {
+    let dirs = dirs().ok()?;
+    let config = Config::load(&dirs.config.join("config.toml"));
+    config.and_then(|c| c.access().map(drop)).err()
 }
 
 fn running() -> Result<(UnixStream, i32), Failure> {

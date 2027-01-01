@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use foo_server::paths;
 use serde_json::{Value, json};
@@ -93,17 +93,72 @@ fn unit(what: What, binary: &Path) -> String {
         .to_string_lossy()
         .replace('%', "%%")
         .replace('"', "\\\"");
-    let (description, command) = match what {
-        What::Server => ("Foo terminal server", "server run"),
-        What::Web => ("Foo in the browser", "web run"),
+    // `foo web` says when it is ready, and is tried for as long as it takes: an
+    // address to listen on may come up late at boot.
+    let (description, command, limit, ready) = match what {
+        What::Server => ("Foo terminal server", "server run", "", ""),
+        What::Web => (
+            "Foo in the browser",
+            "web run",
+            "StartLimitIntervalSec=0\n",
+            "Type=notify\nRestartSec=5\n",
+        ),
     };
     // KillMode=process: a restart must end the one process alone, never the
     // programs in panes, or the server that `foo web` started.
     format!(
-        "[Unit]\nDescription={description}\n\n\
-         [Service]\nExecStart=\"{path}\" {command}\nRestart=on-failure\nKillMode=process\n\n\
+        "[Unit]\nDescription={description}\n{limit}\n\
+         [Service]\n{ready}ExecStart=\"{path}\" {command}\nRestart=on-failure\nKillMode=process\n\n\
          [Install]\nWantedBy=default.target\n"
     )
+}
+
+/// Restarts the unit of `foo web` and sees that it answers; if not, why.
+fn start_web(name: &str) -> Result<(), String> {
+    // Returns once the service is ready, or has failed to start.
+    let restarted = restart(name);
+    if web::answers() {
+        return Ok(());
+    }
+    Err(web::config_error().unwrap_or_else(|| match restarted {
+        Ok(()) => "no answer from it".into(),
+        Err(e) => logged_error(name).unwrap_or(e),
+    }))
+}
+
+/// `systemctl --user restart`, given up on after a deadline.
+fn restart(name: &str) -> Result<(), String> {
+    let failed = |e: io::Error| format!("`systemctl --user restart {name}` failed: {e}");
+    let mut child = Command::new("systemctl")
+        .args(["--user", "restart", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    if !daemon::exited(&daemon::watch(child.id() as i32).map_err(failed)?) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("it was not ready in time".into());
+    }
+    let out = child.wait_with_output().map_err(failed)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(failed(io::Error::other(
+        String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+    )))
+}
+
+/// The last error the unit wrote to the journal.
+fn logged_error(name: &str) -> Option<String> {
+    let out = Command::new("journalctl")
+        .args(["--user", "--unit", name, "--lines=10", "--output=cat"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let error = text.lines().rev().find_map(|l| l.strip_prefix("error: "))?;
+    Some(crate::commands::shown(error))
 }
 
 /// Whether what the service would run is already running, and not as it.
@@ -173,9 +228,11 @@ pub fn install(what: What, service: bool) -> io::Result<Report> {
                 try_run(&["systemctl", "--user", "start", name]);
             }
             // Not only started: a new binary has to take effect.
-            (false, What::Web) => {
-                try_run(&["systemctl", "--user", "restart", name]);
-            }
+            (false, What::Web) => start_web(name).map_err(|why| {
+                io::Error::other(format!(
+                    "foo web did not start: {why}\nSee `systemctl --user status foo-web`."
+                ))
+            })?,
         }
     }
     let paths: Vec<String> = done.iter().map(|d| d.display().to_string()).collect();
@@ -212,6 +269,10 @@ pub fn uninstall() -> io::Result<Report> {
     }
     if reload {
         warnings.extend(run(&["systemctl", "--user", "daemon-reload"]).err());
+    }
+    // One started without the service: its unit being stopped leaves it.
+    if web::find().is_ok_and(|found| found.is_some()) {
+        warnings.push("foo web is still running, and still serves its page".into());
     }
     if p.linger_marker.exists() {
         let runtime = paths::runtime_dir()?;
