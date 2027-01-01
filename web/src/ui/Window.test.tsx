@@ -22,6 +22,7 @@ function fake(...panes: PaneInfo[]) {
     serverUp: signal(true),
     host: signal({ name: "atlas", user: "ann" }),
     error: signal(""),
+    outdated: signal(false),
     logout: vi.fn(),
   };
   const sessions = {
@@ -55,6 +56,16 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal ??= function () {};
 });
 afterEach(() => act(() => render(null, document.body)));
+
+it("says how to mend a server too far from the page in version", () => {
+  const { link, draw } = fake();
+  link.outdated.value = true;
+  draw();
+  expect($("main [role=alert]").textContent).toBe(
+    "This page and the Foo server on the host are too far apart in version. " +
+      "Restart the server with foo server stop and foo server start. The programs in your sessions keep running.",
+  );
+});
 
 it("titles are shown as text", () => {
   const { draw } = fake(pane(1, { title: HOSTILE, cwd: HOSTILE }));
@@ -272,6 +283,8 @@ it("keeps a typed-into field when a new connection no longer lists its session",
     serverUp: signal(true),
     host: signal({ name: "atlas", user: "ann" }),
     error: signal(""),
+    typing: signal(false),
+    outdated: signal(false),
     startServer: vi.fn(),
     logout: vi.fn(),
   };

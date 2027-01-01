@@ -34,6 +34,7 @@ function setup() {
     serverUp: signal(true),
     state: signal<LinkState>("online"),
     error: signal(""),
+    typing: signal(false),
     startServer: vi.fn(),
   };
   stops.push(sessions.follow(link));
@@ -338,4 +339,31 @@ it("gives it the keyboard after the person ends the shown session, or picks anot
   sessions.keyboard = false;
   sessions.show(3);
   expect(sessions.keyboard).toBe(true);
+});
+
+it("says what went wrong with no request waiting for it", async () => {
+  const { sessions, server, link, list } = setup();
+  list(1, 2);
+  await live(sessions, server);
+  const said = (code: string) => {
+    server.say({ case: "error", value: { code, message: "pane 1" } });
+    return link.error.value;
+  };
+  expect(said("screen_reset")).toBe("");
+  expect(said("input_dropped")).toBe("Some input was lost.");
+  expect(said("screen_disabled")).toBe("This screen may not survive a reload.");
+  // It was about the session then shown.
+  sessions.show(2);
+  expect(link.error.value).toBe("");
+});
+
+it("tells the link while a password field is open", async () => {
+  const { sessions, server, link, list } = setup();
+  list(1);
+  const { stream } = await live(sessions, server);
+  expect(link.typing.value).toBe(false);
+  stream.field.value = true;
+  expect(link.typing.value).toBe(true);
+  sessions.close(stream);
+  expect(link.typing.value).toBe(false);
 });

@@ -10,8 +10,17 @@ import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 /** Hidden this long, the page stops streaming; away this long, another may have taken over. */
 const AWAY_MS = 10_000;
 const SHOWN = "foo.shown";
+/**
+ * What the server says unasked that the person should know. A `screen_reset`
+ * needs nothing: the screen goes on by itself.
+ */
+const NOTICES: Record<string, string> = {
+  input_dropped: "Some input was lost.",
+  // No screen is kept for now, so there may be none to restore from.
+  screen_disabled: "This screen may not survive a reload.",
+};
 
-export type Followed = Pick<Link, "client" | "serverUp" | "state" | "error" | "startServer">;
+export type Followed = Pick<Link, "client" | "serverUp" | "state" | "error" | "startServer" | "typing">;
 
 export class Sessions {
   readonly list = signal<PaneInfo[]>([]);
@@ -27,6 +36,10 @@ export class Sessions {
     snapshot: (pane, bytes) => this.of(pane)?.snapshot(bytes),
     // Permissions come later: until then, no program gets anything.
     policy: (id) => this.client?.reply(id, false),
+    error: ({ code }) => {
+      const notice = NOTICES[code];
+      if (notice && this.link) this.link.error.value = notice;
+    },
   };
 
   /** Whether the shown pane's terminal takes the keyboard as it appears. */
@@ -34,7 +47,13 @@ export class Sessions {
 
   private link?: Followed;
   private client?: FooClient;
-  private stream?: PaneStream;
+  private readonly opened = signal<PaneStream | undefined>(undefined);
+  private get stream(): PaneStream | undefined {
+    return this.opened.peek();
+  }
+  private set stream(stream: PaneStream | undefined) {
+    this.opened.value = stream;
+  }
   /** The session the person last ended. */
   private killed = 0;
   /** A session asked for while there was no server. */
@@ -68,6 +87,7 @@ export class Sessions {
         if (state !== "online") this.wanted = false;
         if (state === "login" || state === "other-host") untracked(() => this.clear());
       }),
+      effect(() => void (link.typing.value = !!this.opened.value?.field.value)),
       // The server would not start.
       effect(() => void (link.error.value && (this.wanted = false))),
     ];
@@ -98,6 +118,8 @@ export class Sessions {
     this.keyboard = keyboard;
     this.shown.value = pane;
     this.gone.value = undefined;
+    // A notice was about the session then shown.
+    if (Object.values(NOTICES).includes(this.link?.error.value ?? "")) this.unsaid();
     try {
       localStorage.setItem(SHOWN, String(pane));
     } catch {

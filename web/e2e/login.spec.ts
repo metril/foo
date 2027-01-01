@@ -1,6 +1,6 @@
 // Logging in: links, passwords, logging out, and who is refused.
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer as createTcpServer, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import type { Page } from "@playwright/test";
 import { expect, type Faults, type Host, logIn, shell, Term, test, watch } from "./fixture.ts";
@@ -80,6 +80,26 @@ test("logging out from the page forgets the key", async ({ page, host, faults })
   await expect(loginCard(page)).toBeVisible();
   await page.reload();
   await expect(loginCard(page)).toBeVisible();
+});
+
+test("logging out with the host out of reach forgets the key", async ({ page, host, faults }) => {
+  await logIn(page, faults, await host.web());
+  await host.run(["web", "stop"]);
+  // Takes connections and never answers, so that the page stays connecting.
+  const deaf = createTcpServer();
+  const held: Socket[] = [];
+  const connected = new Promise<void>((done) => deaf.on("connection", (socket) => (held.push(socket), done())));
+  await new Promise<void>((done) => deaf.listen(Number(host.port), "127.0.0.1", done));
+  await connected;
+  await page.locator(".sidebar .host").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Log out" }).click();
+  await expect(page.getByRole("alert")).toContainText("The host was not reached");
+  held.forEach((socket) => socket.destroy());
+  await new Promise((done) => deaf.close(done));
+  await host.web();
+  await page.reload();
+  await expect(loginCard(page)).toBeVisible();
+  await expect(page.locator(".sidebar")).toHaveCount(0);
 });
 
 test("a password logs in, and a wrong one says so", async ({ page, host, faults }) => {

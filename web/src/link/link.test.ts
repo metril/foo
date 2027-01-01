@@ -20,7 +20,11 @@ class Socket {
   constructor(readonly url: string) {
     Socket.all.push(this);
   }
+  static readonly OPEN = 1;
+  readyState = 0;
   send(data: string | Uint8Array) {
+    // As a browser does.
+    if (this.readyState === 0) throw new Error("InvalidStateError");
     this.sent.push(data);
   }
   close() {
@@ -28,6 +32,7 @@ class Socket {
   }
   // The host's side.
   say(message: object) {
+    this.readyState = Socket.OPEN;
     this.onmessage?.({ data: JSON.stringify(message) });
   }
   drop(code = 1006) {
@@ -147,7 +152,7 @@ it("logs in with a code, then with the key", async () => {
 
   Socket.last.in();
   expect(link.state.value).toBe("online");
-  expect(link.host.value).toEqual({ name: "atlas", user: "ann" });
+  expect(link.host.value).toEqual({ name: "atlas", user: "ann", login: "ann@atlas (Foo login)" });
   expect(JSON.stringify([...(localStorage as unknown as Store).map])).not.toContain("abc");
 
   Socket.last.drop();
@@ -404,6 +409,93 @@ it("logs out, forgetting the key", async () => {
   expect(socket.closed).toBe(true);
   expect(link.state.value).toBe("login");
   await keyGone("host-a");
+});
+
+it.each([
+  ["while connecting again", async () => void (await vi.advanceTimersByTimeAsync(0))],
+  ["while out of reach", async () => {}],
+])("logs out %s, and says the host was not told", async (_, then) => {
+  const link = await online();
+  Socket.last.drop();
+  await then();
+  const socket = Socket.last;
+  link.logout();
+  expect(link.state.value).toBe("login");
+  expect(socket.closed).toBe(true);
+  expect(link.error.value).toBe(
+    "Logged out here. The host was not reached, so it still lists this browser. " +
+      "To remove it there, run `foo web logout` to find its ID, then `foo web logout ID`.",
+  );
+  await keyGone("host-a");
+  const opened = Socket.all.length;
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  show("visible");
+  dispatchEvent(new Event("online"));
+  expect(Socket.all).toHaveLength(opened);
+});
+
+it("does not reload for a newer host while a password field is open", async () => {
+  const link = await online();
+  link.typing.value = true;
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.in("newer");
+  expect(address.reload).not.toHaveBeenCalled();
+  expect(link.state.value).toBe("online");
+  link.typing.value = false;
+  expect(address.reload).toHaveBeenCalledOnce();
+  link.typing.value = true;
+  link.typing.value = false;
+  expect(address.reload).toHaveBeenCalledOnce();
+});
+
+it("says that a typed password was dropped with its connection", async () => {
+  const link = start();
+  link.login("right one");
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  Socket.last.drop();
+  expect(link.state.value).toBe("login");
+  expect(link.busy.value).toBe(false);
+  expect(link.error.value).toBe("The connection was interrupted. Try again.");
+  const opened = Socket.all.length;
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(Socket.all).toHaveLength(opened);
+});
+
+it("says so when the server speaks no version of this page's", async () => {
+  const link = await online();
+  const socket = Socket.last;
+  const answer = (version: number) => {
+    let id = 0;
+    new FrameReader((_, __, payload) => (id = fromBinary(ClientMessageSchema, payload).id)).push(socket.sent.at(-1) as Uint8Array);
+    const reply = create(ServerMessageSchema, { id, body: { case: "helloReply", value: { version } } });
+    socket.onmessage!({ data: new Uint8Array(encodeFrame(1, 0, toBinary(ServerMessageSchema, reply))).buffer });
+  };
+  socket.say({ t: "server", up: true });
+  answer(0);
+  await until(() => link.outdated.value);
+  expect(link.client.value).toBeUndefined();
+  // It closes then: what was said stays until a server is greeted.
+  socket.say({ t: "server", up: false });
+  expect(link.outdated.value).toBe(true);
+  socket.say({ t: "server", up: true });
+  answer(2);
+  await until(() => link.client.value);
+  expect(link.outdated.value).toBe(false);
+});
+
+it("names the Foo login the same on every visit", async () => {
+  const link = start();
+  link.login("right one");
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  Socket.last.in();
+  expect(link.host.value?.login).toBe("Foo login");
+  const again = start();
+  expect(again.host.value?.login).toBe("Foo login");
 });
 
 it("reloads once for a newer host, not for ever", async () => {

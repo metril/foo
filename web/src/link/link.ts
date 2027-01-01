@@ -2,7 +2,7 @@
 // for each stream to `foo server`. Nothing here polls: it waits for events, and
 // for one deadline at a time.
 import { create } from "@bufbuild/protobuf";
-import { signal } from "@preact/signals";
+import { effect, signal, untracked } from "@preact/signals";
 import { HelloSchema, ListSchema } from "../gen/foo_pb.ts";
 import { type ClientEvents, FooClient } from "../wire/client.ts";
 import { createKey, forgetKey, loadKey, type LoginKey, StorageError } from "./keys.ts";
@@ -14,7 +14,16 @@ export type LinkState = "connecting" | "login" | "other-host" | "online" | "offl
 export interface HostName {
   name: string;
   user: string;
+  /** The user name the login form is saved under; see `loginName`. */
+  login?: string;
 }
+
+/**
+ * The login form's user name: a password manager keeps it apart from the one at
+ * a prompt, which has the same origin. It is never sent.
+ */
+export const loginName = (host: HostName | undefined) =>
+  host ? (host.login ?? `${host.user}@${host.name} (Foo login)`) : "Foo login";
 
 /** From opening a socket until it is logged in. The host allows 10 s. */
 const LOGIN_MS = 15_000;
@@ -29,6 +38,12 @@ const AWAY_MS = 30_000;
 const SLOW_MS = 3_000;
 /** For the host to say anything once asked. */
 const ANSWER_MS = 5_000;
+
+const INTERRUPTED = "The connection was interrupted. Try again.";
+const TOO_MANY = "This host has too many pages open. Close one and try again.";
+const NOT_TOLD =
+  "Logged out here. The host was not reached, so it still lists this browser. " +
+  "To remove it there, run `foo web logout` to find its ID, then `foo web logout ID`.";
 
 /** The ID of the host last logged in to at this address. */
 const LAST_HOST = "foo.host";
@@ -66,6 +81,12 @@ export class Link {
   /** A password is being tried, or may not be yet. */
   readonly busy = signal(false);
   readonly error = signal("");
+  /** The server and this page share no protocol version. */
+  readonly outdated = signal(false);
+  /** A password field is open, which a reload would close under the person's hands. */
+  readonly typing = signal(false);
+  /** The version of a host that serves another page than this one. */
+  private readonly newer = signal("");
 
   private socket?: WebSocket;
   /** The client of the current stream, greeted or not. */
@@ -91,7 +112,12 @@ export class Link {
   constructor(
     private readonly events: ClientEvents = {},
     private readonly version: string = __VERSION__,
-  ) {}
+  ) {
+    effect(() => {
+      const newer = this.newer.value;
+      if (newer && !this.typing.value) untracked(() => this.reload(newer));
+    });
+  }
 
   start(): void {
     this.takeCode();
@@ -145,9 +171,13 @@ export class Link {
   }
 
   logout(): void {
-    this.say({ t: "logout" });
+    // Only a logged-in connection can be told.
+    const told = this.onlineSince !== undefined && this.socket?.readyState === WebSocket.OPEN;
+    if (told) this.say({ t: "logout" });
     this.drop();
-    this.state.value = "login";
+    this.credential = undefined;
+    this.busy.value = false;
+    this.toLogin(told ? "" : NOT_TOLD);
     forgetKey(this.hostId, this.keyId).catch(() => this.blocked());
   }
 
@@ -187,17 +217,14 @@ export class Link {
     this.onlineSince = undefined;
     this.endStream();
     this.serverUp.value = false;
+    this.outdated.value = false;
   }
 
   private lost(code?: number): void {
     if (this.onlineSince !== undefined && Date.now() - this.onlineSince >= SETTLED_MS) this.attempts = 0;
     this.drop();
     // A password is not kept to be tried again on its own.
-    if (this.dropPassword() && code === FULL) {
-      this.error.value = "This host has too many pages open. Close one and try again.";
-      this.state.value = "login";
-      return;
-    }
+    if (this.dropPassword()) return this.toLogin(code === FULL ? TOO_MANY : INTERRUPTED);
     this.state.value = "offline";
     // A hidden page waits until it is shown.
     if (document.hidden) return;
@@ -215,6 +242,22 @@ export class Link {
     return true;
   }
 
+  private toLogin(why: string): void {
+    this.error.value = why;
+    this.state.value = "login";
+  }
+
+  /** Loads the host's page, once for each of its versions. */
+  private reload(version: string): void {
+    try {
+      if (storage(() => sessionStorage.getItem(RELOADED)) === version) return;
+      storage(() => sessionStorage.setItem(RELOADED, version));
+    } catch {
+      return this.blocked();
+    }
+    location.reload();
+  }
+
   private blocked(): void {
     this.drop();
     this.dropPassword();
@@ -230,8 +273,7 @@ export class Link {
       // A password is not sent again unless the person does it.
       if (!this.dropPassword()) return this.connect();
       this.drop();
-      this.error.value = "The connection was interrupted. Try again.";
-      this.state.value = "login";
+      this.toLogin(INTERRUPTED);
     } else if (doubt) {
       this.check();
     } else if (!this.serverUp.value) {
@@ -260,7 +302,7 @@ export class Link {
   }
 
   private say(message: object): void {
-    this.socket?.send(JSON.stringify(message));
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
 
   /** Everything the host sends: nothing that goes wrong with it goes unhandled. */
@@ -283,20 +325,20 @@ export class Link {
         return this.challenge(socket, message);
       case "in": {
         clearTimeout(this.deadline);
+        const { name, user } = message;
+        // Kept as first saved: by the form, before this host had a name here.
+        const unnamed = this.credential?.password !== undefined && !this.host.value;
+        const login = remembered(this.hostId)?.login ?? loginName(unnamed ? undefined : { name, user });
         this.credential = undefined;
         this.busy.value = false;
         this.error.value = "";
-        const host = { name: message.name, user: message.user };
+        const host = { name, user, login };
         write(LAST_HOST, this.hostId);
         write(`${LAST_HOST}.${this.hostId}`, JSON.stringify(host));
         this.host.value = host;
         this.onlineSince = Date.now();
         this.state.value = "online";
-        // The host serves a newer page than this one: once for each.
-        if (message.version !== this.version && storage(() => sessionStorage.getItem(RELOADED)) !== message.version) {
-          storage(() => sessionStorage.setItem(RELOADED, message.version));
-          location.reload();
-        }
+        if (message.version !== this.version) this.newer.value = message.version;
         return;
       }
       case "out":
@@ -368,7 +410,10 @@ export class Link {
     const hello = create(HelloSchema, { minVersion: 1, maxVersion: 2, clientId: "foo-web", compression: true });
     client.request({ case: "hello", value: hello }).then(
       () => {
-        if (this.stream === client && client.version) this.client.value = client;
+        if (this.stream !== client) return;
+        // Version 0: none in common, and the server closes.
+        this.outdated.value = !client.version;
+        if (client.version) this.client.value = client;
       },
       // The stream ended first.
       () => {},

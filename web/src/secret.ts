@@ -232,6 +232,7 @@ export class SecretPrompt {
 
   private to(state: State): void {
     this.state = state;
+    this.pane.field.value = state !== "closed";
     this.pane.holding = state === "over";
     if (state === "closed") this.open.value = undefined;
     else if (state === "asking") this.open.value = "checked";

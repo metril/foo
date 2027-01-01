@@ -1,5 +1,5 @@
 // What a page that is not logged in shows.
-import type { Link } from "../link/link.ts";
+import { type Link, loginName } from "../link/link.ts";
 import { Icon } from "./icons.tsx";
 
 export function Login({ link }: { link: Link }) {
@@ -37,7 +37,7 @@ export function Login({ link }: { link: Link }) {
             <form method="dialog" onSubmit={submit}>
               <label>
                 User name
-                <input name="username" autocomplete="username" defaultValue={host ? `${host.user}@${host.name}` : "foo"} />
+                <input name="username" autocomplete="username" defaultValue={loginName(host)} />
               </label>
               <label>
                 Password

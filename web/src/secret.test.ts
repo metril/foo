@@ -539,3 +539,16 @@ it.each([
   lose(s);
   expect([s.prompt.note.value, field.text]).toEqual([why, ""]);
 });
+
+it("marks its pane while the field is open", async () => {
+  const { pane, prompt, asks } = await shown();
+  expect(pane.field.value).toBe(false);
+  asks(true);
+  expect(pane.field.value).toBe(true);
+  prompt.cancel();
+  expect(pane.field.value).toBe(false);
+  prompt.openByHand();
+  expect(pane.field.value).toBe(true);
+  prompt.dispose();
+  expect(pane.field.value).toBe(false);
+});

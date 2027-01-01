@@ -44,7 +44,15 @@ export function Window({ link, sessions, terminals }: { link: Link; sessions: Se
   return (
     <div class="window">
       <SessionList link={link} sessions={sessions} />
-      <main>{info && <PaneCard key={info.pane} info={info} host={host} sessions={sessions} terminals={terminals} />}</main>
+      <main>
+        {link.outdated.value && (
+          <p class="card error" role="alert">
+            This page and the Foo server on the host are too far apart in version. Restart the server with{" "}
+            <code>foo server stop</code> and <code>foo server start</code>. The programs in your sessions keep running.
+          </p>
+        )}
+        {info && <PaneCard key={info.pane} info={info} host={host} sessions={sessions} terminals={terminals} />}
+      </main>
     </div>
   );
 }
