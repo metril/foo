@@ -224,7 +224,6 @@ fn start() -> io::Result<Holder> {
         pidfd: Some(pidfd),
         input: Vec::new(),
         input_sent: 0,
-        uncounted: 0,
         asking: false,
         look_at: None,
         pending: None,
@@ -265,8 +264,6 @@ struct Holder {
     pidfd: Option<OwnedFd>,
     input: Vec<u8>,
     input_sent: usize,
-    /// Bytes at the front of the queue that Taken must not count.
-    uncounted: usize,
     /// Whether a password was being asked for at the last look.
     asking: bool,
     look_at: Option<Instant>,
@@ -361,7 +358,9 @@ impl Holder {
     fn serve(&mut self) {
         loop {
             let now = Instant::now();
-            if self.look_at.is_some_and(|t| now >= t) {
+            // With the ring full, output is not being read, and the program may
+            // be in the middle of it.
+            if self.look_at.is_some_and(|t| now >= t) && self.room() > 0 {
                 self.look_at = None;
                 self.look_and_tell();
             }
@@ -375,7 +374,12 @@ impl Holder {
             if self.acknowledged || expired {
                 return;
             }
+            let full = self.room() == 0;
             let ready = self.wait(now);
+            // Whatever made room, the output that was held back is read first.
+            if full && self.look_at.is_some() {
+                self.look_soon();
+            }
             for (source, events) in ready.into_iter().flatten() {
                 let readable = events.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR);
                 match source {
@@ -445,7 +449,7 @@ impl Holder {
         let drain = self.drain.as_ref().filter(|_| self.master.is_some());
         let deadline = [
             self.stalled_until,
-            self.look_at,
+            self.look_at.filter(|_| room > 0),
             self.ending.as_ref().map(|e| e.kill_at),
             self.leave_at
                 .filter(|_| self.master.is_none() && self.ending.is_none()),
@@ -529,10 +533,8 @@ impl Holder {
     /// Removes input from the queue and tells the server there is room.
     fn take_input(&mut self, n: usize) {
         self.input_sent += n;
-        let uncounted = n.min(self.uncounted);
-        self.uncounted -= uncounted;
         if let Some(server) = &mut self.server {
-            server.taken += n - uncounted;
+            server.taken += n;
         }
     }
 
@@ -556,25 +558,17 @@ impl Holder {
         }
     }
 
-    /// Writes a password and the Return that ends it, if the queue is empty.
-    /// What the terminal does not take at once is queued as uncounted input.
+    /// Writes a password and the Return that ends it, and returns whether all
+    /// of it went at once. The rest of a short write is dropped, because a
+    /// secret is never queued.
     fn write_secret(&mut self, value: &[u8]) -> bool {
         let Some(master) = &self.master else {
             return false;
         };
         let parts = [IoSlice::new(value), IoSlice::new(b"\r")];
-        let n = match rustix::io::writev(master, &parts) {
-            Ok(n) => n,
-            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => 0,
-            Err(_) => return false,
-        };
-        if n <= value.len() {
-            self.input.extend_from_slice(&value[n..]);
-            self.input.push(b'\r');
-            self.uncounted = self.input.len();
-        }
+        let result = rustix::io::retry_on_intr(|| rustix::io::writev(master, &parts));
         self.look_soon();
-        true
+        line_written(result, value.len() + 1)
     }
 
     fn reap(&mut self) {
@@ -668,7 +662,6 @@ impl Holder {
         // What an earlier server queued and the program has not taken.
         self.input = Vec::new();
         self.input_sent = 0;
-        self.uncounted = 0;
         self.wait_for_server = true;
         self.stalled_until = None;
         self.handle_requests();
@@ -812,6 +805,11 @@ impl Holder {
     }
 }
 
+/// A secret counts as written only when its whole line of `len` bytes was.
+fn line_written(result: rustix::io::Result<usize>, len: usize) -> bool {
+    result == Ok(len)
+}
+
 /// Only the user who owns the holder may talk to it.
 fn peer_allowed(peer: u32, me: u32) -> bool {
     peer == me
@@ -819,6 +817,17 @@ fn peer_allowed(peer: u32, me: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rustix::io::Errno;
+
+    #[test]
+    fn only_a_whole_line_counts_as_written() {
+        assert!(super::line_written(Ok(8), 8));
+        assert!(!super::line_written(Ok(7), 8));
+        assert!(!super::line_written(Ok(0), 8));
+        assert!(!super::line_written(Err(Errno::AGAIN), 8));
+        assert!(!super::line_written(Err(Errno::IO), 8));
+    }
+
     #[test]
     fn only_the_same_user_is_allowed() {
         assert!(super::peer_allowed(1000, 1000));

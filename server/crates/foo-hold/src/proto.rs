@@ -63,7 +63,9 @@
 //!
 //! WriteSecret looks again, and writes the bytes and a carriage return only if
 //! the answer is yes and no input is queued. It is not counted by Taken, and is
-//! answered with SecretResult.
+//! answered with SecretResult. The secret is never queued: if the terminal does
+//! not take all of it at once the rest is dropped and the answer is no, which
+//! in that case alone can leave part of a line in the terminal.
 //!
 //! # Terminate
 //!
@@ -73,6 +75,8 @@
 //! SIGKILL. So `nohup`ed processes survive, and processes that left the session
 //! (`setsid`, daemons) are never signalled. Exited follows once the program has
 //! ended and this is over.
+
+use std::fmt;
 
 /// The newest version this build speaks.
 pub const VERSION: u16 = 2;
@@ -116,7 +120,7 @@ pub struct Hello {
 }
 
 /// A message from the server.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Request<'a> {
     Hello { min: u16, max: u16 },
     Read { from_seq: u64 },
@@ -127,6 +131,23 @@ pub enum Request<'a> {
     Ping,
     Terminate,
     WriteSecret(&'a [u8]),
+}
+
+/// By hand, so that a secret cannot reach a log.
+impl fmt::Debug for Request<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Request::Hello { min, max } => write!(f, "Hello {{ min: {min}, max: {max} }}"),
+            Request::Read { from_seq } => write!(f, "Read {{ from_seq: {from_seq} }}"),
+            Request::Write(bytes) => f.debug_tuple("Write").field(bytes).finish(),
+            Request::Resize(size) => f.debug_tuple("Resize").field(size).finish(),
+            Request::Signal(signal) => f.debug_tuple("Signal").field(signal).finish(),
+            Request::AckExit => f.write_str("AckExit"),
+            Request::Ping => f.write_str("Ping"),
+            Request::Terminate => f.write_str("Terminate"),
+            Request::WriteSecret(_) => f.write_str("WriteSecret(..)"),
+        }
+    }
 }
 
 /// A message from the holder.
@@ -368,4 +389,15 @@ pub fn decode_reply(body: &[u8]) -> Option<Reply<'_>> {
         _ => return None,
     };
     f.0.is_empty().then_some(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Request;
+
+    #[test]
+    fn debug_never_shows_a_secret() {
+        let shown = format!("{:?}", Request::WriteSecret(b"hunter2"));
+        assert_eq!(shown, "WriteSecret(..)");
+    }
 }

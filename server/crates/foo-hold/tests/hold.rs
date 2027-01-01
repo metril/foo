@@ -866,13 +866,61 @@ fn shells_and_full_screen_programs_are_not_prompts() {
 #[test]
 fn nothing_is_looked_at_while_output_flows() {
     let fx = Fixture::new();
+    // One process makes both changes of mode and the output between them, so
+    // nothing has to be started while the terminal is quiet and not echoing.
     let (mut c, mut seen) = gated(
         &fx,
-        "stty -echo; yes | head -c 5000000; stty echo; echo end; sleep 0.3; echo fin; \
-         exec sleep 30",
+        "exec python3 -c 'import termios, sys, time
+old = termios.tcgetattr(0)
+new = old[:]
+new[3] &= ~termios.ECHO
+out = (\"y\\n\" * 2500000).encode()
+termios.tcsetattr(0, termios.TCSANOW, new)
+sys.stdout.buffer.write(out)
+sys.stdout.flush()
+termios.tcsetattr(0, termios.TCSANOW, old)
+time.sleep(0.3)
+print(\"fin\", flush=True)
+time.sleep(30)'",
     );
     follow(&mut c, &mut seen, |s| s.data.ends_with(b"fin\r\n"));
     assert_eq!(seen.secrets, [] as [bool; 0]);
+}
+
+#[test]
+fn nothing_is_looked_at_while_output_waits_for_the_server() {
+    let fx = Fixture::new();
+    let len = 16 * MIB;
+    let restored = fx.path("restored");
+    let (mut c, _) = gated(
+        &fx,
+        &format!(
+            "exec python3 -c 'import termios, sys, time
+old = termios.tcgetattr(0)
+new = old[:]
+new[1] &= ~termios.OPOST
+new[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, new)
+sys.stdout.buffer.write(bytes({len}))
+sys.stdout.flush()
+termios.tcsetattr(0, termios.TCSANOW, old)
+open(\"{}\", \"w\")
+time.sleep(30)'",
+            restored.display()
+        ),
+    );
+    // Not reading: the ring fills and the program is held up mid-output, for
+    // far longer than the quiet a look waits for.
+    wait_file(&restored);
+    let (mut end, mut gaps) = (0, 0);
+    while end < len {
+        match c.next_event().unwrap() {
+            Event::Data { seq, bytes } => end = seq + bytes.len() as u64,
+            Event::Gone { .. } => gaps += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(gaps > 0, "the program was never held up");
 }
 
 #[test]
