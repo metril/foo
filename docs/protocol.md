@@ -204,7 +204,8 @@ until something is known. Nothing is read from the screen, and times are the
 host's clock in Unix milliseconds.
 
 - `command` is the latest between OSC 133 marks: `C` opens it, and `D`, or else
-  the next `A`, ends it. `number` counts them from 1. Absent without shell
+  the next `A`, ends it. `number` changes with each new command seen (several
+  in one write are seen as one). Absent without shell
   integration. Ending one clears `agent`, `agent_name` and `title_by_program`.
 - `program` is the name of the foreground process group's leader. It is looked
   up when a command starts or ends, the title changes, the screen switches, an

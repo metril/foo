@@ -195,6 +195,50 @@ async fn a_blank_terminal_is_not_on_the_alternate_screen() {
     assert_eq!(next.states, [STATE, blank]);
 }
 
+/// A new server's screen, after `spoil` has had the checkpoint of `first`.
+async fn resumed(first: Pane, spoil: impl FnOnce(Vec<u8>) -> Vec<u8>) -> Pane {
+    let (path, log) = (first.screen_spec_path(), first.log.clone());
+    drop(first);
+    let data = std::fs::read(&path).unwrap();
+    std::fs::write(&path, spoil(data)).unwrap();
+    let mut next = Pane::resume(
+        Spec {
+            checkpoint: path,
+            ..spec()
+        },
+        log,
+    );
+    next.settle().await;
+    next
+}
+
+#[tokio::test]
+async fn an_old_checkpoint_on_the_alternate_screen_says_so() {
+    let mut first = Pane::new(spec());
+    first.feed(b"\x1b[?1049h");
+    first.checkpoint().await.expect("a checkpoint");
+    first.settle().await;
+    // As it was written before the state: without it.
+    let next = resumed(first, |data| [b"FOOC", &data[4..20], &data[29..]].concat()).await;
+    assert!(next.states.last().expect("a state").alternate);
+}
+
+#[tokio::test]
+async fn a_replay_of_a_checkpoint_that_does_not_restore_finds_the_screen() {
+    let mut first = Pane::new(spec());
+    first.settle().await;
+    // Both after the only checkpoint, which the first process took.
+    first.feed(MARKED);
+    first.settle().await;
+    let next = resumed(first, |mut data| {
+        data.truncate(data.len() - 20);
+        data
+    })
+    .await;
+    // Nothing is said of the screen until the replay is where it was.
+    assert_eq!(next.states, [STATE]);
+}
+
 #[tokio::test]
 async fn output_missed_while_down_is_answered_by_the_next_server() {
     let path = checkpoint_path();

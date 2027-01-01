@@ -354,6 +354,7 @@ pub fn spawn(spec: Spec) -> (Screen, mpsc::Receiver<Output>) {
         ck: checkpoint,
         handled,
         state,
+        alternate: state.alternate,
         store,
         spec,
         shared: Arc::clone(&shared),
@@ -503,6 +504,9 @@ struct Supervisor {
     handled: u64,
     /// The pane as of that output.
     state: State,
+    /// Whether the process's terminal is on the alternate screen, which a
+    /// replay may not yet have brought up to `handled`.
+    alternate: bool,
     /// Position of the next byte to send.
     pos: u64,
     size: Size,
@@ -825,7 +829,14 @@ impl Supervisor {
                 if !self.ck.data.is_empty() && body.get(1) != Some(&1) {
                     // The checkpoint does not restore; carry on without it.
                     self.ck.data = Bytes::new();
-                    self.blank();
+                }
+                // The terminal says which screen it restored, if any.
+                self.alternate = body.get(2) == Some(&1);
+                if self.ck.seq >= self.handled {
+                    let state = self.on_screen(self.state);
+                    if self.publish(state) {
+                        self.store.set_handled(self.handled, state);
+                    }
                 }
             }
             Sent::Output { to, .. } => {
@@ -927,13 +938,10 @@ impl Supervisor {
 
     fn done(&mut self, kind: u8, body: &[u8], seq: u64, fresh: bool) -> Option<()> {
         (kind == wire::DONE).then_some(())?;
-        if !fresh {
-            return Some(());
-        }
         let mut f = Fields(body);
         let replies = f.bytes()?;
         let count = f.u32()?;
-        if !replies.is_empty() {
+        if fresh && !replies.is_empty() {
             self.emit(Output::Reply {
                 seq,
                 bytes: replies.to_vec(),
@@ -942,19 +950,20 @@ impl Supervisor {
         let mut state = self.state;
         for _ in 0..count {
             match wire::event(&mut f)? {
+                // A replayed screen is followed too: it may be all there is.
+                Event::AlternateScreen(on) => self.alternate = on,
+                _ if !fresh => {}
                 Event::Command(marks) => state.mark(marks),
-                Event::AlternateScreen(on) => state.alternate = on,
                 event => self.emit(Output::Event { seq, event }),
             }
         }
-        // Events come first: a title is judged by the state before them.
-        let changed = state != self.state;
-        if changed {
-            self.state = state;
-            self.emit(Output::State(state));
+        if seq >= self.handled {
+            state = self.on_screen(state);
         }
-        if !replies.is_empty() || count > 0 {
-            self.store.set_handled(seq, state);
+        // Events come first: a title is judged by the state before them.
+        let changed = self.publish(state);
+        if changed || fresh && (!replies.is_empty() || count > 0) {
+            self.store.set_handled(seq.max(self.handled), state);
         }
         Some(())
     }
@@ -1010,19 +1019,28 @@ impl Supervisor {
         })
     }
 
-    /// The terminal is a new one: back on the main screen.
-    fn blank(&mut self) {
-        if std::mem::take(&mut self.state.alternate) {
-            self.emit(Output::State(self.state));
-            self.store.set_handled(self.handled, self.state);
+    /// `state` on the screen the terminal shows.
+    fn on_screen(&self, state: State) -> State {
+        State {
+            alternate: self.alternate,
+            ..state
         }
+    }
+
+    /// Take `state` as the pane's, and tell the server if it changed.
+    fn publish(&mut self, state: State) -> bool {
+        let changed = state != self.state;
+        if changed {
+            self.state = state;
+            self.emit(Output::State(state));
+        }
+        changed
     }
 
     /// Forget the terminal; carry on with a new one from `seq`.
     fn fresh(&mut self, seq: u64) {
         self.handled = self.handled.max(seq);
         self.resizes.clear();
-        self.blank();
         self.save(Checkpoint {
             seq,
             size: self.size,
@@ -1115,7 +1133,6 @@ impl Supervisor {
         if culprit_was_ready {
             if self.restore_failed {
                 self.ck.data = Bytes::new();
-                self.blank();
             }
             self.restore_failed = true;
         }

@@ -25,7 +25,7 @@ const HEADER: usize = 20 + PASSED + 4;
 /// What a pane is like as of the output handled: unlike an event, never lost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
-    /// How many commands the shell's marks have opened.
+    /// Changes with each new command seen in the shell's marks; 0 before one.
     pub number: u32,
     /// The latest is still open.
     pub open: bool,

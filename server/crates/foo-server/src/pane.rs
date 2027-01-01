@@ -57,6 +57,9 @@ pub struct Pane {
     /// Kinds of screen notice already logged.
     logged: Cell<u8>,
     pub(crate) watch: Watch,
+    /// A title was set while a command was open, by a write whose state has
+    /// yet to arrive.
+    titled: Cell<bool>,
 }
 
 impl Hold {
@@ -248,6 +251,7 @@ impl Pane {
             read_wake: Notify::new(),
             logged: Cell::new(0),
             watch: Watch::default(),
+            titled: Cell::new(false),
         });
         let (read, write) = start.stream.into_split();
         let screen_task = spawn_local(Rc::clone(&pane).follow_screen(outputs));
@@ -614,7 +618,7 @@ impl Pane {
             Some((command, s.full_screen))
         };
         let before = seen().unwrap_or_default();
-        self.fact(Fact::Screen(state));
+        self.fact(Fact::Screen(state, self.titled.take()));
         let after = seen().unwrap_or_default();
         if before != after {
             let started = before.0 != after.0 && self.command_open();
@@ -633,6 +637,7 @@ impl Pane {
                     self.server
                         .broadcast(event(self.id, pb::event::Kind::Title(title)), (self.id, 1));
                 }
+                self.titled.set(ran == Some(true));
                 self.fact(Fact::Title(ran));
                 if changed {
                     self.look_later(Duration::ZERO);

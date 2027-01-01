@@ -298,6 +298,24 @@ fn hostile_text_is_cleaned() {
     assert_eq!((s.agent_name.len(), &s.agent_name[..5]), (256, "a]0;x"));
 }
 
+#[test]
+fn a_title_of_a_command_that_starts_as_another_ends_is_the_programs() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    // One write ends a command, starts the next and sets its title.
+    let pane = c.create(
+        "printf '\\033]133;C\\007'; read x; \
+         printf '\\033]133;D\\007\\033]133;A\\007\\033]133;C\\007\\033]2;program\\007'; exec cat",
+    );
+    status(&mut c, pane, open);
+    c.attach(pane);
+    c.input(pane, b"\n");
+    let s = status(&mut c, pane, |s| {
+        s.command.as_ref().is_some_and(|c| c.number == 2)
+    });
+    assert!(s.title_by_program, "{s:?}");
+}
+
 /// A server killed, with its screens or not, just after a short command ended.
 fn crash_after_a_command(screens_too: bool) {
     let mut fx = Fixture::new();

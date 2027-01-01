@@ -135,7 +135,11 @@ fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
     send(
         socket,
         wire::READY,
-        &[&[u8::from(sandboxed), u8::from(was_restored)]],
+        &[&[
+            u8::from(sandboxed),
+            u8::from(was_restored),
+            u8::from(term.alternate_screen()),
+        ]],
     )?;
 
     let (mut budget, mut window) = (init.cpu, 0);

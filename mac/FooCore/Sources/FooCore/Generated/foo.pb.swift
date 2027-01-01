@@ -1300,7 +1300,7 @@ public nonisolated struct Foo_V1_Command: Sendable {
   /// Clears the value of `exit`. Subsequent reads from it will return its default value.
   public mutating func clearExit() {self._exit = nil}
 
-  /// Which command of the pane this is, from 1.
+  /// Changes with each new command seen; not a count of them.
   public var number: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

@@ -22,7 +22,7 @@ pub const TEXT: u8 = 5;
 /// Payload: `u64` history bytes allowed. Answered by `DONE`.
 pub const LIMIT: u8 = 6;
 
-/// Payload: `u8` sandboxed, `u8` restored.
+/// Payload: `u8` sandboxed, `u8` restored, `u8` on the alternate screen.
 pub const READY: u8 = 0x81;
 pub const DONE: u8 = 0x82;
 /// Payload: `u8` status, then bytes.

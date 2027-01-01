@@ -15,7 +15,8 @@ const NOTIFICATION_STANDS_MS: u64 = 5_000;
 /// Something learnt about a pane.
 pub enum Fact {
     /// The shell's marks and the screen, as they now are.
-    Screen(Screen),
+    /// With whether a title of the same write was set while a command was open.
+    Screen(Screen, bool),
     /// The program set the title; whether a command was then open, if the
     /// same write said.
     Title(Option<bool>),
@@ -37,10 +38,10 @@ pub fn running(status: &pb::PaneStatus) -> bool {
 /// Take `fact` into `status`; whether anything changed.
 pub fn apply(status: &mut pb::PaneStatus, fact: Fact, now_ms: u64) -> bool {
     match fact {
-        Fact::Screen(screen) => {
+        Fact::Screen(screen, titled) => {
             let alternate = screen.alternate;
             let switched = std::mem::replace(&mut status.full_screen, alternate) != alternate;
-            command(status, screen, now_ms) | switched
+            command(status, screen, titled, now_ms) | switched
         }
         Fact::Title(ran) => {
             let by_program = ran.unwrap_or_else(|| running(status)) && !status.title_by_program;
@@ -96,12 +97,14 @@ fn forget(status: &mut pb::PaneStatus) -> bool {
 }
 
 /// Bring the command up to what the screen knows; whether it changed.
-fn command(status: &mut pb::PaneStatus, screen: Screen, now_ms: u64) -> bool {
+fn command(status: &mut pb::PaneStatus, screen: Screen, titled: bool, now_ms: u64) -> bool {
     // The shell has sent no mark.
     if screen.number == 0 {
         return false;
     }
     let was_open = running(status);
+    let number = status.command.as_ref().map(|c| c.number);
+    let new = number != Some(screen.number);
     let ended = (!screen.open).then_some(now_ms);
     match &mut status.command {
         Some(c) if c.number == screen.number && c.ended_ms.is_none() => {
@@ -123,6 +126,8 @@ fn command(status: &mut pb::PaneStatus, screen: Screen, now_ms: u64) -> bool {
     // One that ended takes what was its with it.
     if was_open || ended.is_some() {
         forget(status);
+        // The title may be the new command's, told before it was.
+        status.title_by_program = titled && new && screen.open;
     }
     true
 }
@@ -179,12 +184,15 @@ mod tests {
     }
 
     fn screen(number: u32, open: bool, exit: Option<i32>) -> Fact {
-        Fact::Screen(Screen {
-            number,
-            open,
-            exit,
-            alternate: false,
-        })
+        Fact::Screen(
+            Screen {
+                number,
+                open,
+                exit,
+                alternate: false,
+            },
+            false,
+        )
     }
 
     #[test]
@@ -250,10 +258,11 @@ mod tests {
     #[test]
     fn the_program_in_front_and_the_screen_are_kept() {
         let full = |alternate| {
-            Fact::Screen(Screen {
+            let screen = Screen {
                 alternate,
                 ..Default::default()
-            })
+            };
+            Fact::Screen(screen, false)
         };
         let mut status = after([front("vim", false), full(true)]);
         assert_eq!((&*status.program, status.full_screen), ("vim", true));
