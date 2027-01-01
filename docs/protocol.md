@@ -187,7 +187,8 @@ or `FOO_SCROLLBACK_LINES`).
 | `foo web passwd [--remove \| --stdin]` | at least 8 characters; asked twice, or one line of standard input |
 | `foo web install [--service]` | as `server install`; `server uninstall` removes both |
 
-Exit status: 0, 1 failure, 2 usage, 3 no server (or no `foo web`).
+Exit status: 0, 1 failure, 2 usage, 3 no server (or no `foo web`), and 78 from
+`web run` for settings it cannot serve.
 
 A running `foo web` listens on `<runtime>/web.sock` (mode 0600, same user only)
 for the commands, one JSON line each way. It logs to `<state>/web.log` when

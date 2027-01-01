@@ -23,6 +23,9 @@ use crate::{conn, daemon};
 
 const MIN_PASSWORD: usize = 8;
 const CTRL_C: u8 = 3;
+/// `EX_CONFIG`: the status of `web run` for settings it cannot serve, which its
+/// unit does not try again.
+pub const BAD_SETTINGS: u8 = 78;
 
 fn dirs() -> io::Result<Dirs> {
     Ok(Dirs {
@@ -55,25 +58,38 @@ fn ready_notice() -> impl FnOnce() {
 }
 
 /// `foo web run`: `foo web` itself.
-pub fn run(report: bool) -> ExitCode {
+pub fn run(report: bool) -> u8 {
     let ready = ready_notice();
     let tell = daemon::teller(report);
-    let loaded = dirs().map_err(|e| e.to_string()).and_then(|dirs| {
-        let config = Config::load(&dirs.config.join("config.toml"))?;
-        Ok((config, dirs))
-    });
-    match loaded {
-        Ok((config, dirs)) => foo_web::serve(config, dirs, |started| {
-            if started.is_ok() {
-                ready();
-            }
-            tell(started.map(drop))
-        }),
+    let dirs = match dirs() {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            tell(Err(e.to_string()));
+            return 1;
+        }
+    };
+    match settings(&dirs) {
+        Ok(config) => {
+            let ended = foo_web::serve(config, dirs, |started| {
+                if started.is_ok() {
+                    ready();
+                }
+                tell(started.map(drop))
+            });
+            u8::from(ended != ExitCode::SUCCESS)
+        }
         Err(e) => {
             tell(Err(e));
-            ExitCode::FAILURE
+            BAD_SETTINGS
         }
     }
+}
+
+/// The settings, if they can be served.
+fn settings(dirs: &Dirs) -> Result<Config, String> {
+    let config = Config::load(&dirs.config.join("config.toml"))?;
+    config.access()?;
+    Ok(config)
 }
 
 /// The control socket of the running `foo web`, and its process, wherever it
@@ -123,11 +139,9 @@ pub fn answers() -> bool {
         .is_some_and(|(stream, _)| ask(&stream, &Request::Status).is_ok())
 }
 
-/// What keeps `foo web` from reading its settings, if anything does.
+/// What keeps `foo web` from serving its settings, if anything does.
 pub fn config_error() -> Option<String> {
-    let dirs = dirs().ok()?;
-    let config = Config::load(&dirs.config.join("config.toml"));
-    config.and_then(|c| c.access().map(drop)).err()
+    settings(&dirs().ok()?).err()
 }
 
 fn running() -> Result<(UnixStream, i32), Failure> {

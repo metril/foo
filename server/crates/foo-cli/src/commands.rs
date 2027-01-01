@@ -179,10 +179,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             ["server", "uninstall"] => install::uninstall()
                 .map_err(Failure::from)
                 .and_then(|r| done(r.text, r.json)),
-            ["web", "run"] => std::process::exit(match web::run(args.report) {
-                c if c == ExitCode::SUCCESS => 0,
-                _ => 1,
-            }),
+            ["web", "run"] => std::process::exit(web::run(args.report).into()),
             ["web", "start"] => web::start(),
             ["web", "stop"] => web::stop(),
             ["web", "status"] => web::status(),

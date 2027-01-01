@@ -842,6 +842,16 @@ fn a_service_that_fails_to_start_says_what_it_logged() {
     );
 }
 
+/// `foo web run` is what the service runs: its status says whether to try again.
+#[test]
+fn settings_that_cannot_be_served_are_told_from_an_address_not_there_yet() {
+    let status = |web: &str| configured(web).foo(&["web", "run"]).status.code();
+    assert_eq!(status("listen = \"0.0.0.0:0\""), Some(78));
+    assert_eq!(status("listen = 1"), Some(78));
+    // A documentation address: this machine does not have it.
+    assert_eq!(status("listen = \"192.0.2.1:0\"\ninsecure = true"), Some(1));
+}
+
 #[test]
 fn uninstall_says_that_a_foo_web_outside_the_service_still_runs() {
     let fx = fixture();
@@ -870,6 +880,8 @@ fn the_unit_leaves_other_processes_alone() {
     let (head, service) = unit.split_once("[Service]").unwrap();
     assert!(head.contains("StartLimitIntervalSec=0\n"), "{unit}");
     assert!(service.contains("RestartSec=5\n"), "{unit}");
+    // Bad settings do not mend by waiting.
+    assert!(service.contains("RestartPreventExitStatus=78\n"), "{unit}");
     // Starting it waits until it is ready, or has failed.
     assert!(service.contains("Type=notify\n"), "{unit}");
     let calls = fx.calls();

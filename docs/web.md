@@ -25,7 +25,7 @@ Installing Foo or starting its server never starts `foo web`.
 
 `--service` checks that the service answers, and fails with the reason if not.
 The service is tried again every 5 s, so an address that comes up late at boot
-is waited for.
+is waited for; bad settings are not retried.
 
 After an upgrade the server that is running is still the old one. Until it is
 restarted (`foo server stop`, then `foo server start`; programs keep running)

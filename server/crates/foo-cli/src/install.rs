@@ -94,14 +94,17 @@ fn unit(what: What, binary: &Path) -> String {
         .replace('%', "%%")
         .replace('"', "\\\"");
     // `foo web` says when it is ready, and is tried for as long as it takes: an
-    // address to listen on may come up late at boot.
+    // address to listen on may come up late at boot. Bad settings are not.
     let (description, command, limit, ready) = match what {
-        What::Server => ("Foo terminal server", "server run", "", ""),
+        What::Server => ("Foo terminal server", "server run", "", String::new()),
         What::Web => (
             "Foo in the browser",
             "web run",
             "StartLimitIntervalSec=0\n",
-            "Type=notify\nRestartSec=5\n",
+            format!(
+                "Type=notify\nRestartSec=5\nRestartPreventExitStatus={}\n",
+                web::BAD_SETTINGS
+            ),
         ),
     };
     // KillMode=process: a restart must end the one process alone, never the
