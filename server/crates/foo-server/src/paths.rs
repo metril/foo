@@ -85,3 +85,16 @@ pub fn state_dir() -> io::Result<PathBuf> {
     let home = var("HOME").ok_or_else(|| io::Error::other("HOME is not set"))?;
     Ok(home.join(".local/state/foo"))
 }
+
+/// `config.toml` in `FOO_CONFIG_DIR`, else `$XDG_CONFIG_HOME/foo`, else
+/// `~/.config/foo`, as `foo web` finds it.
+pub fn config_file() -> io::Result<PathBuf> {
+    let dir = match (var("FOO_CONFIG_DIR"), var("XDG_CONFIG_HOME")) {
+        (Some(dir), _) => absolute(dir)?,
+        (None, Some(dir)) => absolute(dir.join("foo"))?,
+        (None, None) => var("HOME")
+            .ok_or_else(|| io::Error::other("HOME is not set"))?
+            .join(".config/foo"),
+    };
+    Ok(dir.join("config.toml"))
+}

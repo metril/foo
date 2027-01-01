@@ -86,6 +86,12 @@ The server is optional. Connecting never asks about it.
 - **Per host, or for all:** `sessions = "auto" | "ssh" | "foo" | "tmux"`. `auto` uses a Foo server that is already there and plain SSH otherwise. Only `foo` offers to install, when you connect to a host that lacks it.
 - **Updates:** an incompatible server is never replaced by itself. New terminals open over plain SSH, the host shows that an update is available, and running programs carry on until you update.
 
+## Shell integration
+For login shells it starts, the server makes bash, zsh and fish send OSC 133
+and OSC 7, through `ZDOTDIR`, `--posix` with `ENV`, and `XDG_DATA_DIRS`; the
+scripts are in the runtime directory. No startup file is touched, and the shell
+behaves as without Foo: when in doubt a mark is left out.
+
 ## Attaching from an SSH tab
 Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that session natively, over the connection you already have.
 - **Commands:** `foo` or `foo new [NAME]` starts the server if needed, creates a session and attaches. `foo attach [NAME]` attaches to an existing one, with a picker if there are several. Typing one of these is the explicit request to start a server; connecting never is.

@@ -22,6 +22,8 @@ pub struct HoldSpec {
     pub pane: String,
     /// The program and its arguments. Empty means the user's login shell.
     pub argv: Vec<OsString>,
+    /// Arguments for the login shell, used only when `argv` is empty.
+    pub login_args: Vec<OsString>,
     /// Defaults to `HOME`.
     pub cwd: Option<PathBuf>,
     /// Added to the environment inherited from the caller.
@@ -42,6 +44,7 @@ impl HoldSpec {
         HoldSpec {
             pane: pane.into(),
             argv: Vec::new(),
+            login_args: Vec::new(),
             cwd: None,
             env: Vec::new(),
             term: "xterm-256color".into(),
@@ -90,9 +93,11 @@ pub(crate) fn encode(spec: &HoldSpec) -> io::Result<Vec<u8>> {
         body.extend_from_slice(&v.to_le_bytes());
     }
     body.extend_from_slice(&(spec.exit_linger.as_millis() as u64).to_le_bytes());
-    body.extend_from_slice(&(spec.argv.len() as u32).to_le_bytes());
-    for arg in &spec.argv {
-        put(&mut body, arg.as_bytes());
+    for args in [&spec.argv, &spec.login_args] {
+        body.extend_from_slice(&(args.len() as u32).to_le_bytes());
+        for arg in args {
+            put(&mut body, arg.as_bytes());
+        }
     }
     for (k, v) in &spec.env {
         put(&mut body, k.as_bytes());
@@ -158,8 +163,10 @@ pub(crate) fn decode(input: &mut impl Read) -> io::Result<HoldSpec> {
         height_px,
     };
     spec.exit_linger = Duration::from_millis(u64::from_le_bytes(c.number()?));
-    for _ in 0..u32::from_le_bytes(c.number()?) {
-        spec.argv.push(c.bytes()?);
+    for args in [&mut spec.argv, &mut spec.login_args] {
+        for _ in 0..u32::from_le_bytes(c.number()?) {
+            args.push(c.bytes()?);
+        }
     }
     while !c.0.is_empty() {
         spec.env.push((c.bytes()?, c.bytes()?));

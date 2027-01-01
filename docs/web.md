@@ -110,6 +110,26 @@ copy it. Browsers also restrict the clipboard there.
   Foo server that was restarted from a shell: show the tab again, or press +,
   which also makes a session.
 
+## Shell integration
+A login shell started by Foo marks its prompts and commands (OSC 133) and
+reports its folder (OSC 7): bash 4.4 or later, zsh and fish 3 or later. No
+startup file is changed, and shells started from that one are left alone. To
+turn it off, put this at the top of `config.toml`; new shells read it:
+
+```toml
+shell_integration = false
+```
+
+- A shell is left without marks when they could change how it behaves: a system
+  `zshenv` that sets `ZDOTDIR`, a home with no zsh startup file, a `DEBUG` trap
+  without bash-preexec, an exported `PS0` or `PROMPT_COMMAND`, or a
+  `conf.d/foo.fish` of your own.
+- A theme that replaces zsh's hooks removes the marks.
+- `exec` is not marked as a command. In bash, `exec` of another shell stays
+  shown as running.
+- fish 4 marks commands itself, on or off. It ends a command when `read` shows
+  its prompt, so closing the pane then counts the shell as idle.
+
 ## Passwords
 When a program asks for a password, a field opens at the prompt. A password
 manager can offer there. Return sends it; Esc closes the field and you type into

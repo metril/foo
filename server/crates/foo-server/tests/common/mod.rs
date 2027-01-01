@@ -95,6 +95,13 @@ impl Fixture {
         self.run(command);
     }
 
+    /// Start with what `change` does to the command.
+    pub fn start_with(&mut self, change: impl FnOnce(&mut Command)) {
+        let mut command = self.command();
+        change(&mut command);
+        self.run(command);
+    }
+
     fn run(&mut self, mut command: Command) {
         let mut child = command.spawn().unwrap();
         let mut line = String::new();

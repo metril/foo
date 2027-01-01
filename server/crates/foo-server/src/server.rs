@@ -25,7 +25,7 @@ use crate::arrange::{self, Refusal};
 use crate::client::{self, Client, Key};
 use crate::layout::Layout;
 use crate::pane::{self, Pane, Start};
-use crate::{Config, paths, text};
+use crate::{Config, paths, shell, text};
 
 const MAX_PANES: usize = 256;
 const MAX_CLIENTS: usize = 64;
@@ -288,6 +288,11 @@ impl Server {
             // So that `foo` inside the pane talks to this server.
             ("FOO_RUNTIME_DIR".into(), config.runtime_dir.clone().into()),
         ];
+        // A login shell is taught to mark its commands.
+        if spec.argv.is_empty() && shell::enabled(&config.config_file) {
+            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+            spec.login_args = shell::prepare(Path::new(&shell), &config.runtime_dir, &mut spec.env);
+        }
         let name = match create.name.as_str() {
             "" => create
                 .argv
@@ -451,6 +456,10 @@ fn prepare(config: &Config) -> io::Result<Prepared> {
     flock(&lock, FlockOperation::NonBlockingLockExclusive)
         .map_err(|_| io::Error::other("a server is already running"))?;
     let instance = arrange::instance(&config.runtime_dir)?;
+    // Shells then start without the marks.
+    if let Err(e) = shell::install(&config.runtime_dir) {
+        eprintln!("cannot write the shell scripts: {e}");
+    }
     let socket = paths::socket(&config.runtime_dir);
     match std::fs::remove_file(&socket) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),

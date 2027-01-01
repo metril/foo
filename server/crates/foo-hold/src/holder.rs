@@ -144,7 +144,7 @@ fn start_program(spec: &HoldSpec, slave: &OwnedFd) -> io::Result<Child> {
             // A leading dash asks for a login shell.
             let mut arg0 = OsString::from("-");
             arg0.push(PathBuf::from(&shell).file_name().unwrap_or_default());
-            c.arg0(arg0);
+            c.arg0(arg0).args(&spec.login_args);
             (shell, c)
         }
     };

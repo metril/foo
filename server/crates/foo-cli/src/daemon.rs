@@ -96,6 +96,14 @@ pub fn start(scrollback: Option<usize>) -> io::Result<Started> {
         ("FOO_RUNTIME_DIR", runtime.as_path()),
         ("FOO_STATE_DIR", state.as_path()),
     ];
+    // The server runs in "/", and reads the settings file there.
+    let config = std::env::var_os("FOO_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::absolute)
+        .transpose()?;
+    if let Some(config) = &config {
+        envs.push(("FOO_CONFIG_DIR", config.as_path()));
+    }
     if let Some(lines) = &lines {
         envs.push(("FOO_SCROLLBACK_LINES", Path::new(lines)));
     }

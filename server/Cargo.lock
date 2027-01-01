@@ -563,6 +563,7 @@ dependencies = [
  "prost",
  "rustix",
  "tokio",
+ "toml",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ mod pane;
 pub mod paths;
 mod queue;
 mod server;
+mod shell;
 mod status;
 pub mod text;
 mod watch;
@@ -32,6 +33,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Config {
     pub runtime_dir: PathBuf,
     pub state_dir: PathBuf,
+    /// The settings file; only `shell_integration` is read here.
+    pub config_file: PathBuf,
     /// Lines of history per pane; 0 turns it off.
     pub scrollback_lines: usize,
     /// The command that calls `foo_hold::run`, normally `foo hold`.
@@ -56,6 +59,7 @@ impl Config {
         Ok(Self {
             runtime_dir: paths::runtime_dir()?,
             state_dir: paths::state_dir()?,
+            config_file: paths::config_file().unwrap_or_default(),
             scrollback_lines,
             holder: vec![exe.into(), "hold".into()],
             screen: "/proc/self/exe".into(),
