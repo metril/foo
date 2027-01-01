@@ -1,4 +1,4 @@
-// Control messages of the Foo wire protocol, version 1. They are the payload of
+// Control messages of the Foo wire protocol, versions 1 and 2. They are the payload of
 // CONTROL frames on channel 0: clients send ClientMessage, the server sends
 // ServerMessage.
 syntax = "proto3";
@@ -20,6 +20,8 @@ message ClientMessage {
     Ack ack = 10;
     // Answers a PolicyRequest and repeats its id.
     PolicyReply policy_reply = 11;
+    // Version 2.
+    SendSecret send_secret = 12;
   }
 }
 
@@ -72,6 +74,10 @@ message PaneInfo {
   string cwd = 6;
   uint32 cols = 7;
   uint32 rows = 8;
+  // A program is asking for a password now (version 2).
+  bool asks_secret = 9;
+  // The holder is new enough to report and check password prompts (version 2).
+  bool can_check_secret = 10;
 }
 
 message Create {
@@ -144,6 +150,14 @@ message Ack {
   uint64 seq = 2;
 }
 
+// Answers a password prompt with `value`, which the server follows with Return.
+// Answered by Done, or Error. Version 2.
+message SendSecret {
+  uint32 pane = 1;
+  // UTF-8, 1 to 1024 bytes, without control characters.
+  bytes value = 2;
+}
+
 message Event {
   uint32 pane = 1;
   oneof kind {
@@ -156,6 +170,8 @@ message Event {
     string renamed = 6;
     // Sent in order with output, so it applies from this point on.
     Size resized = 7;
+    // A program started or stopped asking for a password (version 2 only).
+    bool asks_secret = 8;
   }
 }
 

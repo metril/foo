@@ -83,7 +83,19 @@ impl Fixture {
     }
 
     pub fn start(&mut self) {
-        let mut child = self.command().spawn().unwrap();
+        let command = self.command();
+        self.run(command);
+    }
+
+    /// Start with the server's log in the file `log`.
+    pub fn start_logged(&mut self) {
+        let mut command = self.command();
+        command.stderr(fs::File::create(self.dir.join("log")).unwrap());
+        self.run(command);
+    }
+
+    fn run(&mut self, mut command: Command) {
+        let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -218,10 +230,21 @@ impl Client {
     }
 
     pub fn new(socket: &std::path::Path, commit: &str, compression: bool) -> Self {
+        let versions = (foo_proto::MIN_VERSION, foo_proto::VERSION);
+        Self::speaking(socket, commit, compression, versions)
+    }
+
+    /// Say Hello offering the protocol versions `min..=max`.
+    pub fn speaking(
+        socket: &std::path::Path,
+        commit: &str,
+        compression: bool,
+        (min_version, max_version): (u32, u32),
+    ) -> Self {
         let mut client = Self::raw(socket);
         let Reply::HelloReply(hello) = client.request(Request::Hello(pb::Hello {
-            min_version: 1,
-            max_version: 1,
+            min_version,
+            max_version,
             client_id: "test".into(),
             compression,
             ghostty_commit: commit.into(),
@@ -233,19 +256,32 @@ impl Client {
     }
 
     pub fn write_frame(&mut self, frame: Frame) {
+        self.write_frames(&[frame]);
+    }
+
+    /// In one write, so that the server takes them in one turn.
+    pub fn write_frames(&mut self, frames: &[Frame]) {
         let mut out = BytesMut::new();
-        self.encoder.encode(&frame, &mut out).unwrap();
+        for frame in frames {
+            self.encoder.encode(frame, &mut out).unwrap();
+        }
         self.stream.write_all(&out).unwrap();
     }
 
     pub fn send(&mut self, body: Request) -> u32 {
+        let (id, frame) = self.prepare(body);
+        self.write_frame(frame);
+        id
+    }
+
+    /// A request's id and frame, not yet written.
+    pub fn prepare(&mut self, body: Request) -> (u32, Frame) {
         self.next_id += 1;
         let message = pb::ClientMessage {
             id: self.next_id,
             body: Some(body),
         };
-        self.write_frame(Frame::control(&message));
-        self.next_id
+        (self.next_id, Frame::control(&message))
     }
 
     pub fn request(&mut self, body: Request) -> Reply {

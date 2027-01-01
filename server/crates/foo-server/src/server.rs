@@ -109,7 +109,17 @@ impl Server {
     }
 
     pub fn broadcast(&self, message: pb::ServerMessage, key: Key) {
-        for client in self.clients.borrow().values().filter(|c| c.greeted()) {
+        self.broadcast_since(foo_proto::MIN_VERSION, message, key);
+    }
+
+    /// Broadcast to the clients speaking `version` or newer.
+    pub fn broadcast_since(&self, version: u32, message: pb::ServerMessage, key: Key) {
+        for client in self
+            .clients
+            .borrow()
+            .values()
+            .filter(|c| c.version() >= version)
+        {
             client.send(&message, Some(key));
         }
     }
@@ -135,8 +145,8 @@ impl Server {
             detail,
         };
         let key = match category {
-            "notifications" => 3,
-            _ => 4,
+            "notifications" => 4,
+            _ => 5,
         };
         client.send(
             &message(id, Reply::PolicyRequest(request)),
@@ -262,6 +272,8 @@ impl Server {
             cwd: text::clean(&cwd, text::MAX_PATH),
             cols: size.cols.into(),
             rows: size.rows.into(),
+            asks_secret: false,
+            can_check_secret: hello.version >= 2,
         };
         self.insert(Start {
             stream,
@@ -317,6 +329,9 @@ impl Server {
                 pane: id,
                 session: id,
                 tab: id,
+                // The holder says again whether it is asking.
+                asks_secret: false,
+                can_check_secret: hello.version >= 2,
                 ..info
             };
             if info.cols == 0 || info.rows == 0 {

@@ -1,4 +1,4 @@
-# Foo protocol, version 1
+# Foo protocol, versions 1 and 2
 
 `proto/foo.proto` defines the control messages and is authoritative.
 `proto/vectors/` holds example frames.
@@ -26,10 +26,10 @@ when it saves 10%, never when `Hello.compression` is false. A decompressed
 payload is at most 4 MiB. Unknown types are skipped.
 
 ## Session
-`Hello` must come first, within 10 seconds. With no common version the server answers version 0
-and closes. A request's `id` is repeated by its reply; a request without its
-own reply gets `Done`; `id` 0 asks for none. A connection that sends anything
-malformed is closed.
+`Hello` must come first, within 10 seconds. The server answers with the highest
+version both speak; with none it answers version 0 and closes. A request's `id`
+is repeated by its reply; a request without its own reply gets `Done`; `id` 0
+asks for none. A connection that sends anything malformed is closed.
 
 ## Attach
 `Attach` sizes the pane (unless `read_only`) and answers with `Attached`:
@@ -77,6 +77,20 @@ more than 500 ms for it. Input needs a writable attachment. After a size change 
 held until it pauses for 5 ms (50 ms at most, or until input), then sent
 together.
 
+## Password prompts
+Version 2. A pane asks while its terminal does not echo and is either reading
+lines or echoing newlines. `PaneInfo.asks_secret` says so, and `Event.asks_secret`
+follows each change; version 1 clients get no such event.
+`PaneInfo.can_check_secret` is false when the pane's holder predates this, and
+then `asks_secret` stays false.
+
+`SendSecret` needs a writable attachment and makes the client active. The value
+is 1 to 1024 bytes of UTF-8 without control characters; Return is added. It is
+written only if the program still asks and no input is queued, and is never
+queued itself. It is answered by `Done` or one of `secret_ended`,
+`secret_invalid`, `secret_unsupported`, `not_attached`. It is never logged,
+stored or repeated.
+
 ## Policy requests
 Sent to the active client only; with none, the request is dropped. No reply
 means deny, and the server waits for none. `clipboard_write`: `detail` is the
@@ -96,7 +110,8 @@ plus the signal; it follows the pane's last output.
 `bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,
 `input_dropped` (the program is not reading; over 4 MiB queued),
 `screen_reset` (output that broke the screen process was skipped),
-`screen_disabled`.
+`screen_disabled`, `secret_ended` (not asking, or input is queued),
+`secret_invalid`, `secret_unsupported` (an older holder).
 
 ## Limits
 256 panes, 64 clients, 512 MiB of history shared evenly between panes (at most

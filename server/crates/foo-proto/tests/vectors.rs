@@ -236,6 +236,48 @@ fn controls(cases: &mut Cases) {
             }),
         ),
     );
+    cases.control(
+        "control send secret",
+        CLIENT,
+        client(
+            6,
+            C::SendSecret(pb::SendSecret {
+                pane: 3,
+                value: b"not a real password".to_vec(),
+            }),
+        ),
+    );
+    cases.control(
+        "control event asks secret",
+        SERVER,
+        server(
+            0,
+            S::Event(pb::Event {
+                pane: 3,
+                kind: Some(pb::event::Kind::AsksSecret(true)),
+            }),
+        ),
+    );
+    cases.control(
+        "control list reply",
+        SERVER,
+        server(
+            7,
+            S::ListReply(pb::ListReply {
+                panes: vec![pb::PaneInfo {
+                    pane: 3,
+                    session: 3,
+                    tab: 3,
+                    name: "build".into(),
+                    cols: 80,
+                    rows: 24,
+                    asks_secret: true,
+                    can_check_secret: true,
+                    ..Default::default()
+                }],
+            }),
+        ),
+    );
     cases.control("control done", SERVER, server(5, S::Done(pb::Done {})));
     cases.control(
         "control error",
