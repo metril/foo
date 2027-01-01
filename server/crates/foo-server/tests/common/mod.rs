@@ -17,6 +17,7 @@ pub use pb::attached::Mode;
 pub use pb::client_message::Body as Request;
 pub use pb::event::Kind as Event;
 pub use pb::server_message::Body as Reply;
+pub use pb::target::To;
 use prost::Message;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_foo-server-test");
@@ -458,14 +459,40 @@ impl Client {
     pub fn create_argv(&mut self, name: &str, argv: &[&str]) -> u32 {
         let reply = self.request(Request::Create(pb::Create {
             name: name.into(),
-            cwd: "/".into(),
-            argv: argv.iter().map(|a| a.to_string()).collect(),
-            cols: 80,
-            rows: 24,
-            target: None,
+            ..create("/", argv, None)
         }));
         match reply {
             Reply::CreateReply(r) => r.pane,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A pane running `argv` at `to`.
+    pub fn create_at(&mut self, argv: &[&str], to: To) -> u32 {
+        match self.request(Request::Create(create("/", argv, Some(to)))) {
+            Reply::CreateReply(r) => r.pane,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn sessions(&mut self) -> Vec<pb::Session> {
+        match self.request(Request::List(pb::List {})) {
+            Reply::ListReply(l) => l.sessions,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = &pb::Event> {
+        self.messages.iter().filter_map(|m| match &m.body {
+            Some(Reply::Event(e)) => Some(e),
+            _ => None,
+        })
+    }
+
+    /// The code of the error `body` is answered with.
+    pub fn refused(&mut self, body: Request) -> String {
+        match self.request(body) {
+            Reply::Error(e) => e.code,
             other => panic!("{other:?}"),
         }
     }
@@ -519,6 +546,45 @@ impl Client {
     pub fn exit(&mut self, pane: u32) -> i32 {
         self.until("the exit", |c| c.panes.get(&pane)?.exited)
     }
+}
+
+pub fn create(cwd: &str, argv: &[&str], to: Option<To>) -> pb::Create {
+    pb::Create {
+        name: String::new(),
+        cwd: cwd.into(),
+        argv: argv.iter().map(|a| a.to_string()).collect(),
+        cols: 80,
+        rows: 24,
+        target: to.map(|to| pb::Target { to: Some(to) }),
+    }
+}
+
+pub fn beside(pane: u32, down: bool) -> To {
+    To::Beside(pb::Beside {
+        pane,
+        down,
+        before: false,
+    })
+}
+
+/// A session's tabs as lists of panes, left to right.
+pub fn panes_of(session: &pb::Session) -> Vec<Vec<u32>> {
+    fn walk(node: &pb::Node, into: &mut Vec<u32>) {
+        match &node.kind {
+            Some(pb::node::Kind::Pane(p)) => into.push(*p),
+            Some(pb::node::Kind::Split(s)) => s.children.iter().for_each(|c| walk(c, into)),
+            None => {}
+        }
+    }
+    session
+        .tabs
+        .iter()
+        .map(|t| {
+            let mut panes = Vec::new();
+            walk(t.root.as_ref().expect("a tree"), &mut panes);
+            panes
+        })
+        .collect()
 }
 
 pub fn attach(pane: u32) -> pb::Attach {

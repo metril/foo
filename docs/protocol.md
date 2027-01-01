@@ -1,4 +1,4 @@
-# Foo protocol, versions 1 and 2
+# Foo protocol, versions 1 to 3
 
 `proto/foo.proto` defines the control messages and is authoritative.
 `proto/vectors/` holds example frames.
@@ -150,20 +150,54 @@ text to set (empty clears; over 512 KiB is dropped). `notifications`: `detail`
 is `title: body`. A newer request replaces an unsent one of the same category
 and pane.
 
-## Panes
-Each `Create` makes one session with one tab and one pane, all with the same
-number; numbers are not reused while the runtime directory lasts. An empty
-`cwd` is the home directory, an empty `argv` the login shell, a zero size
-80x24. Names and titles are at most 256 bytes and paths 4096, without control
-or text-reordering characters. `Event.exited` carries the exit status, or 128
+## Sessions, tabs and panes
+A session holds tabs, and a tab a tree of panes and splits. One counter numbers
+panes, tabs, sessions and splits; none is reused while the runtime directory
+lasts. A new session takes its first pane's number, and so does a tab made by
+`Create`. An empty `argv` is the login shell, a zero size 80x24. Names and
+titles are at most 256 bytes and paths 4096, without control or
+text-reordering characters. `Event.exited` carries the exit status, or 128
 plus the signal; it follows the pane's last output.
+
+`Create.target` says where the pane goes; without one it is a new session at
+the end. A target that cannot be used is an error; one that has gone by the
+time the program has started puts the pane in a session of its own. An empty
+`cwd` is the folder of the pane it goes beside, or of the first pane of the
+session it joins, if that is still a folder, else the home directory.
+
+`PaneInfo.session` and `tab` always say where the pane is. The rest is version
+3 only:
+
+- `HelloReply.instance` is 32 hex digits, the same for as long as numbers are
+  not reused on this host.
+- `ListReply.sessions` are all of them, in order, and `now_ms` the host's
+  clock.
+- `Place` moves a pane or a tab, `SetWeights` resizes a split, `Rename` names a
+  session or a tab and `MoveSession` reorders the sessions. Each is answered by
+  `Done` or an error.
+- `Close` closes a pane on the screen. An idle shell (the pane's program is a
+  known shell and is in the foreground; background jobs do not count) is ended:
+  `CloseReply` says `ENDED`. Anything else is `KEPT`, in a new session right
+  after its old one, or where it is if it was that session's only pane.
+  `CloseReply.session` is where it is. `Kill` ends any pane.
+
+Each change is saved in `<runtime>/layout` and then told to every client of
+version 3, with pane 0: `Event.session` for each session that is new or has
+changed, then `session_closed`, then `order`, if adding new sessions at the end
+would not give the order. An unsent event of a session may be replaced by a
+newer one. `Event.created` comes before the session that holds the pane. When a
+pane ends, its session's change is sent after `Event.exited` is queued, and a
+client may see it first. A restarted server drops the panes that have gone and
+gives those it does not know of sessions of their own.
 
 ## Error codes
 `bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,
 `input_dropped` (the program is not reading; over 4 MiB queued),
 `screen_reset` (output that broke the screen process was skipped),
 `screen_disabled`, `secret_ended` (not asking, or input is queued),
-`secret_invalid`, `secret_unsupported` (an older holder).
+`secret_invalid`, `secret_unsupported` (an older holder), `no_such_session`,
+`no_such_tab`, `no_such_split`, `bad_layout` (the request would make no valid
+layout).
 
 ## Limits
 256 panes, 64 clients, 512 MiB of history shared evenly between panes (at most

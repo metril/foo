@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tokio::task::spawn_local;
 use tokio::time::{Instant, sleep, sleep_until};
 
+use crate::arrange::{self, Refusal};
 use crate::pane::{Pane, resized};
 use crate::queue::{Item, Queue, State, WINDOW};
 use crate::server::{Server, message};
@@ -317,6 +318,14 @@ impl Client {
     fn done(&self, id: u32) {
         if id != 0 {
             self.reply(id, Reply::Done(pb::Done {}));
+        }
+    }
+
+    /// Answer a change to the layout.
+    fn arranged(&self, id: u32, result: Result<(), Refusal>) {
+        match result {
+            Ok(()) => self.done(id),
+            Err((code, text)) => self.error(id, code, &text),
         }
     }
 
@@ -660,13 +669,20 @@ impl Client {
         };
         match body {
             Request::Hello(_) => self.error(id, "bad_request", "already greeted"),
-            Request::List(_) => self.reply(id, Reply::ListReply(server.list())),
+            Request::List(_) => {
+                self.reply(id, Reply::ListReply(server.list(self.version())));
+            }
             Request::Create(create) => {
+                // Now, so that a target gone by the time the shell has
+                // started is not an error.
+                if let Err((code, text)) = server.check_target(create.target.as_ref()) {
+                    return self.error(id, code, &text);
+                }
                 let (server, client) = (Rc::clone(server), Rc::clone(self));
                 spawn_local(async move {
                     match server.create(create).await {
                         Ok(pane) => client.reply(id, Reply::CreateReply(pb::CreateReply { pane })),
-                        Err(e) => client.error(id, "spawn_failed", &e),
+                        Err((code, text)) => client.error(id, code, &text),
                     }
                 });
             }
@@ -707,10 +723,14 @@ impl Client {
                 self.done(id);
             }
             Request::SendSecret(secret) => self.secret(id, secret),
-            Request::Place(_)
-            | Request::SetWeights(_)
-            | Request::Rename(_)
-            | Request::MoveSession(_) => self.error(id, "bad_request", "unknown request"),
+            Request::Place(place) => self.arranged(id, server.place(&place)),
+            Request::SetWeights(weights) => self.arranged(id, server.set_weights(&weights)),
+            Request::Rename(rename) => self.arranged(id, server.rename(&rename)),
+            Request::MoveSession(to) => self.arranged(id, server.move_session(&to)),
+            Request::Close(close) => match server.close(close.pane) {
+                Ok(reply) => self.reply(id, Reply::CloseReply(reply)),
+                Err((code, text)) => self.error(id, code, &text),
+            },
             // The Mac applies what it allows; nothing here waits for it.
             Request::PolicyReply(_) => {}
         }
@@ -731,7 +751,7 @@ impl Client {
                     let Some(Request::Hello(hello)) = message.body else {
                         return false;
                     };
-                    return self.hello(message.id, hello);
+                    return self.hello(server, message.id, hello);
                 }
             }
             _ => return false,
@@ -739,7 +759,7 @@ impl Client {
         true
     }
 
-    fn hello(&self, id: u32, hello: pb::Hello) -> bool {
+    fn hello(&self, server: &Server, id: u32, hello: pb::Hello) -> bool {
         // The highest version both speak, or 0.
         let highest = hello.max_version.min(PROTOCOL);
         let common = highest >= hello.min_version.max(MIN_VERSION);
@@ -747,13 +767,18 @@ impl Client {
         self.compression.set(hello.compression);
         self.same_commit
             .set(hello.ghostty_commit == crate::GHOSTTY_COMMIT);
+        let instance = if version >= arrange::SINCE {
+            server.instance().to_owned()
+        } else {
+            String::new()
+        };
         self.reply(
             id,
             Reply::HelloReply(pb::HelloReply {
                 version,
                 server_version: crate::VERSION.into(),
                 ghostty_commit: crate::GHOSTTY_COMMIT.into(),
-                instance: String::new(),
+                instance,
             }),
         );
         self.version.set(version);

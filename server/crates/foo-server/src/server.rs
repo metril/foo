@@ -8,18 +8,22 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use foo_hold::{HoldSpec, WinSize};
 use foo_proto::pb;
 use foo_screen::vt::{MAX_COLUMNS, MAX_ROWS};
 use pb::server_message::Body as Reply;
+use pb::target::To;
 use prost::Message;
 use rustix::fs::{FlockOperation, flock};
 use tokio::net::UnixListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::{JoinSet, LocalSet, spawn_blocking, spawn_local};
 
+use crate::arrange::{self, Refusal};
 use crate::client::{self, Client, Key};
+use crate::layout::Layout;
 use crate::pane::{self, Pane, Start};
 use crate::{Config, paths, text};
 
@@ -59,15 +63,24 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 
 pub struct Server {
     pub config: Config,
-    panes: RefCell<BTreeMap<u32, Rc<Pane>>>,
+    pub(crate) panes: RefCell<BTreeMap<u32, Rc<Pane>>>,
+    pub(crate) layout: RefCell<Layout>,
     clients: RefCell<BTreeMap<u64, Rc<Client>>>,
-    next_pane: Cell<u32>,
+    /// The next number for a pane, tab, session or split, and the one a
+    /// later server would start at.
+    next_number: Cell<u32>,
+    saved_number: Cell<u32>,
+    instance: String,
     /// Panes being created.
     starting: Cell<usize>,
     next_request: Cell<u32>,
 }
 
 impl Server {
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
     pub fn pane_dir(&self, id: u32) -> PathBuf {
         self.config.runtime_dir.join("panes").join(id.to_string())
     }
@@ -109,18 +122,18 @@ impl Server {
     }
 
     pub fn broadcast(&self, message: pb::ServerMessage, key: Key) {
-        self.broadcast_since(foo_proto::MIN_VERSION, message, key);
+        self.broadcast_since(foo_proto::MIN_VERSION, message, Some(key));
     }
 
     /// Broadcast to the clients speaking `version` or newer.
-    pub fn broadcast_since(&self, version: u32, message: pb::ServerMessage, key: Key) {
+    pub fn broadcast_since(&self, version: u32, message: pb::ServerMessage, key: Option<Key>) {
         for client in self
             .clients
             .borrow()
             .values()
             .filter(|c| c.version() >= version)
         {
-            client.send(&message, Some(key));
+            client.send(&message, key);
         }
     }
 
@@ -134,6 +147,8 @@ impl Server {
                 client.send(&message, None);
             }
         }
+        // After the event, which a client may still see second.
+        let _ = self.arrange(|layout, _| Ok(layout.remove(pane)));
     }
 
     pub fn ask(&self, client: &Client, pane: u32, category: &str, detail: String) {
@@ -176,8 +191,14 @@ impl Server {
         }
     }
 
-    pub fn list(&self) -> pb::ListReply {
+    pub fn list(&self, version: u32) -> pb::ListReply {
         self.record_sandbox();
+        let mut reply = pb::ListReply::default();
+        if version >= arrange::SINCE {
+            reply.sessions = self.layout.borrow().sessions().to_vec();
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            reply.now_ms = now.map_or(0, |t| t.as_millis() as u64);
+        }
         pb::ListReply {
             panes: self
                 .panes
@@ -185,34 +206,43 @@ impl Server {
                 .values()
                 .map(|p| p.info.borrow().clone())
                 .collect(),
-            ..Default::default()
+            ..reply
         }
     }
 
-    fn take_id(&self) -> io::Result<u32> {
-        let id = self.next_pane.get();
-        let next = id
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("out of pane numbers"))?;
-        write_private(
-            &self.config.runtime_dir.join("next"),
-            next.to_string().as_bytes(),
-        )?;
-        self.next_pane.set(next);
-        Ok(id)
+    /// Take a number. `persist_numbers` must follow before it is shown.
+    pub(crate) fn next_number(&self) -> u32 {
+        let number = self.next_number.get();
+        self.next_number.set(number.saturating_add(1));
+        number
     }
 
-    pub async fn create(self: &Rc<Self>, create: pb::Create) -> Result<u32, String> {
+    /// Have a later server start past the numbers taken, and `spare` more.
+    pub(crate) fn persist_numbers(&self, spare: u32) -> io::Result<()> {
+        let next = self.next_number.get();
+        if next > self.saved_number.get() {
+            let after = next.saturating_add(spare);
+            write_private(
+                &self.config.runtime_dir.join("next"),
+                after.to_string().as_bytes(),
+            )?;
+            self.saved_number.set(after);
+        }
+        Ok(())
+    }
+
+    pub async fn create(self: &Rc<Self>, create: pb::Create) -> Result<u32, Refusal> {
+        let failed = |e: &str| ("spawn_failed", e.to_owned());
         if self.panes.borrow().len() + self.starting.get() >= MAX_PANES {
-            return Err(format!("there are already {MAX_PANES} panes"));
+            return Err(failed(&format!("there are already {MAX_PANES} panes")));
         }
         if create.argv.len() > MAX_ARGS {
-            return Err("too many arguments".into());
+            return Err(failed("too many arguments"));
         }
         let cells = |v: u32, default, max: u16| match u16::try_from(v) {
             Ok(0) => Ok(default),
             Ok(v) if v <= max => Ok(v),
-            _ => Err("size is out of range".to_owned()),
+            _ => Err(failed("size is out of range")),
         };
         let size = WinSize {
             cols: cells(create.cols, 80, MAX_COLUMNS)?,
@@ -220,12 +250,22 @@ impl Server {
             width_px: 0,
             height_px: 0,
         };
-        let id = self.take_id().map_err(|e| e.to_string())?;
+        let id = self.next_number();
+        if id == u32::MAX {
+            return Err(failed("out of pane numbers"));
+        }
+        // A split may take one more, which this write then covers.
+        let target = create.target.as_ref();
+        let splits = matches!(target.and_then(|t| t.to.as_ref()), Some(To::Beside(_)));
+        self.persist_numbers(splits.into())
+            .map_err(|e| failed(&e.to_string()))?;
         let config = &self.config;
         let mut spec = HoldSpec::new(id.to_string(), &config.runtime_dir);
         spec.argv = create.argv.iter().map(OsString::from).collect();
         let cwd = match create.cwd.as_str() {
-            "" => std::env::var("HOME").unwrap_or_else(|_| "/".into()),
+            "" => self
+                .folder_of(target)
+                .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".into())),
             cwd => cwd.into(),
         };
         spec.cwd = Some(PathBuf::from(&cwd));
@@ -251,20 +291,27 @@ impl Server {
         let result = async {
             let handle = spawn_blocking(move || foo_hold::spawn(&spec))
                 .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| text::clean(&e.to_string(), text::MAX_PATH))?;
+                .map_err(|e| failed(&e.to_string()))?
+                .map_err(|e| failed(&text::clean(&e.to_string(), text::MAX_PATH)))?;
             pane::connect(&handle.socket)
                 .await
-                .map_err(|e| format!("cannot reach the holder: {e}"))
+                .map_err(|e| failed(&format!("cannot reach the holder: {e}")))
         }
         .await;
         self.starting.set(self.starting.get() - 1);
         let (stream, hello) = result?;
+        // The target may have gone while the shell started: then the pane
+        // gets a session of its own.
+        let update = self.update(|layout, ids| {
+            layout
+                .add(id, String::new(), create.target.as_ref(), ids)
+                .or_else(|_| layout.add(id, String::new(), None, ids))
+        });
+        let (session, tab) = self.layout.borrow().find(id).unwrap_or((id, id));
         let info = pb::PaneInfo {
             pane: id,
-            // Protocol 1 cannot add to a session or tab: one of each per pane.
-            session: id,
-            tab: id,
+            session,
+            tab,
             name: text::clean(&name, text::MAX_NAME),
             title: String::new(),
             cwd: text::clean(&cwd, text::MAX_PATH),
@@ -281,7 +328,11 @@ impl Server {
             last_resize: 0,
             adopted: false,
         });
+        // The pane is announced before the session that holds it.
         self.broadcast(event(id, pb::event::Kind::Created(info)), (id, 0));
+        if let Ok(update) = update {
+            self.publish(update);
+        }
         Ok(id)
     }
 
@@ -291,14 +342,16 @@ impl Server {
             eprintln!("cannot list panes: {e}");
             Vec::new()
         });
+        let mut highest = 0;
         let mut connecting = JoinSet::new();
         for id in listed.iter().filter_map(|p| p.parse::<u32>().ok()) {
-            self.next_pane.set(self.next_pane.get().max(id + 1));
+            highest = highest.max(id);
             let socket = foo_hold::socket_path(&self.config.runtime_dir, &id.to_string());
             connecting.spawn_local(async move { (id, pane::connect(&socket).await) });
         }
         let mut connected = connecting.join_all().await;
         connected.sort_by_key(|c| c.0);
+        let mut adopted = Vec::new();
         for (id, result) in connected {
             let dir = self.pane_dir(id);
             let (stream, hello) = match result {
@@ -325,8 +378,6 @@ impl Server {
                 .unwrap_or_default();
             let mut info = pb::PaneInfo {
                 pane: id,
-                session: id,
-                tab: id,
                 // The holder says again whether it is asking.
                 asks_secret: false,
                 can_check_secret: hello.version >= 2,
@@ -341,7 +392,7 @@ impl Server {
                 width_px: 0,
                 height_px: 0,
             };
-            self.insert(Start {
+            adopted.push(Start {
                 stream,
                 hello,
                 info,
@@ -350,10 +401,25 @@ impl Server {
                 adopted: true,
             });
         }
+        let ids: Vec<u32> = adopted.iter().map(|s| s.info.pane).collect();
+        let layout = Layout::restore(&arrange::saved(&self.config.runtime_dir), &ids);
+        let past = highest.max(layout.highest()).saturating_add(1);
+        self.next_number.set(self.next_number.get().max(past));
+        if let Err(e) = self.persist_numbers(0) {
+            eprintln!("cannot save the next number: {e}");
+        }
+        for mut start in adopted {
+            (start.info.session, start.info.tab) = layout.find(start.info.pane).unwrap_or_default();
+            self.insert(start);
+        }
+        self.layout.replace(layout);
+        self.save_layout();
     }
 }
 
-fn prepare(config: &Config) -> io::Result<(std::fs::File, std::os::unix::net::UnixListener)> {
+type Prepared = (std::fs::File, std::os::unix::net::UnixListener, String);
+
+fn prepare(config: &Config) -> io::Result<Prepared> {
     paths::private_dir(&config.runtime_dir)?;
     paths::private_dir(&config.runtime_dir.join("panes"))?;
     let lock = std::fs::OpenOptions::new()
@@ -365,6 +431,7 @@ fn prepare(config: &Config) -> io::Result<(std::fs::File, std::os::unix::net::Un
     // Connecting to a holder evicts its server, so there can be only one.
     flock(&lock, FlockOperation::NonBlockingLockExclusive)
         .map_err(|_| io::Error::other("a server is already running"))?;
+    let instance = arrange::instance(&config.runtime_dir)?;
     let socket = paths::socket(&config.runtime_dir);
     match std::fs::remove_file(&socket) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -374,7 +441,7 @@ fn prepare(config: &Config) -> io::Result<(std::fs::File, std::os::unix::net::Un
         .map_err(|e| io::Error::other(format!("{}: {e}", socket.display())))?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-    Ok((lock, listener))
+    Ok((lock, listener, instance))
 }
 
 async fn run(server: Rc<Server>, listener: UnixListener, ready: impl FnOnce()) -> io::Result<()> {
@@ -424,7 +491,7 @@ pub fn serve(config: Config, ready: impl FnOnce(Result<(), String>)) -> ExitCode
             .build()?;
         Ok((prepared, runtime))
     });
-    let ((lock, listener), runtime) = match started {
+    let ((lock, listener, instance), runtime) = match started {
         Ok(started) => started,
         Err(e) => {
             report(Err(e.to_string()));
@@ -439,8 +506,11 @@ pub fn serve(config: Config, ready: impl FnOnce(Result<(), String>)) -> ExitCode
     let server = Rc::new(Server {
         config,
         panes: RefCell::default(),
+        layout: RefCell::default(),
         clients: RefCell::default(),
-        next_pane: Cell::new(next),
+        next_number: Cell::new(next),
+        saved_number: Cell::new(next),
+        instance,
         starting: Cell::new(0),
         next_request: Cell::new(0),
     });

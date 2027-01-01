@@ -357,6 +357,49 @@
           "kind": "control",
           "message": {
             "json": {
+              "close": {
+                "pane": 8
+              },
+              "id": 15
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080f8a01020808"
+        }
+      ],
+      "hex": "090100080f8a01020808",
+      "name": "control close"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "closeReply": {
+                "result": "KEPT",
+                "session": 11
+              },
+              "id": 15
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "080f52040802100b"
+        }
+      ],
+      "hex": "0a0100080f52040802100b",
+      "name": "control close reply"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
               "helloReply": {
                 "ghosttyCommit": "0123abcd",
                 "instance": "00112233445566778899aabbccddeeff",

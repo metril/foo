@@ -203,3 +203,108 @@ fn output_beyond_the_ring_while_no_server_runs_becomes_a_snapshot() {
     c.input(pane, b"live\n");
     c.see(pane, "live\r\nlive");
 }
+
+fn instance(c: &Client) -> String {
+    let id = c.hello.instance.clone();
+    assert!(
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{id:?}"
+    );
+    id
+}
+
+#[test]
+fn the_layout_and_instance_survive_a_restart() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let below = c.create_at(&["cat"], beside(first, true));
+    let tab = c.create_at(&["cat"], To::Session(first));
+    let other = c.create("exec cat");
+    let Some(pb::node::Kind::Split(split)) = c.sessions()[0].tabs[0].root.clone().unwrap().kind
+    else {
+        panic!("no split")
+    };
+    for request in [
+        Request::SetWeights(pb::SetWeights {
+            split: split.split,
+            weights: vec![3000, 7000],
+        }),
+        Request::Rename(pb::Rename {
+            what: Some(pb::rename::What::Session(first)),
+            name: "work".into(),
+        }),
+        Request::Rename(pb::Rename {
+            what: Some(pb::rename::What::Tab(tab)),
+            name: "logs".into(),
+        }),
+        Request::MoveSession(pb::MoveSession {
+            session: other,
+            index: 0,
+        }),
+    ] {
+        assert_eq!(c.request(request), Reply::Done(pb::Done {}));
+    }
+    let (sessions, id) = (c.sessions(), instance(&c));
+    assert_eq!(sessions[0].session, other);
+    assert_eq!(panes_of(&sessions[1]), [vec![first, below], vec![tab]]);
+
+    // Told to stop, and then as a crash would.
+    unsafe { libc::kill(fx.pid() as i32, libc::SIGTERM) };
+    fx.wait_exit();
+    fx.start();
+    let mut c = fx.connect();
+    assert_eq!((c.sessions(), instance(&c)), (sessions.clone(), id.clone()));
+    fx.kill_server();
+    fx.start();
+    let mut c = fx.connect();
+    assert_eq!((c.sessions(), instance(&c)), (sessions, id));
+    let new = c.create("exec cat");
+    assert!(new > split.split && new > other, "numbers are not reused");
+}
+
+#[test]
+fn a_pane_that_died_while_no_server_ran_is_dropped() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let second = c.create_at(&["cat"], beside(first, false));
+    let holder = holder(&fx, second);
+    fx.kill_server();
+    unsafe { libc::kill(holder, libc::SIGKILL) };
+    fx.start();
+    let sessions = fx.connect().sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(panes_of(&sessions[0]), [vec![first]]);
+}
+
+#[test]
+fn panes_of_an_older_server_become_sessions() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let second = c.create_at(&["cat"], beside(first, false));
+    let layout = fx.runtime().join("layout");
+    let check = |fx: &Fixture| {
+        let mut c = fx.connect();
+        let sessions = c.sessions();
+        let seen: Vec<_> = sessions.iter().map(|s| (s.session, panes_of(s))).collect();
+        assert_eq!(
+            seen,
+            [(first, vec![vec![first]]), (second, vec![vec![second]])]
+        );
+        let panes = c.list();
+        assert_eq!((panes[1].session, panes[1].tab), (second, second));
+    };
+    fx.kill_server();
+    std::fs::remove_file(&layout).unwrap();
+    fx.start();
+    check(&fx);
+    // One too large to be a layout is no layout.
+    fx.kill_server();
+    std::fs::write(&layout, vec![0; (1 << 20) + 1]).unwrap();
+    fx.start_logged();
+    check(&fx);
+    let log = std::fs::read_to_string(fx.dir.join("log")).unwrap();
+    assert_eq!(log.matches("cannot read the layout").count(), 1, "{log}");
+}

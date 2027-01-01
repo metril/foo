@@ -27,7 +27,7 @@ message ClientMessage {
     SetWeights set_weights = 14;
     Rename rename = 15;
     MoveSession move_session = 16;
-    // 17 is Close.
+    Close close = 17;
   }
 }
 
@@ -45,6 +45,8 @@ message ServerMessage {
     Error error = 8;
     // Success of a request that has no reply of its own.
     Done done = 9;
+    // Version 3.
+    CloseReply close_reply = 10;
   }
 }
 
@@ -159,6 +161,23 @@ message Focus {
 
 message Kill {
   uint32 pane = 1;
+}
+
+// Closes a pane on the screen: an idle shell is ended, anything else is kept.
+// Version 3.
+message Close {
+  uint32 pane = 1;
+}
+
+message CloseReply {
+  enum Result {
+    RESULT_UNSPECIFIED = 0;
+    ENDED = 1;
+    KEPT = 2;
+  }
+  Result result = 1;
+  // Where a kept pane is now.
+  uint32 session = 2;
 }
 
 message Ack {

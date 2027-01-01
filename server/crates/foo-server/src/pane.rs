@@ -43,6 +43,8 @@ const YIELD_AFTER: usize = 128 << 10;
 pub struct Pane {
     pub id: u32,
     server: Rc<Server>,
+    /// The program in the pane, as the holder knows it.
+    pub program_pid: u32,
     pub info: RefCell<pb::PaneInfo>,
     screen: RefCell<Option<Rc<Screen>>>,
     pub io: RefCell<Io>,
@@ -216,6 +218,7 @@ impl Pane {
         let pane = Rc::new(Pane {
             id,
             server: Rc::clone(server),
+            program_pid: start.hello.pid,
             info: RefCell::new(start.info),
             screen: RefCell::new(Some(Rc::new(screen))),
             io: RefCell::new(Io {
@@ -343,7 +346,7 @@ impl Pane {
         if self.info.borrow().asks_secret != asking {
             self.info.borrow_mut().asks_secret = asking;
             let message = event(self.id, pb::event::Kind::AsksSecret(asking));
-            self.server.broadcast_since(2, message, (self.id, 3));
+            self.server.broadcast_since(2, message, Some((self.id, 3)));
         }
     }
 

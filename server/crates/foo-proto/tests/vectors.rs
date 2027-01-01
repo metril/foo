@@ -430,6 +430,22 @@ fn version_3(cases: &mut Cases) {
         ),
     );
     cases.control(
+        "control close",
+        CLIENT,
+        client(15, C::Close(pb::Close { pane: 8 })),
+    );
+    cases.control(
+        "control close reply",
+        SERVER,
+        server(
+            15,
+            S::CloseReply(pb::CloseReply {
+                result: pb::close_reply::Result::Kept.into(),
+                session: 11,
+            }),
+        ),
+    );
+    cases.control(
         "control hello reply with an instance",
         SERVER,
         server(

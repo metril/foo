@@ -577,7 +577,7 @@ public final class Connection {
                 pending[message.id] = nil
                 publish(.created(token: token, pane: reply.pane))
             }
-        case .done:
+        case .done, .closeReply:
             pending[message.id] = nil
         case .attached(let attached):
             pending[message.id] = nil
