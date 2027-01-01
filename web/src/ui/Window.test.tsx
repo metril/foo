@@ -1,0 +1,121 @@
+// @vitest-environment happy-dom
+import { signal } from "@preact/signals";
+import { render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PaneInfo } from "../gen/foo_pb.ts";
+import type { Link, LinkState } from "../link/link.ts";
+import type { Sessions } from "../sessions.ts";
+import { FakeView } from "../testing.ts";
+import { App } from "./App.tsx";
+
+const HOSTILE = '<img src=x onerror="alert(1)">';
+const pane = (id: number, more: Partial<PaneInfo> = {}) =>
+  ({ pane: id, name: "shell", title: "", cwd: "/home/ann/api", asksSecret: false, ...more }) as PaneInfo;
+
+function fake(...panes: PaneInfo[]) {
+  const link = {
+    state: signal<LinkState>("online"),
+    serverUp: signal(true),
+    host: signal({ name: "atlas", user: "ann" }),
+    error: signal(""),
+    logout: vi.fn(),
+  };
+  const sessions = {
+    list: signal(panes),
+    shown: signal(panes[0]?.pane ?? 0),
+    show: vi.fn(),
+    create: vi.fn(),
+    end: vi.fn(),
+    open: vi.fn(),
+    close: vi.fn(),
+  };
+  const views: FakeView[] = [];
+  const terminals = {
+    createView: () => (views.push(new FakeView()), views.at(-1)!),
+    loadFont: () => Promise.resolve(),
+  };
+  const draw = () =>
+    act(() => render(<App link={link as unknown as Link} sessions={sessions as unknown as Sessions} terminals={terminals} />, document.body));
+  return { link, sessions, views, draw };
+}
+const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".row")];
+const key = (target: Element, init: KeyboardEventInit) =>
+  act(() => void target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })));
+
+beforeEach(() => {
+  // happy-dom draws no dialogs.
+  HTMLDialogElement.prototype.showModal ??= function () {};
+});
+afterEach(() => act(() => render(null, document.body)));
+
+it("titles are shown as text", () => {
+  const { draw } = fake(pane(1, { title: HOSTILE, cwd: HOSTILE }));
+  draw();
+  expect($("img")).toBeNull();
+  expect($(".row .name").textContent).toBe(HOSTILE);
+  expect($(".pane h2").textContent).toBe(HOSTILE);
+  expect($(".row .folder").textContent).toBe(HOSTILE);
+  expect(document.title).toBe(`${HOSTILE} · atlas`);
+});
+
+it("shows a row for each session, and the shown one's pane", () => {
+  const { draw, sessions } = fake(pane(1, { title: "ann@atlas: ~/api" }), pane(2, { name: "htop", asksSecret: true }));
+  draw();
+  expect(rows().map((r) => r.textContent)).toEqual(["shell~/api", "htop~/apineeds you"]);
+  expect(rows().map((r) => r.querySelector("svg")!.getAttribute("data-icon"))).toEqual(["shell", "monitor"]);
+  expect(rows().map((r) => r.getAttribute("aria-current"))).toEqual(["true", null]);
+  expect($(".pane header").textContent).toBe("atlasshell~/api");
+  act(() => rows()[1]!.click());
+  expect(sessions.show).toHaveBeenCalledWith(2);
+});
+
+it("keeps the window, and the terminal, while reconnecting", async () => {
+  const { draw, link, views } = fake(pane(1));
+  draw();
+  await vi.waitFor(() => expect(views).toHaveLength(1));
+  act(() => void (link.state.value = "offline"));
+  expect($(".host p").textContent).toBe("Reconnecting…");
+  act(() => void (link.state.value = "connecting"));
+  expect($(".window")).not.toBeNull();
+  expect(views[0]!.disposed).toBe(false);
+});
+
+it("creates a session with the keyboard shortcut, and gets back to the list", () => {
+  const { draw, sessions } = fake(pane(1));
+  draw();
+  key(document.body, { code: "KeyN", altKey: true, shiftKey: true });
+  expect(sessions.create).toHaveBeenCalledOnce();
+  key(document.body, { code: "KeyS", altKey: true, shiftKey: true });
+  expect(document.activeElement).toBe(rows()[0]);
+});
+
+it("ends a session from the row's menu, asking first", () => {
+  const { draw, sessions } = fake(pane(1, { name: "build" }));
+  draw();
+  rows()[0]!.focus();
+  key(rows()[0]!, { key: "F10", shiftKey: true });
+  const item = $<HTMLButtonElement>('[role="menuitem"]');
+  expect(document.activeElement).toBe(item);
+  key(item, { key: "Escape" });
+  expect($('[role="menu"]')).toBeNull();
+  expect(document.activeElement).toBe(rows()[0]);
+
+  act(() => void rows()[0]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
+  expect($("dialog p").textContent).toBe("End build? The program in it will be closed.");
+  expect(sessions.end).not.toHaveBeenCalled();
+  act(() => $<HTMLButtonElement>("dialog .primary").click());
+  expect(sessions.end).toHaveBeenCalledWith(1);
+  expect($("dialog")).toBeNull();
+});
+
+it("has Log out in the host block's menu", () => {
+  const { draw, link } = fake();
+  draw();
+  key($(".host button"), { key: "ContextMenu" });
+  expect($('[role="menuitem"]').textContent).toBe("Log out");
+  act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
+  expect(link.logout).toHaveBeenCalled();
+});

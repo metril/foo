@@ -1,0 +1,185 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Attached_Mode } from "./gen/foo_pb.ts";
+import { PaneStream } from "./pane.ts";
+import { connection, FakeView } from "./testing.ts";
+import type { ClientEvents } from "./wire/client.ts";
+
+let frames: (() => void)[];
+beforeEach(() => {
+  frames = [];
+  vi.stubGlobal("requestAnimationFrame", (f: () => void) => frames.push(f));
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+});
+afterEach(() => vi.unstubAllGlobals());
+const frame = () => frames.splice(0).forEach((f) => f());
+
+function pane() {
+  const view = new FakeView();
+  const stream = new PaneStream(3, view);
+  const events: ClientEvents = {
+    attached: (a) => stream.attached(a),
+    output: (_, bytes) => stream.output(bytes),
+    snapshot: (_, bytes) => stream.snapshot(bytes),
+  };
+  /** A new connection, with the attach the stream sends on it. */
+  const connect = async () => {
+    const server = connection(events);
+    stream.attach(server.client);
+    await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
+    const attach = server.all("attach")[0]!;
+    const attached = (mode: Attached_Mode, startSeq: bigint, id = attach.id, cols = 80, rows = 24) =>
+      server.say({ case: "attached", value: { pane: 3, mode, startSeq, cols, rows } }, id);
+    return { ...server, attach, attached };
+  };
+  return { view, stream, connect };
+}
+const acks = (server: { all(kind: "ack"): { seq: bigint }[] }) => server.all("ack").map((a) => a.seq);
+
+it("replays from where it stopped", async () => {
+  const { view, stream, connect } = pane();
+  const first = await connect();
+  expect(first.attach).toMatchObject({ pane: 3, cols: 80, rows: 24, widthPx: 640, heightPx: 408 });
+  expect(first.attach.haveSeq).toBeUndefined();
+  first.attached(Attached_Mode.SCREEN_TEXT, 100n);
+  first.snapshot(3, "screen ");
+  first.snapshot(3, "");
+  await vi.waitFor(() => expect(stream.state.value).toBe("live"));
+  expect(acks(first)).toEqual([100n]);
+
+  view.auto = false;
+  first.output(3, "abc");
+  first.output(3, "de");
+  await vi.waitFor(() => expect(view.log).toContain("write de"));
+  // The connection drops with both writes still queued.
+  stream.offline();
+  expect(stream.state.value).toBe("offline");
+  const second = connection({ attached: (a) => stream.attached(a), output: (_, b) => stream.output(b) });
+  stream.attach(second.client);
+  await new Promise((r) => setImmediate(r));
+  expect(second.all("attach")).toEqual([]);
+  view.process();
+  await vi.waitFor(() => expect(second.all("attach")).toHaveLength(1));
+  expect(second.all("attach")[0]!.haveSeq).toBe(105n);
+
+  view.auto = true;
+  // Output of the old attachment is not the screen's: the replay brings it.
+  second.output(3, "stray");
+  second.say({ case: "attached", value: { pane: 3, mode: Attached_Mode.REPLAY, startSeq: 105n, cols: 80, rows: 24 } });
+  second.output(3, "fg");
+  await vi.waitFor(() => expect(view.screen).toBe("screen abcdefg"));
+  expect(stream.state.value).toBe("live");
+});
+
+it("starts over when a restore was cut off", async () => {
+  const { view, stream, connect } = pane();
+  const first = await connect();
+  first.attached(Attached_Mode.SCREEN_TEXT, 100n);
+  first.snapshot(3, "half a ");
+  stream.offline();
+
+  const second = await connect();
+  expect(second.attach.haveSeq).toBeUndefined();
+  second.attached(Attached_Mode.SCREEN_TEXT, 200n);
+  second.snapshot(3, "whole ");
+  second.snapshot(3, "screen");
+  second.snapshot(3, "");
+  await vi.waitFor(() => expect(view.screen).toBe("whole screen"));
+  expect(view.log.filter((l) => l.startsWith("restore"))).toEqual(["restore whole screen"]);
+});
+
+it("output that arrives during a restore follows it", async () => {
+  const { view, connect } = pane();
+  const server = await connect();
+  view.auto = false;
+  server.attached(Attached_Mode.SCREEN_TEXT, 10n);
+  server.snapshot(3, "screen");
+  server.snapshot(3, "");
+  server.output(3, " more");
+  await vi.waitFor(() => expect(view.log).toContain("write  more"));
+  expect(acks(server)).toEqual([]);
+  view.process();
+  expect(view.screen).toBe("screen more");
+  // The snapshot's end is acknowledged at once, although it counts no bytes.
+  await vi.waitFor(() => expect(acks(server)).toEqual([10n]));
+});
+
+it("a restart from the server replaces the screen", async () => {
+  const { view, stream, connect } = pane();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n);
+  view.auto = false;
+  server.output(3, "old");
+  await vi.waitFor(() => expect(view.log).toContain("write old"));
+  // The server dropped the backlog.
+  server.attached(Attached_Mode.SCREEN_TEXT, 5_000_000n, 0);
+  server.snapshot(3, "now");
+  server.snapshot(3, "");
+  view.process();
+  await vi.waitFor(() => expect(view.log).toContain("restore now"));
+  view.process();
+  await vi.waitFor(() => expect(view.screen).toBe("now"));
+  await vi.waitFor(() => expect(acks(server)).toEqual([5_000_000n]));
+
+  // What the dropped stream had queued counts for nothing.
+  stream.offline();
+  expect((await connect()).attach.haveSeq).toBe(5_000_000n);
+});
+
+it("resizes stay in order with output", async () => {
+  const { view, stream, connect } = pane();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n);
+  await vi.waitFor(() => expect(view.log).toEqual(["size 80x24"]));
+  view.auto = false;
+  view.log = [];
+  server.output(3, "before");
+  stream.resized(100, 30);
+  server.output(3, "after");
+  await vi.waitFor(() => expect(view.log).toEqual(["write before"]));
+  view.process();
+  await vi.waitFor(() => expect(view.log).toEqual(["write before", "done before", "size 100x30", "write after"]));
+});
+
+it("sends focus and its size only when it has to", async () => {
+  const { view, stream, connect } = pane();
+  const server = await connect();
+  server.attached(Attached_Mode.REPLAY, 0n);
+  const types = () => server.sent.slice(1).map((m) => ("input" in m ? m.input : m.body.case));
+
+  // Attaching made this page the one in use.
+  stream.input(new TextEncoder().encode("a"));
+  stream.activate();
+  frame();
+  expect(types()).toEqual(["a"]);
+
+  // Several layout changes in a frame are one resize, and none if nothing changed.
+  stream.fit();
+  frame();
+  view.fits = { ...view.fits, cols: 90 };
+  stream.fit();
+  view.fits = { ...view.fits, cols: 100 };
+  stream.fit();
+  expect(frames).toHaveLength(1);
+  frame();
+  expect(server.all("resize")).toMatchObject([{ pane: 3, cols: 100, rows: 24 }]);
+
+  // Our own size coming back changes nothing; another client's does.
+  stream.resized(100, 24);
+  stream.input(new TextEncoder().encode("b"));
+  stream.resized(40, 10);
+  stream.input(new TextEncoder().encode("c"));
+  stream.input(new TextEncoder().encode("d"));
+  stream.away();
+  stream.activate();
+  expect(types()).toEqual(["a", "resize", "b", "focus", "c", "d", "focus"]);
+});
+
+it("detaches, and closes its terminal, when it is done with", async () => {
+  const { view, stream, connect } = pane();
+  const server = await connect();
+  stream.dispose();
+  expect(server.all("detach")).toMatchObject([{ pane: 3 }]);
+  expect(view.disposed).toBe(true);
+  stream.input(new TextEncoder().encode("a"));
+  expect(server.sent).toHaveLength(2);
+});

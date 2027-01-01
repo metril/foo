@@ -1,30 +1,18 @@
-// Which screen the page shows. Once logged in, a placeholder until there are
-// sessions and terminals to show.
+// Which screen the page shows.
+import { useRef } from "preact/hooks";
 import type { Link } from "../link/link.ts";
-import { Login, ServerIcon } from "./Login.tsx";
+import type { Sessions } from "../sessions.ts";
+import { Login } from "./Login.tsx";
+import type { Terminals } from "./PaneCard.tsx";
+import { Window } from "./Window.tsx";
 
-function Connected({ link }: { link: Link }) {
-  const up = link.serverUp.value;
-  return (
-    <main class="card">
-      <header>
-        <ServerIcon />
-        <div>
-          <h1>{link.host.value?.name}</h1>
-          <p class="muted">{up ? "Connected" : "No Foo server is running."}</p>
-        </div>
-      </header>
-      {link.error.value && <p class="error" role="alert">{link.error.value}</p>}
-      {!up && <button class="primary" onClick={() => link.startServer()}>Start the server</button>}
-      <button onClick={() => link.logout()}>Log out</button>
-    </main>
-  );
-}
-
-export function App({ link }: { link: Link }) {
-  switch (link.state.value) {
-    case "online":
-      return <Connected link={link} />;
+export function App({ link, sessions, terminals }: { link: Link; sessions: Sessions; terminals: Terminals }) {
+  // Once logged in, a lost connection leaves the window where it is.
+  const seen = useRef(false);
+  const state = link.state.value;
+  if (state !== "connecting" && state !== "offline") seen.current = state === "online";
+  if (seen.current) return <Window link={link} sessions={sessions} terminals={terminals} />;
+  switch (state) {
     case "login":
     case "other-host":
       return <Login link={link} />;
@@ -37,7 +25,7 @@ export function App({ link }: { link: Link }) {
     default:
       return (
         <p class="status" role="status">
-          {link.state.value === "offline" ? "Reconnecting…" : "Connecting…"}
+          {state === "offline" ? "Reconnecting…" : "Connecting…"}
         </p>
       );
   }

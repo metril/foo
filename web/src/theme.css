@@ -16,6 +16,11 @@
   --host: rgb(45 196 182);
   --on-host: #101113;
   --shadow: 0 24px 60px rgb(0 0 0 / .35);
+  --term: #131416;
+  --term-text: #d5d8dc;
+  --term-select: #3b4a63;
+  --current: #3b3e44;
+  --hover: #303236;
   --radius: 16px;
   --radius-control: 9px;
   --gap: 12px;
@@ -37,6 +42,11 @@
     --accent: #1c64b8;
     --warn: #a4480c;
     --shadow: 0 24px 60px rgb(20 25 35 / .14);
+    --term: #fff;
+    --term-text: #1d1f23;
+    --term-select: #cadcf4;
+    --current: #d9dce2;
+    --hover: #e2e4e8;
   }
 }
 

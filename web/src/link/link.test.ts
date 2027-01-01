@@ -684,6 +684,7 @@ it.each([
   expect(Socket.all).toHaveLength(opened);
   expect(link.state.value).toBe("login");
   expect(link.busy.value).toBe(false);
+  expect(link.error.value).toBe("The connection was interrupted. Try again.");
 });
 
 it("counts the time away of a page that started hidden", async () => {

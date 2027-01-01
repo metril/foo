@@ -1,0 +1,258 @@
+/* The list of sessions and the pane, as in the mockups. */
+.window {
+  position: fixed;
+  inset: 0;
+  display: flex;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 min(284px, 40%);
+  /* Long folders are cut short rather than widening the list. */
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 10px 10px;
+}
+
+.host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 6px 0 8px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--host) 17%, transparent);
+}
+
+.host > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.host .tile {
+  width: 28px;
+  height: 28px;
+}
+
+.host h1,
+.host p,
+.row span,
+.pane h2,
+.pane .folder {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.host p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 15px;
+}
+
+.host .error {
+  color: var(--warn);
+}
+
+button.icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  background: none;
+}
+
+button.icon:hover:enabled {
+  background: var(--raised);
+}
+
+.sidebar ul {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow: auto;
+  margin-top: 2px;
+  padding: 0;
+  list-style: none;
+}
+
+button.row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px 0 12px;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+}
+
+button.row:hover {
+  background: var(--hover);
+}
+
+button.row[aria-current] {
+  background: var(--current);
+}
+
+/* Inside the row, as the list would cut an outline off. */
+button.row:focus-visible {
+  outline-offset: -2px;
+}
+
+.row svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.row .name {
+  flex: 0 1 auto;
+}
+
+.row .folder {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.row .state {
+  flex: none;
+  font-size: 12px;
+}
+
+.row.waiting svg,
+.row .state {
+  color: var(--warn);
+}
+
+/* What is no longer current is dimmed. */
+.sidebar.lost ul {
+  opacity: .55;
+}
+
+.window main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px 8px 8px 0;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--host);
+  border-radius: 12px;
+  background: var(--term);
+}
+
+.pane header {
+  flex: none;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px 0 8px;
+}
+
+.pane header > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.chip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--host) 17%, transparent);
+  /* The host's colour, darkened or lightened enough to read. */
+  color: color-mix(in srgb, var(--host) 70%, var(--text));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.chip svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pane h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pane .folder {
+  color: var(--muted);
+}
+
+.term {
+  flex: 1;
+  min-height: 0;
+  padding: 2px 4px 8px 12px;
+}
+
+/* A pane that another client made larger is cut off. */
+.term > div {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* The screen stays readable, dimmed once it has been stale for a second. */
+.term.offline {
+  opacity: .5;
+  transition: opacity 0s 1s;
+}
+
+.menu {
+  position: fixed;
+  z-index: 10;
+  display: grid;
+  min-width: 180px;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--field);
+  box-shadow: var(--shadow);
+}
+
+.menu button {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: none;
+  text-align: left;
+}
+
+.menu button:hover,
+.menu button:focus-visible {
+  background: var(--raised);
+}
+
+dialog {
+  margin: auto;
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(10 11 12 / .5);
+}
+
+.actions {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 8px;
+}

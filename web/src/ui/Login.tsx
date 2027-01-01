@@ -1,15 +1,6 @@
 // What a page that is not logged in shows.
 import type { Link } from "../link/link.ts";
-
-export function ServerIcon() {
-  return (
-    <span class="tile">
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M3 2.5h10v4.5H3zM3 9h10v4.5H3zM5.5 4.75h.01M5.5 11.25h.01M8 4.75h3M8 11.25h3" />
-      </svg>
-    </span>
-  );
-}
+import { Icon } from "./icons.tsx";
 
 export function Login({ link }: { link: Link }) {
   const host = link.host.value;
@@ -21,7 +12,9 @@ export function Login({ link }: { link: Link }) {
   return (
     <main class="card">
       <header>
-        <ServerIcon />
+        <span class="tile">
+          <Icon name="server" />
+        </span>
         <div>
           <h1>{host?.name ?? "Foo"}</h1>
           <p class="muted">Foo server</p>

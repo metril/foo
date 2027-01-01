@@ -59,6 +59,6 @@ it("asks before logging in to a different host", () => {
 it("says that storage is blocked", () => {
   const link = fake();
   link.state.value = "blocked";
-  act(() => render(<App link={link as unknown as Link} />, document.body));
+  act(() => render(<App link={link as unknown as Link} sessions={{} as never} terminals={{} as never} />, document.body));
   expect(document.body.textContent).toBe("Your browser is blocking storage for this page, so Foo can't keep you logged in.");
 });

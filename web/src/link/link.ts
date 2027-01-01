@@ -230,6 +230,7 @@ export class Link {
       // A password is not sent again unless the person does it.
       if (!this.dropPassword()) return this.connect();
       this.drop();
+      this.error.value = "The connection was interrupted. Try again.";
       this.state.value = "login";
     } else if (doubt) {
       this.check();
