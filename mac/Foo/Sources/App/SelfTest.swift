@@ -129,6 +129,7 @@ final class SelfTest: @unchecked Sendable {
         checkPixels(terminal)
         checkFrameDelivery(terminal)
         checkResizeCoverage()
+        measureFeed(terminal, "feed_before_sessions_mb_per_s", megabytes: 50)
         checkSessions()
         lock.lock()
         checksDone = true
@@ -416,18 +417,36 @@ final class SelfTest: @unchecked Sendable {
         }
         let expected = Self.lines(String(decoding: fixture("vim.expected", "txt") ?? Data(), as: UTF8.self))
             .filter { !$0.isEmpty }
+        var opened: [Terminal] = []
         SessionScenarios(
             executable: executable, askPassHelper: helper, snapshotFile: snapshot,
             scratch: output.appendingPathComponent("sessions-\(getpid())"),
             terminal: { [self] in
                 guard let terminal = makeTerminal() else { return nil }
+                opened.append(terminal)
                 return SurfaceScenarioTerminal(terminal: terminal, expected: expected)
             },
             record: { [self] in record($0, $1, $2) }
         ).run()
+        // Left open they would go on drawing during the measurements.
+        for terminal in opened {
+            let closed = DispatchSemaphore(value: 0)
+            main {
+                terminal.view.close { closed.signal() }
+                terminal.window.close()
+            }
+            _ = closed.wait(timeout: .now() + 5)
+        }
     }
 
     // MARK: Metrics
+
+    private func measureFeed(_ t: Terminal, _ name: String, megabytes: Int) {
+        let start = DispatchTime.now().uptimeNanoseconds
+        guard Self.flood(t.feed, megabytes: megabytes) else { return }
+        flush(t.feed)
+        set(name, Double(megabytes) * 1e9 / Double(DispatchTime.now().uptimeNanoseconds - start))
+    }
 
     private func measure(_ t: Terminal) {
         send(t, "\u{1b}c")
@@ -454,11 +473,7 @@ final class SelfTest: @unchecked Sendable {
         Thread.sleep(forTimeInterval: 5)
         set("idle_cpu_percent", (Self.cpuSeconds() - cpu) / 5 * 100)
 
-        let start = DispatchTime.now().uptimeNanoseconds
-        guard Self.flood(t.feed, megabytes: 100) else { return }
-        flush(t.feed)
-        let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-        set("feed_mb_per_s", 100 / seconds)
+        measureFeed(t, "feed_mb_per_s", megabytes: 100)
         set("memory_after_flood_mb", Self.footprintMB())
     }
 
