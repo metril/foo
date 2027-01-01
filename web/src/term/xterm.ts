@@ -63,13 +63,20 @@ export const createView: CreateView = (el, on) => {
   });
 
   const encoder = new TextEncoder();
-  // Pasted text goes out even if it looks like a report.
-  let pasted: string | undefined;
-  el.addEventListener("paste", (event) => (pasted = event.clipboardData?.getData("text/plain")), true);
+  // Pastes are taken over, without Esc or C1 controls: xterm.js brackets the
+  // text as it is, and it could end the paste early. Nor can it then look like
+  // a report. Dropped text xterm.js does not take.
+  el.addEventListener(
+    "paste",
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      term.paste((event.clipboardData?.getData("text/plain") ?? "").replace(/[\x1b\x80-\x9f]/g, ""));
+    },
+    true,
+  );
   term.onData((data) => {
-    if (isReport(data) && data !== pasted) return;
-    pasted = undefined;
-    on.input(encoder.encode(data));
+    if (!isReport(data)) on.input(encoder.encode(data));
   });
   // xterm.js's own focus reports are dropped above, as it also makes them while
   // reading output; these are made when the focus really moves.

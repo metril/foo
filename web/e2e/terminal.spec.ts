@@ -167,6 +167,30 @@ test("several lines are pasted as they are", async ({ page, host, faults }) => {
   expect(host.read("pasted")).toBe("one two\n  three\nfour\n");
 });
 
+test("a paste cannot end itself early", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  await page.evaluate(() => {
+    const from = document.body.appendChild(document.createElement("textarea"));
+    from.id = "from";
+    from.value = "one\x1b[201~two\u009b201~\tthree\n";
+    from.select();
+    from.focus();
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.evaluate(() => document.getElementById("from")!.remove());
+  await page.locator(".term .xterm-screen").click();
+  // `cat` is given the brackets too, as a program that asks for them is.
+  await term.enter("clear; printf '\\e[?2004h'; echo ready; cat > pasted; echo got$((1+1))");
+  await term.shows(/^ready$/m);
+  await page.keyboard.press("Shift+Insert");
+  await term.shows("three");
+  // One ends the line that the closing bracket is on, one the input.
+  await page.keyboard.press("Control+d");
+  await page.keyboard.press("Control+d");
+  await term.shows(/got2$/m);
+  expect(host.read("pasted")).toBe("\x1b[200~one[201~two201~\tthree\n\x1b[201~");
+});
+
 for (const what of ["web", "server"] as const) {
   test(`foo ${what} killed and restarted in the middle of output`, async ({ page, host, faults }) => {
     const term = await shell(host, page, faults);

@@ -73,12 +73,30 @@ it("reports a real focus and blur, if the program asked", async () => {
   expect(sent).toEqual([]);
 });
 
+function paste(textarea: Element, clipboard: string): Event {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { getData: () => clipboard } });
+  textarea.dispatchEvent(event);
+  return event;
+}
+
 it("takes pasted text for what it is, even if it looks like a report", async () => {
   const { textarea, sent } = view();
-  const paste = new Event("paste", { bubbles: true, cancelable: true });
-  Object.defineProperty(paste, "clipboardData", { value: { getData: () => "\x1b[I" } });
-  textarea.dispatchEvent(paste);
-  expect(sent).toEqual(["\x1b[I"]);
+  expect(paste(textarea, "\x1b[I").defaultPrevented).toBe(true);
+  expect(sent).toEqual(["[I"]);
+});
+
+it("pastes without Esc or C1 controls, so a paste cannot end early", async () => {
+  const { textarea, sent, write } = view();
+  await write("\x1b[?2004h");
+  paste(textarea, "a\x1b[201~b\u009b201~c\u0080\u009f\td é\ne\x03");
+  expect(sent).toEqual(["\x1b[200~a[201~b201~c\td é\re\x03\x1b[201~"]);
+});
+
+it("still sends Esc when it is typed", () => {
+  const { textarea, sent } = view();
+  textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+  expect(sent).toEqual(["\x1b"]);
 });
 
 it("a program's focus reports reach the server once, from the page in use only", async () => {
