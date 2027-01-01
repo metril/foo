@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { mkdirSync, writeFileSync } from "node:fs";
 import { defineConfig, type Plugin } from "vite";
 import { licenses } from "./scripts/licenses.mjs";
@@ -24,5 +25,7 @@ export default defineConfig({
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
   },
+  // e2e/ is Playwright's.
+  test: { include: ["src/**/*.test.{ts,tsx}"] },
   plugins: [versionFile, licenses("../build/web/licenses")],
 });
