@@ -451,6 +451,39 @@ it("does not reload for a newer host while a password field is open", async () =
   expect(address.reload).toHaveBeenCalledOnce();
 });
 
+it("keeps a put-off reload for when the host is there", async () => {
+  const link = await online();
+  link.typing.value = true;
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.in("newer");
+  Socket.last.drop();
+  link.typing.value = false;
+  expect(address.reload).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1000);
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(address.reload).not.toHaveBeenCalled();
+  Socket.last.in("newer");
+  expect(address.reload).toHaveBeenCalledOnce();
+});
+
+it("drops a put-off reload when the host serves this page again", async () => {
+  const link = await online();
+  link.typing.value = true;
+  for (const version of ["newer", "test"]) {
+    Socket.last.drop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    Socket.last.challenge();
+    await said(Socket.last);
+    Socket.last.in(version);
+  }
+  link.typing.value = false;
+  expect(address.reload).not.toHaveBeenCalled();
+});
+
 it("says that a typed password was dropped with its connection", async () => {
   const link = start();
   link.login("right one");

@@ -115,7 +115,8 @@ export class Link {
   ) {
     effect(() => {
       const newer = this.newer.value;
-      if (newer && !this.typing.value) untracked(() => this.reload(newer));
+      // Out of reach of the host, the reload would only lose the page.
+      if (newer && !this.typing.value && this.state.value === "online") untracked(() => this.reload(newer));
     });
   }
 
@@ -333,12 +334,13 @@ export class Link {
         this.busy.value = false;
         this.error.value = "";
         const host = { name, user, login };
+        // Before the state: a reload still put off is for what is served now.
+        this.newer.value = message.version === this.version ? "" : message.version;
         write(LAST_HOST, this.hostId);
         write(`${LAST_HOST}.${this.hostId}`, JSON.stringify(host));
         this.host.value = host;
         this.onlineSince = Date.now();
         this.state.value = "online";
-        if (message.version !== this.version) this.newer.value = message.version;
         return;
       }
       case "out":
