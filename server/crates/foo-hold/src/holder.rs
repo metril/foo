@@ -226,6 +226,7 @@ fn start() -> io::Result<Holder> {
         input_sent: 0,
         asking: false,
         look_at: None,
+        answered: false,
         pending: None,
         server: None,
         wait_for_server: true,
@@ -267,6 +268,8 @@ struct Holder {
     /// Whether a password was being asked for at the last look.
     asking: bool,
     look_at: Option<Instant>,
+    /// A secret was written and `look_at` has not come due since.
+    answered: bool,
     /// A connection that has not said Hello. A newer one replaces it.
     pending: Option<Conn>,
     server: Option<Conn>,
@@ -362,6 +365,7 @@ impl Holder {
             // be in the middle of it.
             if self.look_at.is_some_and(|t| now >= t) && self.room() > 0 {
                 self.look_at = None;
+                self.answered = false;
                 self.look_and_tell();
             }
             self.flush();
@@ -558,6 +562,17 @@ impl Holder {
         }
     }
 
+    /// Whether a secret may be written: one is asked for, and no input or
+    /// earlier secret is on its way to the program.
+    fn takes_secret(&self) -> bool {
+        // In line mode only whole lines count, which a secret always is.
+        let unread = || {
+            let slave = self.slave.as_ref()?;
+            rustix::io::ioctl_fionread(slave).ok()
+        };
+        self.asking && !self.answered && self.queued_input() == 0 && unread() == Some(0)
+    }
+
     /// Writes a password and the Return that ends it, and returns whether all
     /// of it went at once. The rest of a short write is dropped, because a
     /// secret is never queued.
@@ -567,6 +582,9 @@ impl Holder {
         };
         let parts = [IoSlice::new(value), IoSlice::new(b"\r")];
         let result = rustix::io::retry_on_intr(|| rustix::io::writev(master, &parts));
+        // A newline the terminal echoes is not the program answering, so only
+        // the look that follows allows another secret.
+        self.answered = true;
         self.look_soon();
         line_written(result, value.len() + 1)
     }
@@ -748,8 +766,7 @@ impl Holder {
                     if let Some(asking) = self.look() {
                         server.secret(asking);
                     }
-                    let written =
-                        self.asking && self.queued_input() == 0 && self.write_secret(value);
+                    let written = self.takes_secret() && self.write_secret(value);
                     proto::encode_secret_result(&mut server.replies, written);
                 }
                 _ => return,

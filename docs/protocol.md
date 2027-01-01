@@ -86,8 +86,9 @@ then `asks_secret` stays false.
 
 `SendSecret` needs a writable attachment and makes the client active. The value
 is 1 to 1024 bytes of UTF-8 without control characters; Return is added. It is
-written only if the program still asks and no input is queued, and is never
-queued itself. It is answered by `Done` or one of `secret_ended`,
+written only if the program still asks and no input is queued or unread, and is
+never queued itself. One prompt takes one secret: of two answers sent together,
+or while the program has yet to read the first, the later gets `secret_ended`. It is answered by `Done` or one of `secret_ended`,
 `secret_invalid`, `secret_unsupported`, `not_attached`. It is never logged,
 stored or repeated.
 

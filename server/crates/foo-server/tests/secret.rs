@@ -186,6 +186,80 @@ fn a_secret_after_the_end_is_refused() {
 }
 
 #[test]
+fn one_prompt_takes_one_secret_from_two_clients() {
+    let fx = Fixture::new();
+    let (mut a, mut b) = (fx.connect(), fx.connect());
+    let pane = asking(&mut a, &PROMPT.replace("sleep 1000", "cat"));
+    b.attach(pane);
+    let first = a.send(secret(pane, b"from-a"));
+    let second = b.send(secret(pane, b"from-b"));
+    let mut outcomes = [
+        outcome(a.until("a reply", |c| c.reply(first))),
+        outcome(b.until("a reply", |c| c.reply(second))),
+    ];
+    let loser = if outcomes[0] == "ok" {
+        "from-b"
+    } else {
+        "from-a"
+    };
+    outcomes.sort();
+    assert_eq!(outcomes, ["ok", "secret_ended"]);
+    // Echo is back once the program has spoken.
+    a.see(pane, "got[from-");
+    a.input(pane, b"mark\n");
+    a.see(pane, "mark\r\nmark");
+    assert!(!String::from_utf8_lossy(&a.panes[&pane].output).contains(loser));
+}
+
+#[test]
+fn a_prompt_and_a_notification_do_not_replace_each_other() {
+    let fx = Fixture::new();
+    let (mut slow, mut watch) = (fx.connect(), fx.connect());
+    watch.list();
+    let gate = fx.dir.join("gate");
+    let pane = slow.create(&format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; \
+         printf '\\033]9;ding\\007\\033]2;rung\\007'; stty -echo; echo; exec sleep 1000",
+        gate.display()
+    ));
+    slow.attach(pane);
+    // Replies it does not read, far more than its socket holds, so that what
+    // follows stays queued.
+    let mut frames: Vec<Frame> = (0..2000)
+        .map(|_| slow.prepare(Request::List(pb::List {})).1)
+        .collect();
+    let (last, marker) = slow.prepare(Request::Create(pb::Create {
+        argv: vec!["/bin/sleep".into(), "1000".into()],
+        ..Default::default()
+    }));
+    frames.push(marker);
+    slow.write_frames(&frames);
+    watch.until("the requests to be taken", |c| {
+        c.messages.iter().find_map(|m| match &m.body {
+            Some(Reply::Event(e)) if e.pane != pane => Some(()),
+            _ => None,
+        })
+    });
+    fs::write(gate, "").unwrap();
+    // The title follows the notification, and the prompt both.
+    hear(&mut watch, pane, &[true]);
+    watch.until("the title", |c| {
+        c.messages.iter().find_map(|m| match &m.body {
+            Some(Reply::Event(e)) => matches!(e.kind, Some(Event::Title(_))).then_some(()),
+            _ => None,
+        })
+    });
+    let end = slow.send(Request::List(pb::List {}));
+    slow.until("every reply", |c| c.reply(end));
+    assert!(slow.reply(last).is_some());
+    assert_eq!(asks(&slow, pane), [true]);
+    assert!(slow.messages.iter().any(|m| matches!(
+        &m.body,
+        Some(Reply::PolicyRequest(p)) if p.category == "notifications"
+    )));
+}
+
+#[test]
 fn a_secret_behind_typed_input_is_refused() {
     let fx = Fixture::new();
     let mut c = fx.connect();

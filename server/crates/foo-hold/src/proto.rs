@@ -62,7 +62,9 @@
 //! is sent when the answer changes, and after Read while it is yes.
 //!
 //! WriteSecret looks again, and writes the bytes and a carriage return only if
-//! the answer is yes and no input is queued. It is not counted by Taken, and is
+//! the answer is yes, no input is queued and the terminal holds none the program
+//! has yet to read. After writing one it refuses the next until it has looked
+//! again on its own, so that one prompt takes one secret. It is not counted by Taken, and is
 //! answered with SecretResult. The secret is never queued: if the terminal does
 //! not take all of it at once the rest is dropped and the answer is no, which
 //! in that case alone can leave part of a line in the terminal.

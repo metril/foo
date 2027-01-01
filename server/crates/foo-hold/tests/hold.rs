@@ -979,6 +979,86 @@ fn a_secret_behind_queued_input_is_not_written() {
     assert_eq!(seen.secrets, [true]);
 }
 
+/// Types a line and waits for `cat` to repeat it, then looks for `secret`.
+fn cat_never_saw(c: &mut Client, seen: &mut Seen, secret: &str) {
+    c.write(b"mark\n").unwrap();
+    follow(c, seen, |s| text(s).matches("mark").count() == 2);
+    assert!(!text(seen).contains(secret), "{}", text(seen));
+}
+
+#[test]
+fn one_prompt_takes_one_secret() {
+    let sudo_rs = "stty -icanon -echo echonl; echo pw; read -r x; echo \"got[$x]\"; \
+                   stty icanon echo -echonl; exec cat";
+    let getpass = GETPASS.replace("sleep 30", "cat");
+    for script in [getpass.as_str(), sudo_rs] {
+        let fx = Fixture::new();
+        let (mut c, mut seen) = gated(&fx, script);
+        follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+        c.write_secret(b"first").unwrap();
+        c.write_secret(b"second").unwrap();
+        follow(&mut c, &mut seen, |s| {
+            s.results.len() == 2 && s.secrets.len() > 1 && text(s).contains("got[first]")
+        });
+        assert_eq!(seen.results, [true, false], "{script}");
+        cat_never_saw(&mut c, &mut seen, "second");
+    }
+}
+
+#[test]
+fn an_unread_secret_is_not_followed_by_another() {
+    for modes in ["-echo", "-icanon -echo echonl"] {
+        let fx = Fixture::new();
+        let go = fx.path("go-read");
+        let (mut c, mut seen) = gated(
+            &fx,
+            &format!(
+                "stty {modes}; echo ask; while [ ! -e {} ]; do sleep 0.01; done; read -r x; \
+                 echo \"got[$x]\"; stty icanon echo -echonl; exec cat",
+                go.display()
+            ),
+        );
+        follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+        c.write_secret(b"first").unwrap();
+        follow(&mut c, &mut seen, |s| !s.results.is_empty());
+        // Long past the look that follows a write. A slow machine can only
+        // hide a failure, not cause one.
+        std::thread::sleep(Duration::from_millis(300));
+        c.write_secret(b"second").unwrap();
+        follow(&mut c, &mut seen, |s| s.results.len() == 2);
+        assert_eq!(seen.results, [true, false], "{modes}");
+        fs::write(go, "").unwrap();
+        follow(&mut c, &mut seen, |s| {
+            s.secrets.len() > 1 && text(s).contains("got[first]")
+        });
+        cat_never_saw(&mut c, &mut seen, "second");
+    }
+}
+
+#[test]
+fn the_next_prompt_takes_the_next_secret() {
+    let fx = Fixture::new();
+    let (mut c, mut seen) = gated(
+        &fx,
+        "python3 -c 'import getpass\nfor i in 1, 2: print(\"got[%s]\" % getpass.getpass())'; \
+         exec sleep 30",
+    );
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    c.write_secret(b"one").unwrap();
+    follow(&mut c, &mut seen, |s| {
+        text(s).contains("got[one]") && text(s).matches("Password:").count() == 2
+    });
+    // Nothing says when the holder has looked again. Refusals write nothing,
+    // so ask until it takes it.
+    wait_for("the second secret to be taken", || {
+        let had = seen.results.len();
+        c.write_secret(b"two").unwrap();
+        follow(&mut c, &mut seen, |s| s.results.len() > had);
+        seen.results[had].then_some(())
+    });
+    follow(&mut c, &mut seen, |s| text(s).contains("got[two]"));
+}
+
 #[test]
 fn a_version_1_server_never_hears_of_secrets() {
     let fx = Fixture::new();
