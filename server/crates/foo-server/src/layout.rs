@@ -13,6 +13,8 @@ use crate::text;
 const WHOLE: u32 = 10_000;
 /// Splits inside one another.
 const MAX_DEPTH: u32 = 32;
+/// The largest number taken from a saved layout, which leaves as many to give.
+const MAX_SAVED: u32 = 1 << 31;
 
 #[derive(Debug, Clone, Default)]
 pub struct Layout {
@@ -183,11 +185,11 @@ impl Layout {
         };
         let mut layout = Layout::default();
         for mut session in pb::ListReply::decode(saved).unwrap_or_default().sessions {
-            if session.session == 0 || !seen.sessions.insert(session.session) {
+            if !usable(session.session) || !seen.sessions.insert(session.session) {
                 continue;
             }
             session.tabs.retain_mut(|tab| {
-                if tab.tab == 0 || !seen.tabs.insert(tab.tab) {
+                if !usable(tab.tab) || !seen.tabs.insert(tab.tab) {
                     return false;
                 }
                 tab.name = text::clean(&tab.name, text::MAX_NAME);
@@ -226,10 +228,6 @@ impl Layout {
     ) -> Result<Vec<Change>, Bad> {
         let mut next = self.clone();
         f(&mut next)?;
-        let too_deep = |t: &pb::Tab| t.root.as_ref().is_some_and(|r| depth(r) > MAX_DEPTH);
-        if next.sessions.iter().flat_map(|s| &s.tabs).any(too_deep) {
-            return Err(Bad::Invalid);
-        }
         let mut changes = Vec::new();
         // The order a client would have without being told.
         let mut known: Vec<u32> = Vec::new();
@@ -318,7 +316,7 @@ impl Layout {
             Some(To::Beside(beside)) => {
                 let (s, t) = self.pane_at(beside.pane).ok_or(Bad::NoSuch)?;
                 if let Some(root) = &mut self.sessions[s].tabs[t].root {
-                    split_beside(root, pane, beside, ids);
+                    split_beside(root, 0, pane, beside, ids)?;
                 }
             }
             Some(To::TabAt(_)) => return Err(Bad::Invalid),
@@ -414,6 +412,11 @@ impl Layout {
     }
 }
 
+/// Whether a saved session, tab or split number can be kept.
+fn usable(number: u32) -> bool {
+    (1..=MAX_SAVED).contains(&number)
+}
+
 /// `None` is an absent target.
 fn to(target: Option<&pb::Target>) -> Result<Option<&To>, Bad> {
     match target {
@@ -445,13 +448,6 @@ fn holds(node: &pb::Node, pane: u32) -> bool {
     }
 }
 
-fn depth(node: &pb::Node) -> u32 {
-    match &node.kind {
-        Some(Kind::Split(s)) => 1 + s.children.iter().map(depth).max().unwrap_or(0),
-        _ => 0,
-    }
-}
-
 fn split_mut(node: &mut pb::Node, id: u32) -> Option<&mut pb::Split> {
     let Some(Kind::Split(split)) = &mut node.kind else {
         return None;
@@ -462,10 +458,20 @@ fn split_mut(node: &mut pb::Node, id: u32) -> Option<&mut pb::Split> {
     split.children.iter_mut().find_map(|c| split_mut(c, id))
 }
 
-/// Give `pane` half the space of the pane it goes beside.
-fn split_beside(node: &mut pb::Node, pane: u32, beside: &pb::Beside, ids: &mut dyn FnMut() -> u32) {
+/// Give `pane` half the space of the pane it goes beside. `node` is inside
+/// `above` splits.
+fn split_beside(
+    node: &mut pb::Node,
+    above: u32,
+    pane: u32,
+    beside: &pb::Beside,
+    ids: &mut dyn FnMut() -> u32,
+) -> Result<(), Bad> {
     match &mut node.kind {
         Some(Kind::Pane(p)) if *p == beside.pane => {
+            if above == MAX_DEPTH {
+                return Err(Bad::Invalid);
+            }
             let mut children = vec![leaf(*p, WHOLE / 2), leaf(pane, WHOLE / 2)];
             if beside.before {
                 children.reverse();
@@ -490,16 +496,17 @@ fn split_beside(node: &mut pb::Node, pane: u32, beside: &pb::Beside, ids: &mut d
                     let at = if beside.before { i } else { i + 1 };
                     split.children.insert(at, leaf(pane, half));
                 }
-                Some(i) => split_beside(&mut split.children[i], pane, beside, ids),
+                Some(i) => split_beside(&mut split.children[i], above + 1, pane, beside, ids)?,
                 None => {
                     for child in &mut split.children {
-                        split_beside(child, pane, beside, ids);
+                        split_beside(child, above + 1, pane, beside, ids)?;
                     }
                 }
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Take `pane` out of the split `node`, or out of one inside it.
@@ -518,13 +525,28 @@ fn remove_from(node: &mut pb::Node, pane: u32) {
         return;
     }
     let freed = split.children.remove(i).weight;
-    if let Some(next) = split.children.get_mut(i.saturating_sub(1)) {
-        next.weight = (next.weight + freed).min(WHOLE);
-    }
+    give(&mut split.children, i.saturating_sub(1), freed);
     if split.children.len() == 1
         && let Some(only) = split.children.pop()
     {
         node.kind = only.kind;
+    }
+}
+
+/// Add `freed` to the weight of one child. Past the limit, all are scaled down
+/// to keep their proportions.
+fn give(children: &mut [pb::Node], to: usize, freed: u32) {
+    let Some(child) = children.get_mut(to) else {
+        return;
+    };
+    let total = child.weight + freed;
+    child.weight = total;
+    if total > WHOLE {
+        for child in children {
+            let scaled = (u64::from(child.weight) * u64::from(WHOLE) + u64::from(total / 2))
+                / u64::from(total);
+            child.weight = (scaled as u32).max(1);
+        }
     }
 }
 
@@ -571,7 +593,7 @@ impl Seen {
                 (self.alive.contains(&p) && self.panes.insert(p)).then(|| leaf(p, weight))
             }
             Kind::Split(s) => {
-                if above == MAX_DEPTH || s.split == 0 || !self.splits.insert(s.split) {
+                if above == MAX_DEPTH || !usable(s.split) || !self.splits.insert(s.split) {
                     return None;
                 }
                 let mut children = Vec::new();
@@ -767,6 +789,18 @@ mod tests {
     }
 
     #[test]
+    fn freed_space_past_the_limit_scales_the_others_down() {
+        let mut t = T::with(&[1]);
+        t.add(2, Some(beside(1, false, false))).unwrap();
+        t.add(3, Some(beside(2, false, false))).unwrap();
+        t.layout
+            .set_weights(&weights(100, &[10000, 10000, 10000]))
+            .unwrap();
+        t.layout.remove(3);
+        assert_eq!(t.show(), "1(1=-100:10000[1:5000 2:10000])");
+    }
+
+    #[test]
     fn a_collapsed_split_merges_into_a_parent_of_its_direction() {
         let mut t = T::with(&[1]);
         t.add(2, Some(beside(1, false, false))).unwrap();
@@ -891,8 +925,10 @@ mod tests {
             t.add(p, Some(beside(p - 1, p % 2 == 0, false))).unwrap();
         }
         let before = t.layout.encode();
+        let next = t.next;
         assert_eq!(t.add(34, Some(beside(33, true, false))), Err(Bad::Invalid));
         assert_eq!(t.layout.encode(), before);
+        assert_eq!(t.next, next, "a number was taken");
         // The deepest still decodes, inside a reply.
         let reply = pb::ServerMessage {
             id: 1,
@@ -1136,6 +1172,26 @@ mod tests {
             session(1, 1, split(9, false, 1, vec![leaf(1, 1), leaf(2, 1)])),
             session(2, 2, split(9, false, 1, vec![leaf(3, 1), leaf(4, 1)])),
         ]);
+        // Numbers so high that none would be left to give.
+        let max = u32::MAX;
+        for sessions in [
+            vec![session(1, max, leaf(3, 1)), session(2, 2, leaf(4, 1))],
+            vec![session(max, 1, leaf(3, 1)), session(2, max - 1, leaf(4, 1))],
+            vec![session(
+                1,
+                1,
+                split(max, false, 1, vec![leaf(3, 1), leaf(4, 1)]),
+            )],
+        ] {
+            let saved = pb::ListReply {
+                sessions,
+                ..Default::default()
+            };
+            let live = [1, 2, 3, 4];
+            let layout = Layout::restore(&saved.encode_to_vec(), &live);
+            check(&layout, &BTreeSet::from(live));
+            assert!(layout.highest() <= (1 << 31) + 4, "{}", show(&layout));
+        }
         // Too deep.
         let mut deep = leaf(1, 1);
         for n in 0..40 {
@@ -1187,6 +1243,16 @@ mod tests {
         }
     }
 
+    /// Each split and how many children it has.
+    fn live_splits(n: &pb::Node, into: &mut Vec<(u32, usize)>) {
+        if let Some(Kind::Split(s)) = &n.kind {
+            into.push((s.split, s.children.len()));
+            for child in &s.children {
+                live_splits(child, into);
+            }
+        }
+    }
+
     #[test]
     fn random_requests_keep_it_valid() {
         use pb::rename::What;
@@ -1194,7 +1260,7 @@ mod tests {
         let mut t = T::new();
         let mut panes = BTreeSet::new();
         let mut client = Vec::new();
-        let mut done = 0;
+        let (mut done, mut weighed) = (0, 0);
         for _ in 0..20_000 {
             let some = |random: &mut Random, from: Vec<u32>| match from.len() as u32 {
                 0 => 0,
@@ -1210,7 +1276,10 @@ mod tests {
             let session = some(&mut random, sessions.iter().map(|s| s.session).collect());
             let tabs = sessions.iter().flat_map(|s| &s.tabs);
             let tab = some(&mut random, tabs.map(|t| t.tab).collect());
-            let splits: Vec<u32> = (100..t.next).collect();
+            let mut splits = Vec::new();
+            for tab in sessions.iter().flat_map(|s| &s.tabs) {
+                live_splits(tab.root.as_ref().unwrap(), &mut splits);
+            }
             let to = match random.next(7) {
                 0 => None,
                 1 => Some(To::Session(session)),
@@ -1242,10 +1311,16 @@ mod tests {
                     target: to.and_then(target),
                 }),
                 7 => {
-                    let split = some(&mut random, splits);
-                    let count = 2 + random.next(3);
+                    let (split, children) = match splits.len() as u32 {
+                        0 => (999_999, 2),
+                        n => splits[random.next(n) as usize],
+                    };
+                    // Now and then one too many.
+                    let count = children + usize::from(random.next(8) == 0);
                     let w: Vec<_> = (0..count).map(|_| 1 + random.next(10000)).collect();
-                    t.layout.set_weights(&weights(split, &w))
+                    let result = t.layout.set_weights(&weights(split, &w));
+                    weighed += u32::from(result.is_ok());
+                    result
                 }
                 8 => {
                     let what = match random.next(2) {
@@ -1267,6 +1342,7 @@ mod tests {
             assert_eq!(client, t.layout.sessions());
         }
         assert!(done > 10_000, "{done}");
+        assert!(weighed > 1_000, "{weighed}");
         let all: Vec<_> = panes.iter().copied().collect();
         let restored = Layout::restore(&t.layout.encode(), &all);
         assert_eq!(restored.sessions(), t.layout.sessions());
