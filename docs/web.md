@@ -1,0 +1,125 @@
+# Foo in the browser
+
+`foo web` serves a page that shows the host's Foo sessions: one list, one
+terminal. It is the same program as the server. Sessions keep running when the
+page is closed, the connection drops or `foo web` stops.
+
+**Whoever logs in has a full shell on the host, as you.** By default only the
+host itself can reach the page, and every connection needs a login.
+
+## Starting
+Build the program (`scripts/build-server.sh`, needs Docker), put
+`build/dist/foo` on the host, and run `foo web start`. It prints a link:
+open it in a browser on the host.
+
+| Command | |
+|---|---|
+| `foo web start` | start it if needed, and print a login link |
+| `foo web stop`, `status` | |
+| `foo web link` | another login link |
+| `foo web passwd [--remove \| --stdin]` | set or remove a password |
+| `foo web logout [ID \| --all]` | list logins, or end them and close their pages |
+| `foo web install [--service]` | start it at boot |
+
+Installing Foo or starting its server never starts `foo web`.
+
+## Reaching it from another machine
+Without changing any setting, over ssh:
+
+    ssh -L 8940:127.0.0.1:8940 you@host
+
+Then open the link on your machine. With tunnels to several hosts, give each its
+own local port (`-L 8941:127.0.0.1:8940`). Two hosts tunnelled to the same local
+address share the browser's storage for that address; the page then says that a
+different host answers, and asks before it logs in.
+
+Anything else needs HTTPS. Settings are in `~/.config/foo/config.toml`, read at
+`foo web start`:
+
+```toml
+[web]
+listen   = "127.0.0.1:8940"            # or a list of addresses
+url      = "https://foo.example.net"   # the address you open, if different
+cert     = "/path/cert.pem"            # serve HTTPS itself; key is needed with it
+key      = "/path/key.pem"
+insecure = false
+```
+
+An address beyond the host itself needs `cert` and `key`, or an `https` `url`
+with a proxy in front; otherwise `foo web` does not start and says why.
+`0.0.0.0` and `[::]` also need `url`.
+
+**Behind Caddy**, on the same host. Keep the default `listen`, set
+`url = "https://foo.example.net"`, and in the Caddyfile:
+
+    foo.example.net {
+        reverse_proxy 127.0.0.1:8940
+    }
+
+**Behind `tailscale serve`**, for your tailnet only:
+
+    tailscale serve --bg 8940
+
+Set `url` to the `https://` address it prints.
+
+A proxy's own sign-in works in front of the page and does not replace Foo's
+login.
+
+**`insecure = true`** serves other machines over plain HTTP. Then anyone on the
+network path can read and change the traffic, passwords and keystrokes
+included, and the browser keeps the login key where a script in the page can
+copy it. Browsers also restrict the clipboard there.
+
+## Logging in
+- A link works once, within 10 minutes. Its code is in the part of the address
+  that browsers do not send, so it stays out of logs.
+- It makes a key in the browser, which the host remembers for 30 days from last
+  use. Over HTTPS and on `localhost` or `127.0.0.1`, page scripts can use the key
+  and cannot copy it. There are no cookies.
+- A key is good for the one address it was made at.
+- `foo web passwd` adds a password (at least 8 characters, stored hashed), so
+  you can log in without a shell on the host, and a password manager can fill
+  it. Wrong attempts slow down.
+- Right-click the host's block to log out, or use `foo web logout`.
+
+## The page
+- ⇧⌥N new session, ⇧⌥S to the session list, ⇧⌥P the password field. In the
+  list, right-click or Shift+F10 ends a session.
+- Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
+- A page hidden for 10 s stops receiving output and catches up when shown. An
+  idle page sends and receives nothing.
+- With several pages on one session, the one used last sets the size.
+- The page reconnects by itself when `foo web` restarts. It does not watch for a
+  Foo server that was restarted from a shell: show the tab again, or press +,
+  which also makes a session.
+
+## Passwords
+When a program asks for a password, a field opens at the prompt. A password
+manager can offer there. Return sends it; Esc closes the field and you type into
+the terminal; Ctrl-C and Ctrl-D go to the program.
+
+**What Foo checks.** A program counts as asking when its terminal does not echo,
+and either reads whole lines or echoes the newline (`sudo`, `sudo-rs`, `ssh`,
+`read -s`, `getpass`). The host looks when output pauses, and again right before
+writing what you sent. If the program has stopped asking, nothing is written, so
+a password does not land in a shell or its history. A field that has the keyboard
+or text then stays until Return or Esc, so that what you are still typing goes
+nowhere.
+
+**What it cannot check.**
+- A prompt on a further host, reached with `ssh` inside a pane.
+- Programs that draw their own prompt, and prompts that print nothing.
+- Panes started by an older Foo.
+
+For these, ⇧⌥P opens the field without the check, and says so: what you enter
+goes to whatever is in front. Foo cannot tell a real prompt from a program that
+imitates one; it never fills anything itself.
+
+## Not there yet
+Splits and tabs, tmux sessions, several hosts in one page, settings,
+notifications, and programs setting or reading the clipboard.
+
+## Testing
+`scripts/web.sh e2e` drives Chromium, Firefox and WebKit against
+`build/dist/foo`, in a container made from Playwright's image, and then checks
+the budgets in `docs/budgets.json`.

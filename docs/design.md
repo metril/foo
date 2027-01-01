@@ -1,4 +1,18 @@
-# Foo: native macOS terminal + persistent Linux server
+# Foo: terminal + persistent Linux server
+
+## The web client comes first
+Since December 2026 the client being built is a page in the browser, served by
+`foo web` ([web.md](web.md), [its design](superpowers/specs/2026-12-31-web-client-design.md)).
+**The macOS app is parked, not removed.** What follows about the app describes it
+as designed; where this section differs, this section holds.
+
+- The web client comes first. The Mac app is parked, with its code kept and still
+  built only when it changes.
+- New: `foo web` listens on the network stack, by default on the host only. Until
+  now Foo had only a unix socket.
+- tmux support moves here, into the Rust side.
+- Password filling no longer needs a provider program.
+- VS Code, files and agents keep their place after this.
 
 ## Context
 You want your own terminal app to replace Rex: native on macOS, GPU-rendered, with long-running sessions on Linux and first-class tmux control mode. Rex has the right idea on extensibility, but I found no per-host permissions, it builds in Tailscale, and it autostarts a local server. Foo fixes those three.
@@ -185,8 +199,15 @@ docs/                     design, protocol, permissions
 ```
 
 ## Milestones
-Each gets its own detailed plan and ends with a build you can install.
+Each gets its own detailed plan and ends with something you can use.
 
+1. `foo web` with login and the page for one host: session list, one pane, resume, password field. **Built.**
+2. The interface: tabs, splits, picker, filter, Activity, state, names, undocking, all four placements.
+3. tmux.
+4. Several hosts, settings, permissions, notifications.
+5. VS Code, files and agents, as in milestones 4, 5 and 7 below.
+
+### The Mac app's milestones, parked
 0. **Feasibility gate.** On `macos-26-intel`, build patched GhosttyKit and a window that shows fed bytes and returns keystrokes and resizes. Prove that a full-screen program's screen restores from a snapshot made on Linux and that query replies can be suppressed. You run it on your Mac. *Stop and revisit rendering if any of this fails or typing lags Ghostty.*
 1. **Remote terminal.** Holder, server, protocol, SSH with password/host-key prompts, no-root install you confirm per host, terminfo setup, attach, reconnect with resume (automatic retry optional, off by default), configurable scrollback, mouse selection and copy, mouse reporting to programs. Includes wire and performance budgets, and the policy core, which denies everything except forwarding set in `ssh_config`.
 2. **App shell and policy.** Plain SSH terminals, with the Foo server optional per host. Sidebar tree (host > session > tab > pane), tabs, splits, rename/reorder, undocking tabs and panes into windows and back, Detached group, scrollback search, copy mode, shell integration, attaching from an SSH tab, config, permission prompts and settings, CLI with `--json`.

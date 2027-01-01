@@ -41,7 +41,8 @@ at most 128 KiB from the page and 64 KiB from the host. The page does
 | page | `{"t":"logout"}` | end this login and close all its connections |
 
 Unknown text messages are ignored, and so are binary ones while the server is
-down. `foo web` starts a server only on `start`. With `url` set and no `cert`,
+down. `foo web` starts a server only on `start`, and does not watch for one:
+the page sends `connect` when it is shown again or the network returns. With `url` set and no `cert`,
 it sends a WebSocket ping every 45 seconds.
 
 ## Frames

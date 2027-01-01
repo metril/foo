@@ -1,18 +1,20 @@
 # Foo
 
-A macOS terminal for working on remote hosts. See [docs/design.md](docs/design.md).
+A terminal for working on remote hosts: the programs run under a server on the
+host and keep running when you disconnect. See [docs/design.md](docs/design.md).
 
-**This is an early build (milestone 1), not ready for daily use.** It has one
-window showing one pane at a time on a remote host. The programs in a pane run
-under a server on that host and keep running when the app disconnects or quits.
-There are no local panes, tabs or splits yet.
+**This is an early build, not ready for daily use.** It shows one pane at a
+time. There are no tabs or splits yet.
 
-- The app needs an Intel Mac on macOS 26.
-- The server needs Linux x86_64. The app offers to install it over your own
-  `ssh` connection, into `~/.local/bin/foo`, without root.
-- Connections use the system `ssh` and your `~/.ssh/config`, including its host
-  key settings. A changed host key warning from `ssh` is shown in the window.
-- Installing and trying it: [docs/m1-checklist.md](docs/m1-checklist.md).
+- **In the browser** (being built now): `foo web` on the host serves the page.
+  See [docs/web.md](docs/web.md). Whoever logs in has a full shell as you.
+- **macOS app** (parked, code kept): needs an Intel Mac on macOS 26. It offers to
+  install the server over your own `ssh` connection, into `~/.local/bin/foo`,
+  without root, and uses your `~/.ssh/config`, including its host key settings.
+  Installing and trying it: [docs/m1-checklist.md](docs/m1-checklist.md).
+- The server needs Linux x86_64.
+- Web page tests (Linux, Docker): `scripts/web.sh test`; in browsers,
+  `scripts/build-server.sh` and `scripts/web.sh e2e`.
 - Zig tests (Linux, Docker): `scripts/ghostty-src.sh`, then `scripts/zig-test.sh FILTER`.
 - Core library tests (Linux, Docker): `mac/FooCore/scripts/swift.sh swift test`.
 
