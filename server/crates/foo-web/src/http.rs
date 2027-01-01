@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::future::poll_fn;
+use std::io;
 use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri, head
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use rustix::io::Errno;
 use rustix::net::sockopt;
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -138,13 +140,24 @@ async fn accept(listeners: Vec<TcpListener>, tls: Option<TlsAcceptor>, app: Rout
                     drop(slot);
                 });
             }
-            // Out of descriptors, most likely: do not spin until some are free.
             Err(e) => {
                 log(format_args!("cannot accept a connection: {e}"));
-                sleep(ACCEPT_RETRY).await;
+                // Do not spin until something is free again.
+                if exhausted(&e) {
+                    sleep(ACCEPT_RETRY).await;
+                }
             }
         }
     }
+}
+
+/// Whether `accept` failed for want of descriptors or memory. Other errors are
+/// one connection's, and the next may be accepted at once.
+fn exhausted(error: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(error),
+        Some(Errno::MFILE | Errno::NFILE | Errno::NOBUFS | Errno::NOMEM)
+    )
 }
 
 /// Drops peers that have gone away. A failure leaves the system's defaults.
@@ -359,6 +372,7 @@ impl ResolvesServerCert for Certificate {
 #[cfg(test)]
 mod tests {
     use axum::http::header;
+    use rustix::io::Errno;
 
     use super::*;
 
@@ -392,6 +406,17 @@ mod tests {
         let (head, body) = answer(&access, &PAGE, &Method::GET, &uri, &headers).into_parts();
         let body = axum::body::to_bytes(body, 1024).await.unwrap();
         (Response::from_parts(head, ()), body.to_vec())
+    }
+
+    #[test]
+    fn only_exhaustion_pauses_the_listeners() {
+        let of = |e: Errno| exhausted(&io::Error::from(e));
+        for e in [Errno::MFILE, Errno::NFILE, Errno::NOBUFS, Errno::NOMEM] {
+            assert!(of(e), "{e:?}");
+        }
+        for e in [Errno::CONNABORTED, Errno::PROTO, Errno::PERM, Errno::NETDOWN] {
+            assert!(!of(e), "{e:?}");
+        }
     }
 
     #[tokio::test]
