@@ -19,8 +19,13 @@ function EndDialog({ name, end, cancel }: EndProps) {
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const from = document.activeElement as HTMLElement | null;
-    ref.current!.showModal();
-    return () => (next.current ?? from)?.focus();
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => {
+      // While it is still modal, nothing outside it can take the focus.
+      dialog.close();
+      (next.current ?? from)?.focus();
+    };
   }, []);
   return (
     <dialog class="card" ref={ref} onClose={cancel} aria-labelledby="end-question">

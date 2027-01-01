@@ -218,6 +218,30 @@ it("tells the program of no return to a terminal it never heard was left", async
   ]);
 });
 
+it("gives a row its focus only once the dialog lets the page have it", () => {
+  // A modal dialog leaves everything outside it unable to take the focus.
+  let modal = false;
+  vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(() => void (modal = true));
+  vi.spyOn(HTMLDialogElement.prototype, "close").mockImplementation(() => void (modal = false));
+  const { draw } = fake(pane(1), pane(2));
+  draw();
+  const [first, second] = rows() as [HTMLButtonElement, HTMLButtonElement];
+  const taken: boolean[] = [];
+  for (const row of [first, second]) {
+    const focus = row.focus.bind(row);
+    vi.spyOn(row, "focus").mockImplementation(() => (taken.push(!modal), focus()));
+  }
+  // Cancel gives the row back its focus; End gives it to the next.
+  for (const [choice, row] of [["button:not(.primary)", first], [".primary", second]] as const) {
+    first.focus();
+    act(() => void first.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    act(() => $<HTMLButtonElement>("[role=menuitem]").click());
+    act(() => $<HTMLButtonElement>(`dialog ${choice}`).click());
+    expect(taken.at(-1)).toBe(true);
+    expect(document.activeElement).toBe(row);
+  }
+});
+
 it("leaves ⇧⌥P alone while a menu or a dialog is open", async () => {
   const { chord } = await onScreen();
   key(rows()[0]!, { key: "F10", shiftKey: true });
