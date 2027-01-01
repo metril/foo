@@ -51,12 +51,22 @@ def test_the_verdict_is_the_exit_code(jobs, code):
 
 
 def test_which_paths_are_the_macs():
-    for path in ["mac/Foo/project.yml", "vendor/ghostty/PIN", "proto/foo.proto", ".github/workflows/ghosttykit.yml"]:
+    for path in [
+        "mac/Foo/project.yml",
+        "vendor/ghostty/PIN",
+        "proto/foo.proto",
+        "LICENSE",
+        "scripts/ghostty-src.sh",
+        ".github/scripts/ci_gate.py",
+        ".github/workflows/ci.yml",
+        ".github/workflows/ghosttykit.yml",
+        ".github/actions/xcodegen/action.yml",
+    ]:
         assert mac_changed(["README.md", path]), path
     assert not mac_changed(["web/src/main.tsx", "server/Cargo.toml", "docs/web.md", "macros/x"])
 
 
-def test_changes_since_a_base(tmp_path):
+def test_what_decides_whether_the_mac_jobs_run(tmp_path):
     def git(*args):
         who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         return subprocess.run(["git", *who, *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
@@ -68,16 +78,27 @@ def test_changes_since_a_base(tmp_path):
         git("commit", "-qm", path)
         return git("rev-parse", "HEAD")
 
-    def mac(*base):
-        run = subprocess.run([sys.executable, SCRIPT, "changes", *base], cwd=tmp_path, check=True, capture_output=True, text=True)
+    def mac(event, before="", ref="refs/heads/web-1"):
+        env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "BEFORE": before}
+        run = subprocess.run([sys.executable, SCRIPT, "changes"], cwd=tmp_path, env=env, check=True, capture_output=True, text=True)
         return run.stdout.strip()
 
     git("init", "-q")
     first = commit("README.md")
-    second = commit("mac/a")
+    git("update-ref", "refs/remotes/origin/main", first)
+    second = commit("web/a")
+    assert mac("pull_request", first) == "mac=false"
+    # A branch is compared with where it left main, whatever the last push had.
+    assert mac("push", second) == "mac=false"
+    # On main every push runs them: a cancelled run's changes are not seen again.
+    assert mac("push", second, "refs/heads/main") == "mac=true"
+    third = commit("mac/a")
     commit("web/b")
-    assert mac(second) == "mac=false"
-    assert mac(first) == "mac=true"
+    assert mac("push", third) == "mac=true"
+    assert mac("pull_request", third) == "mac=false"
+    assert mac("pull_request", first) == "mac=true"
     # Nothing to compare with: they run.
-    for base in [(), ("",), ("0" * 40,), ("f" * 40,)]:
-        assert mac(*base) == "mac=true", base
+    for base in ["", "0" * 40, "f" * 40]:
+        assert mac("pull_request", base) == "mac=true", base
+    git("update-ref", "-d", "refs/remotes/origin/main")
+    assert mac("push", second) == "mac=true"

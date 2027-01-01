@@ -16,8 +16,8 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
-  # Whether the Mac jobs are to run. A branch is compared with where it left
-  # main, so that a run cancelled by the next push loses nothing.
+  # Whether the Mac jobs are to run: always on main, else for what the branch or
+  # pull request changes (.github/scripts/ci_gate.py).
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -31,12 +31,7 @@ jobs:
       - id: paths
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          base=$BEFORE
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            base=$(git merge-base origin/main HEAD || true)
-          fi
-          python3 -I .github/scripts/ci_gate.py changes "$base" | tee -a "$GITHUB_OUTPUT"
+        run: python3 -I .github/scripts/ci_gate.py changes | tee -a "$GITHUB_OUTPUT"
 
   zig:
     name: zig (${{ matrix.filter }})
