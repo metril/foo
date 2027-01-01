@@ -288,3 +288,29 @@ it("forgets the sessions on log out, and ends one on request", async () => {
   link.state.value = "login";
   expect(sessions.list.value).toEqual([]);
 });
+
+it("keeps an ended session on screen while its field holds typing, and then shows the next", async () => {
+  const { sessions, server, list } = setup();
+  list(1, 2);
+  const { stream } = await live(sessions, server);
+  // What the field does when the pane ends under it.
+  vi.spyOn(stream, "ended").mockImplementation(() => void (stream.holding = true));
+  server.say({ case: "event", value: { pane: 1, kind: { case: "exited", value: 0 } } });
+  expect(sessions.list.value.map((p) => p.pane)).toEqual([2]);
+  expect([sessions.shown.value, sessions.gone.value?.pane]).toEqual([1, 1]);
+  stream.released!();
+  expect([sessions.shown.value, sessions.gone.value]).toEqual([2, undefined]);
+});
+
+it("keeps it too when a new connection no longer lists it, until another is chosen", async () => {
+  const { sessions, server, link, list } = setup();
+  list(1, 2);
+  const { stream } = await live(sessions, server);
+  stream.holding = true;
+  const next = connection(sessions.events);
+  link.client.value = next.client;
+  next.say({ case: "listReply", value: { panes: panes(2) } }, next.all("list")[0]!.id);
+  expect([sessions.shown.value, sessions.gone.value?.pane]).toEqual([1, 1]);
+  sessions.show(2);
+  expect([sessions.shown.value, sessions.gone.value]).toEqual([2, undefined]);
+});

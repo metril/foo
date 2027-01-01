@@ -7,7 +7,9 @@ import { PaneCard, type Terminals } from "./PaneCard.tsx";
 import { SessionList } from "./SessionList.tsx";
 
 export function Window({ link, sessions, terminals }: { link: Link; sessions: Sessions; terminals: Terminals }) {
-  const info = sessions.list.value.find((p) => p.pane === sessions.shown.value);
+  const shown = sessions.shown.value;
+  const gone = sessions.gone.value;
+  const info = sessions.list.value.find((p) => p.pane === shown) ?? (gone?.pane === shown ? gone : undefined);
   const host = link.host.value;
   const title = info && host ? `${sessionName(info)} · ${host.name}` : "Foo";
 

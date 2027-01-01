@@ -24,7 +24,7 @@ function draw() {
   act(() => void (info.value = { ...info.value, asksSecret: true }));
   const input = document.querySelector<HTMLInputElement>("input[type=password]")!;
   const key = (init: KeyboardEventInit) => act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })));
-  return { view, prompt, submit, interrupt, input, key };
+  return { view, info, prompt, submit, interrupt, input, key };
 }
 
 it("is a form a password manager knows, focused when it appears", () => {
@@ -66,4 +66,18 @@ it("warns when opened by hand", () => {
   expect(document.querySelector("form")!.textContent).toContain(
     "Foo can't check this prompt. What you enter goes to the program in front.",
   );
+});
+
+it("keeps the keyboard when the prompt ends mid-typing, until Return", async () => {
+  const { input, submit, prompt, info, view } = draw();
+  submit.mockRestore();
+  input.value = "half";
+  act(() => void (info.value = { ...info.value, asksSecret: false }));
+  expect([input.value, document.activeElement === input]).toEqual(["", true]);
+  expect(document.querySelector("[role=status]")!.textContent).toBe("The program stopped asking. Nothing was sent.");
+  expect(view.log).not.toContain("focus");
+  input.value = "the rest";
+  act(() => input.form!.requestSubmit());
+  await vi.waitFor(() => expect(prompt.open.value).toBeUndefined());
+  expect(view.log).toContain("focus");
 });

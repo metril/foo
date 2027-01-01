@@ -16,6 +16,8 @@ export type Followed = Pick<Link, "client" | "serverUp" | "state" | "error" | "s
 export class Sessions {
   readonly list = signal<PaneInfo[]>([]);
   readonly shown = signal(0);
+  /** The shown pane once it is gone, while it stays on screen. */
+  readonly gone = signal<PaneInfo | undefined>(undefined);
   /** What the link's client is to call. */
   readonly events: ClientEvents = {
     list: (panes) => this.listed(panes),
@@ -89,6 +91,7 @@ export class Sessions {
   show(pane: number): void {
     if (pane === this.shown.value) return this.stream?.focus();
     this.shown.value = pane;
+    this.gone.value = undefined;
     try {
       localStorage.setItem(SHOWN, String(pane));
     } catch {
@@ -158,19 +161,35 @@ export class Sessions {
   private clear(): void {
     this.list.value = [];
     this.shown.value = 0;
+    this.gone.value = undefined;
+  }
+
+  /**
+   * The shown pane is gone. While its password field holds typing it stays, so
+   * that no other terminal gets the keyboard under the person's hands.
+   */
+  private leave(info: PaneInfo | undefined, next: () => void): void {
+    const stream = info && this.of(info.pane);
+    if (!stream?.holding) return next();
+    this.gone.value = info;
+    stream.released = next;
   }
 
   private listed(panes: PaneInfo[]): void {
+    const before = this.list.value.find((p) => p.pane === this.shown.value) ?? this.gone.value;
     this.list.value = panes;
     const has = (pane: number) => panes.some((p) => p.pane === pane);
     if (!has(this.shown.value)) {
-      let saved = 0;
-      try {
-        saved = Number(localStorage.getItem(SHOWN));
-      } catch {
-        // Then the first.
-      }
-      this.show(has(saved) ? saved : (panes[0]?.pane ?? 0));
+      this.leave(before, () => {
+        let saved = 0;
+        try {
+          saved = Number(localStorage.getItem(SHOWN));
+        } catch {
+          // Then the first.
+        }
+        const now = this.list.value;
+        this.show(now.some((p) => p.pane === saved) ? saved : (now[0]?.pane ?? 0));
+      });
     }
     if (this.wanted) {
       this.wanted = false;
@@ -190,9 +209,11 @@ export class Sessions {
         this.of(pane)?.ended();
         const at = this.list.value.findIndex((p) => p.pane === pane);
         if (at < 0) return;
-        const left = this.list.value.filter((p) => p.pane !== pane);
-        this.list.value = left;
-        if (this.shown.value === pane) this.show((left[at] ?? left[at - 1])?.pane ?? 0);
+        const info = this.list.value[at];
+        this.list.value = this.list.value.filter((p) => p.pane !== pane);
+        if (this.shown.value === pane) {
+          this.leave(info, () => this.show((this.list.value[at] ?? this.list.value[at - 1])?.pane ?? 0));
+        }
         return;
       }
       case "resized":

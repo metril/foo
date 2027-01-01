@@ -25,6 +25,7 @@ function fake(...panes: PaneInfo[]) {
   const sessions = {
     list: signal(panes),
     shown: signal(panes[0]?.pane ?? 0),
+    gone: signal<PaneInfo | undefined>(undefined),
     show: vi.fn(),
     create: vi.fn(),
     end: vi.fn(),
@@ -172,4 +173,14 @@ it("opens the password field with ⇧⌥P, and when the shown session asks", asy
   act(() => void (sessions.list.value = [pane(1, { canCheckSecret: true })]));
   key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
   expect($(".ask").textContent).toContain("Foo can't check this prompt.");
+});
+
+it("keeps an ended session's pane while its field holds typing", async () => {
+  const { draw, sessions } = fake(pane(1), pane(2));
+  draw();
+  act(() => {
+    sessions.gone.value = pane(1, { name: "done" });
+    sessions.list.value = [pane(2)];
+  });
+  expect($(".pane h2").textContent).toBe("done");
 });

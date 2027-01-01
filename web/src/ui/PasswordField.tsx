@@ -4,7 +4,7 @@ import type { Signal } from "@preact/signals";
 import type { RefObject } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { PaneStream } from "../pane.ts";
-import { placement, type SecretPrompt } from "../secret.ts";
+import { NO_FIELD, placement, type SecretPrompt } from "../secret.ts";
 
 interface Props {
   prompt: SecretPrompt;
@@ -55,14 +55,18 @@ function Field({ prompt, pane, who, moves, anchor, label }: Props & { label: str
   useLayoutEffect(() => {
     const value = input.current!;
     const field = form.current!;
-    // On the page's body, nothing else has the keyboard.
-    prompt.held = () => field.contains(document.activeElement) || document.activeElement === document.body;
+    prompt.field = {
+      // On the page's body, nothing else has the keyboard.
+      held: () => field.contains(document.activeElement) || document.activeElement === document.body,
+      filled: () => value.value !== "",
+      clear: () => void (value.value = ""),
+    };
     if (prompt.takes) value.focus();
     const resized = new ResizeObserver(place);
     resized.observe(field.parentElement!);
     return () => {
       value.value = "";
-      prompt.held = () => false;
+      prompt.field = NO_FIELD;
       resized.disconnect();
     };
   }, []);

@@ -19,6 +19,17 @@ afterEach(() => {
 const bytes = (text: string) => new TextEncoder().encode(text);
 const ENDED = "The program stopped asking. Nothing was sent.";
 
+/** A field on screen with the keyboard, and what is typed into it. */
+function holding(prompt: SecretPrompt, text = "") {
+  const field = { text, held: () => true, filled: () => field.text !== "", clear: () => void (field.text = "") };
+  prompt.field = field;
+  return field;
+}
+
+const STOPPED = ENDED;
+const GONE = "The session ended. Nothing was sent.";
+const LOST = "The connection was lost. Nothing was sent.";
+
 /** A prompt for a pane that is on screen. */
 async function shown(more: { canCheckSecret?: boolean; asksSecret?: boolean } = {}) {
   const view = new FakeView();
@@ -87,7 +98,7 @@ it("gives the keyboard back to the terminal", async () => {
   expect(focuses()).toBe(1);
   asks(false);
   asks(true);
-  prompt.held = () => true;
+  holding(prompt);
   void prompt.submit("x");
   done();
   await vi.waitFor(() => expect(prompt.open.value).toBeUndefined());
@@ -97,7 +108,7 @@ it("gives the keyboard back to the terminal", async () => {
 it("leaves the keyboard where it is when it is elsewhere", async () => {
   const { prompt, asks, focuses } = await shown();
   asks(true);
-  prompt.held = () => false;
+  holding(prompt).held = () => false;
   asks(false);
   expect(focuses()).toBe(0);
 });
@@ -279,3 +290,90 @@ it("sits below the cursor's line, or above it, and inside the card", () => {
   // Too little room either way: the side with more, never over the line.
   expect(placement({ x: 0, y: 40, height: 17 }, { width: 200, height: 100 }, field)).toEqual({ left: 4, top: 61 });
 });
+
+it.each([
+  ["the prompt ends", STOPPED, (s: Shown) => s.asks(false)],
+  ["the pane ends", GONE, (s: Shown) => s.pane.ended()],
+  ["the connection is lost", LOST, (s: Shown) => s.pane.offline()],
+])("keeps a field holding text when %s", async (_, why, lose) => {
+  const s = await shown();
+  s.asks(true);
+  const field = holding(s.prompt, "half");
+  lose(s);
+  expect([field.text, s.prompt.open.value, s.prompt.note.value]).toEqual(["", "checked", why]);
+  expect(s.pane.holding).toBe(true);
+  expect(s.focuses()).toBe(0);
+  field.text = "the rest";
+  await s.prompt.submit("the rest");
+  expect([s.prompt.open.value, s.pane.holding, s.focuses()]).toEqual([undefined, false, 1]);
+  expect([s.secrets(), s.inputs()]).toEqual([[], []]);
+});
+
+it("closes a kept field on Esc, and on Ctrl-C, which reaches only a live pane", async () => {
+  const s = await shown();
+  const released = vi.fn();
+  s.pane.released = released;
+  for (const dismiss of [() => s.prompt.cancel(), () => s.prompt.interrupt("\x03")]) {
+    s.asks(true);
+    holding(s.prompt, "half");
+    s.asks(false);
+    dismiss();
+    expect(s.prompt.open.value).toBeUndefined();
+  }
+  expect(s.inputs()).toEqual(["\x03"]);
+  expect(released).toHaveBeenCalledTimes(2);
+  s.asks(true);
+  holding(s.prompt, "half");
+  s.pane.offline();
+  s.prompt.interrupt("\x04");
+  expect([s.prompt.open.value, s.inputs()]).toEqual([undefined, ["\x03"]]);
+});
+
+it("starts a kept field afresh when the program asks again, sending none of the old text", async () => {
+  const s = await shown();
+  s.asks(true);
+  const field = holding(s.prompt, "half");
+  s.asks(false);
+  field.text = "more of the first";
+  s.asks(true);
+  expect([field.text, s.prompt.note.value, s.prompt.open.value, s.pane.holding]).toEqual(["", "", "checked", false]);
+  void s.prompt.submit("second");
+  expect(s.secrets()).toEqual(["second"]);
+});
+
+it("keeps a lost send's field until it is dismissed, also back on screen", async () => {
+  const s = await shown();
+  s.asks(true);
+  holding(s.prompt);
+  const sending = s.prompt.submit("pw");
+  s.server.client.close();
+  s.pane.offline();
+  await sending;
+  s.asks(false);
+  await s.connect();
+  expect(s.prompt.note.value).toBe("The connection was lost, so the password may not have been sent.");
+  await s.prompt.submit("");
+  expect(s.prompt.open.value).toBeUndefined();
+});
+
+it("closes on Return after secret_ended, without sending again", async () => {
+  const s = await shown();
+  s.asks(true);
+  holding(s.prompt);
+  void s.prompt.submit("pw");
+  s.fail("secret_ended");
+  await vi.waitFor(() => expect(s.prompt.note.value).toBe(STOPPED));
+  await s.prompt.submit("again");
+  expect([s.prompt.open.value, s.secrets()]).toEqual([undefined, ["pw"]]);
+});
+
+it("says the session ended when that follows the prompt's end", async () => {
+  const s = await shown();
+  s.asks(true);
+  holding(s.prompt, "half");
+  s.asks(false);
+  s.pane.ended();
+  expect(s.prompt.note.value).toBe(GONE);
+});
+
+type Shown = Awaited<ReturnType<typeof shown>>;

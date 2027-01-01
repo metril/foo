@@ -10,6 +10,11 @@ import { concat } from "./wire/zstd.ts";
 export class PaneStream {
   readonly state = signal<"attaching" | "live" | "offline" | "ended">("attaching");
 
+  /** The password field keeps the keyboard: the pane stays on screen. */
+  holding = false;
+  /** Called when the password field closes. */
+  released?: () => void;
+
   /** Where the attachment was asked for; undefined while detached. */
   private client?: FooClient;
   /** Between `attached` and the next attach: output belongs to the screen. */

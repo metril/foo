@@ -8,8 +8,11 @@ import { FooError } from "./wire/client.ts";
 /** Output has to pause this long before a prompt counts as a new one. The host looks after 50 ms. */
 const QUIET_MS = 250;
 
+const STOPPED = "The program stopped asking. Nothing was sent.";
+const SESSION_ENDED = "The session ended. Nothing was sent.";
+const LOST = "The connection was lost. Nothing was sent.";
 const NOT_SENT: Record<string, string> = {
-  secret_ended: "The program stopped asking. Nothing was sent.",
+  secret_ended: STOPPED,
   secret_invalid: "Nothing was sent: it's empty, too long or has control characters.",
   secret_unsupported: "Nothing was sent: this pane can't check its prompt.",
   not_attached: "Nothing was sent: the pane isn't attached.",
@@ -19,14 +22,28 @@ const NOT_SENT: Record<string, string> = {
 
 const encoder = new TextEncoder();
 
+/** What the field on screen knows. */
+export interface Field {
+  /** Whether the keyboard is the field's to give back. */
+  held(): boolean;
+  filled(): boolean;
+  clear(): void;
+}
+
+export const NO_FIELD: Field = { held: () => false, filled: () => false, clear: () => {} };
+
 export class SecretPrompt {
   readonly open = signal<"checked" | "unchecked" | undefined>(undefined);
   readonly note = signal("");
   /** Whether the field, as it opens, is to take the keyboard. */
   takes = false;
-  /** Whether the keyboard is the field's to give back. */
-  held = () => false;
+  field = NO_FIELD;
 
+  /**
+   * The field's prompt is over, and it stays only to hold the keyboard: what is
+   * typed into it goes nowhere, and Return or Esc closes it.
+   */
+  private over = false;
   private live = false;
   /** The pane asks, and can be answered with a check. */
   private asking = false;
@@ -76,7 +93,9 @@ export class SecretPrompt {
 
   async submit(value: string): Promise<void> {
     const kind = this.open.peek();
-    if (!kind || this.sending) return;
+    if (!kind) return;
+    if (this.over) return this.close(true);
+    if (this.sending) return;
     const text = value.endsWith("\n") ? value.slice(0, -1) : value;
     this.note.value = "";
     if (kind === "unchecked") {
@@ -97,7 +116,10 @@ export class SecretPrompt {
       if (turn !== this.turn) return;
       this.sending = this.answered = false;
       const code = error instanceof FooError ? error.code : "closed";
-      this.note.value = NOT_SENT[code] ?? `Nothing was sent: ${code}.`;
+      const why = NOT_SENT[code] ?? `Nothing was sent: ${code}.`;
+      // No prompt is left to answer.
+      if (code === "secret_ended" || code === "closed") this.keep(why);
+      else this.note.value = why;
     }
   }
 
@@ -110,7 +132,7 @@ export class SecretPrompt {
   interrupt(byte: "\x03" | "\x04"): void {
     this.dirty = false;
     if (this.asking) this.answered = true;
-    this.pane.input(encoder.encode(byte));
+    if (this.pane.state.peek() === "live") this.pane.input(encoder.encode(byte));
     this.close(true);
   }
 
@@ -123,26 +145,52 @@ export class SecretPrompt {
     // Between detached and back on screen.
     if (state === "attaching") return;
     if (state !== "live") {
+      const was = this.live;
       this.live = this.asking = this.answered = false;
-      // A send under way, or what became of it, stays to be read.
-      if (state === "ended" || (!this.sending && !this.note.peek())) this.close();
+      if (state === "ended") this.lose(SESSION_ENDED);
+      else if (was) this.lose(LOST);
       return;
     }
-    const back = !this.live;
     this.live = true;
-    if (back && !asks) this.close();
     if (asks === this.asking) return;
     this.asking = asks;
     if (asks) return this.offer();
     this.answered = false;
     // The answer to a send says what happened; a field opened by hand is the person's.
-    if (!this.sending && this.open.peek() === "checked") this.close();
+    if (!this.sending && this.open.peek() === "checked") this.lose(STOPPED);
+  }
+
+  /**
+   * The prompt, the pane or the connection is gone. An empty field closes; one
+   * being typed into stays, so that the rest reaches no program.
+   */
+  private lose(why: string): void {
+    if (!this.open.peek()) return;
+    if (this.over) {
+      if (why === SESSION_ENDED && this.note.peek() === STOPPED) this.note.value = why;
+    } else if (this.field.filled()) this.keep(why);
+    // A send cut off by the connection says for itself what became of it.
+    else if (why !== LOST || !this.sending) this.close();
+  }
+
+  private keep(why: string): void {
+    this.field.clear();
+    this.over = this.pane.holding = true;
+    this.note.value = why;
   }
 
   /** A prompt that has had no field yet. */
   private offer(): void {
     if (!this.asking) return;
     this.answered = false;
+    if (this.over) {
+      // Nothing begun for the old prompt may go to this one.
+      this.field.clear();
+      this.over = this.pane.holding = false;
+      this.note.value = "";
+      this.open.value = "checked";
+      return;
+    }
     if (this.dirty) return;
     this.note.value = "";
     if (this.open.peek()) return;
@@ -150,16 +198,17 @@ export class SecretPrompt {
     this.open.value = "checked";
   }
 
-  private close(refocus = this.held()): void {
+  private close(refocus = this.field.held()): void {
     if (!this.open.peek()) return;
     this.shut();
     if (refocus) this.pane.focus();
+    this.pane.released?.();
   }
 
   private shut(): void {
     clearTimeout(this.timer);
     this.turn++;
-    this.sending = false;
+    this.sending = this.over = this.pane.holding = false;
     this.open.value = undefined;
     this.note.value = "";
   }
