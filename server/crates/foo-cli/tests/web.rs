@@ -417,6 +417,52 @@ fn stall(page: &mut Page) {
     }
 }
 
+/// A page's last input and its leaving, sent in one write, may be read
+/// together: the server, which reads, still gets all of the input.
+#[test]
+fn input_sent_just_before_leaving_arrives() {
+    let fx = fixture();
+    let (url, _) = start(&fx);
+    let server = fake_server(&fx);
+    let typist = Browser::new();
+    typist.enrol(&url);
+    drop(accept(&server));
+    for round in 0..40 {
+        for logout in [false, true] {
+            let mut page = if logout {
+                let link = fx.json(&["web", "link"]);
+                Browser::new().enrol(link["url"].as_str().unwrap())
+            } else {
+                let (page, answer) = typist.again(&url);
+                assert_eq!(answer["t"], "in", "{answer}");
+                page
+            };
+            let mut stream = accept(&server);
+            page.server_is(true);
+            // Reading all along, as a server does.
+            let reader = thread::spawn(move || {
+                let mut got = Vec::new();
+                stream.read_to_end(&mut got).map(|_| got)
+            });
+            // One message, or more of them than are handled in one turn.
+            let sent = pattern(300);
+            let size = if round % 2 == 0 { sent.len() } else { 1 };
+            for chunk in sent.chunks(size) {
+                page.socket.write(Message::binary(chunk.to_vec())).unwrap();
+            }
+            if logout {
+                page.say(&json!({"t": "logout"}));
+            } else {
+                page.socket.close(None).unwrap();
+            }
+            page.closed();
+            let got = reader.join().unwrap().unwrap();
+            assert_eq!(got.len(), sent.len(), "round {round}, logout {logout}");
+            assert_eq!(got, sent);
+        }
+    }
+}
+
 fn no_pages_left(fx: &Fixture) {
     wait_for("the page to be let go", || {
         (fx.json(&["web", "status"])["pages"] == 0).then_some(())

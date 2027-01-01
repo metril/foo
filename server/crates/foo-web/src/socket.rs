@@ -503,6 +503,8 @@ async fn upload(rx: &mut In, mut to: OwnedWriteHalf) -> Option<()> {
         tokio::pin!(write);
         loop {
             tokio::select! {
+                // The write first: what is already read must not beat it.
+                biased;
                 written = &mut write => {
                     open = written.is_ok();
                     break;
