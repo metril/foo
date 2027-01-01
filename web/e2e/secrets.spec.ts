@@ -2,6 +2,7 @@
 // it reaches the program that asked and nothing else, and that it never
 // navigates. Real sudo, sudo-rs and ssh run beside `foo` in the container.
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import type { Page } from "@playwright/test";
 import { expect, type Faults, type Host, PASSWORD, shell, type Term, test, USER, Wire, WHO } from "./fixture.ts";
@@ -46,9 +47,12 @@ async function answer(page: Page, value: string): Promise<void> {
 
 /** Nothing of `canary` on the screen or in the shell's history. */
 async function nowhere(host: Host, term: Term, canary: string): Promise<void> {
+  // Once this shows, so does whatever reached the terminal before it.
+  await term.enter("echo mark$((1+1))");
+  await term.shows(/^mark2$/m);
+  expect(await term.text()).not.toContain(canary);
   await term.enter("clear; history -w history; echo wrote$((1+1))");
   await term.shows(/^wrote2$/m);
-  expect(await term.text()).not.toContain(canary);
   expect(host.read("history")).toContain("history -w history");
   expect(host.read("history")).not.toContain(canary);
 }
@@ -130,7 +134,7 @@ test("no field at bash, zsh, vim, htop or a flood", async ({ page, host, faults 
   expect(await appeared(page)).toBe(1);
 });
 
-test("a program that stops asking just before Return leaves nothing anywhere", async ({ page, host, faults }) => {
+test("a field filled when its prompt ends is emptied, and Return sends nothing", async ({ page, host, faults }) => {
   const term = await ready(host, page, faults);
   await term.enter("clear; read -s -t 2 x; echo \"[$x]\"");
   await expect(field(page)).toBeFocused();
@@ -143,6 +147,50 @@ test("a program that stops asking just before Return leaves nothing anywhere", a
   await expect(page.locator(".term textarea")).toBeFocused();
   await nowhere(host, term, "canaryfilled");
 });
+
+/** Lets what the host sends be held back from the page for a while. */
+async function holdable(page: Page): Promise<{ hold(): void; release(): void }> {
+  let held: (string | Buffer)[] | undefined;
+  let send = (_: string | Buffer) => {};
+  await page.routeWebSocket(/\/ws$/, (socket) => {
+    const host = socket.connectToServer();
+    send = (message) => socket.send(message);
+    socket.onMessage((message) => host.send(message));
+    host.onMessage((message) => (held ? held.push(message) : send(message)));
+  });
+  return {
+    hold: () => void (held = []),
+    release: () => {
+      held!.forEach(send);
+      held = undefined;
+    },
+  };
+}
+
+// The page has not heard that the prompt is over when Return is pressed. The
+// host may have, where the program printed and went quiet; where it goes on
+// printing, only the look right before writing can tell.
+for (const [then, first, step] of [
+  ["prints and goes quiet", "echo over", "sleep 0.5"],
+  ["goes on printing", ":", "printf .; sleep 0.01"],
+] as const) {
+  test(`Return just after a prompt ended, unheard, where the program ${then}`, async ({ page, host, faults }) => {
+    const frames = await holdable(page);
+    const term = await ready(host, page, faults);
+    await term.enter(`clear; read -s -t 2 x; echo "[$x]" >out; ${first}; while [ ! -e stop ]; do ${step}; done`);
+    await expect(field(page)).toBeFocused();
+    await field(page).fill("canaryraced");
+    frames.hold();
+    await expect.poll(() => existsSync(host.file("out")) && host.read("out").trim(), { intervals: [50] }).toBe("[]");
+    await page.keyboard.press("Enter");
+    frames.release();
+    await expect(note(page)).toHaveText("The program stopped asking. Nothing was sent.");
+    await page.keyboard.press("Enter");
+    await expect(form(page)).toHaveCount(0);
+    host.write("stop", "");
+    await nowhere(host, term, "canaryraced");
+  });
+}
 
 test("what is typed while a prompt times out reaches nothing", async ({ page, host, faults }) => {
   const term = await ready(host, page, faults);

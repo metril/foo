@@ -120,7 +120,7 @@ export interface Faults {
   hosts: Set<string>;
 }
 
-async function watch(context: BrowserContext, faults: Faults): Promise<void> {
+export async function watch(context: BrowserContext, faults: Faults): Promise<void> {
   // xterm.js draws with elements without WebGL, so the screen can be read.
   await context.addInitScript(() => {
     const get = HTMLCanvasElement.prototype.getContext;

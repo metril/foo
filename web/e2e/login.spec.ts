@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import type { Page } from "@playwright/test";
-import { expect, type Faults, type Host, logIn, shell, Term, test } from "./fixture.ts";
+import { expect, type Faults, type Host, logIn, shell, Term, test, watch } from "./fixture.ts";
 
 const loginCard = (page: Page) => page.getByText("foo web link");
 
@@ -57,6 +57,7 @@ test("a link works once", async ({ page, browser, host, faults }) => {
   const url = await host.web();
   await logIn(page, faults, url);
   const other = await browser.newContext();
+  await watch(other, faults);
   const second = await other.newPage();
   await second.goto(url);
   await expect(second.getByRole("alert")).toHaveText("That link was already used or has expired.");
