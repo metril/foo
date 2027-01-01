@@ -125,6 +125,9 @@ shell_integration = false
   without bash-preexec, an exported `PS0` or `PROMPT_COMMAND`, or a
   `conf.d/foo.fish` of your own.
 - A theme that replaces zsh's hooks removes the marks.
+- bash, and zsh without `prompt_sp` and `prompt_cr`, mark a prompt with
+  `133;P`, since `A` would start a new line on the server's screen only.
+- A prompt theme may send the marks too; that does no harm.
 - `exec` is not marked as a command. In bash, `exec` of another shell stays
   shown as running.
 - fish 4 marks commands itself, on or off. It ends a command when `read` shows

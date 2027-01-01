@@ -265,7 +265,13 @@ fn marks_surround_a_command_and_carry_its_status() {
         assert!(t.closed(), "{kind:?} {marks:?}");
         // Prompt, command line, output, end.
         let at = marks.iter().position(|m| m == "D;1").unwrap();
-        assert_eq!((&*marks[at - 1], &*marks[at + 1]), ("C", "A"), "{marks:?}");
+        // bash marks its later prompts with P.
+        let prompt = if kind == Bash { "P" } else { "A" };
+        assert_eq!(
+            (&*marks[at - 1], &*marks[at + 1]),
+            ("C", prompt),
+            "{marks:?}"
+        );
         // fish 3 is given no B.
         if kind != Fish || marks_itself(kind, path) {
             assert_eq!(marks[at + 2], "B", "{marks:?}");
@@ -699,6 +705,92 @@ fn turned_off_means_untouched() {
             assert_eq!(t.marks(), Vec::<String>::new());
         }
     });
+}
+
+/// bash-preexec's installer counts on being the last thing run at the first
+/// prompt: what follows it is taken for the first command.
+#[test]
+fn an_installer_waiting_for_the_first_prompt_stays_last() {
+    let Some(path) = Bash.find() else { return };
+    for before in ["", "PROMPT_COMMAND=true\n"] {
+        let host = Host::new(Bash, &path);
+        host.file(
+            ".profile",
+            &format!(
+                "{before}__bp_install() {{ :; }}\n__bp_install_string='__bp_install \"$_\"'\n\
+                 PROMPT_COMMAND+=$'\\n'$__bp_install_string\n"
+            ),
+        );
+        let mut t = host.open();
+        t.sync();
+        t.run("declare -p PROMPT_COMMAND > $HOME/hooks");
+        let hooks = fs::read_to_string(host.home().join("hooks")).unwrap();
+        let (ours, installer) = (hooks.find("_foo_after"), hooks.find("__bp_install "));
+        assert!(ours.is_some() && ours < installer, "{hooks}");
+        assert_eq!(hooks.matches("_foo_after").count(), 1, "{hooks}");
+        let all = String::from_utf8_lossy(t.output());
+        assert!(!all.contains("not a valid identifier"), "{all}");
+    }
+}
+
+/// What the server would show a client that attaches now.
+fn screen(host: &Host, pane: u32, cols: u32, rows: u32) -> String {
+    let mut c = host.fx.connect();
+    c.attach_with(pb::Attach {
+        cols,
+        rows,
+        ..attach(pane)
+    });
+    screen_text(&c.panes[&pane]).unwrap_or_default()
+}
+
+/// The server's screen knows the marks and the page does not, so they must
+/// move nothing: output without a newline keeps the prompt on its line.
+#[test]
+fn a_prompt_mark_moves_nothing_on_the_server_screen() {
+    for kind in [Bash, Zsh] {
+        let Some(path) = kind.find() else { continue };
+        let host = Host::new(kind, &path);
+        match kind {
+            Bash => host.file(".profile", "PS1='> '\n"),
+            _ => host.file(".zshrc", "PS1='> '\nunsetopt prompt_sp prompt_cr\n"),
+        }
+        let mut t = host.open();
+        t.sync();
+        t.run("printf abc");
+        let seen = screen(&host, t.pane, 80, 24);
+        assert!(seen.contains("abc> "), "{kind:?} {seen:?}");
+    }
+}
+
+/// A prompt theme may send the same marks as well.
+#[test]
+fn marks_sent_twice_still_give_the_status() {
+    let Some(path) = Zsh.find() else { return };
+    let host = Host::new(Zsh, &path);
+    host.file(
+        ".zshrc",
+        "precmd() { print -n \"\\e]133;D;$?\\a\\e]133;A\\a\" }\n\
+         preexec() { print -n '\\e]133;C\\a' }\n",
+    );
+    let mut t = host.open();
+    t.sync();
+    t.send("sh -c 'exit 7'\r");
+    let pane = t.pane;
+    t.c.until("the status", |c| {
+        c.events()
+            .filter(|e| e.pane == pane)
+            .filter_map(|e| match &e.kind {
+                Some(Event::Status(s)) => s.command.as_ref(),
+                _ => None,
+            })
+            .last()
+            .filter(|c| c.exit == Some(7) && c.ended_ms.is_some())
+            .map(|_| ())
+    });
+    t.sync();
+    let marks = t.marks();
+    assert_eq!(marks.iter().filter(|m| *m == "D;7").count(), 2, "{marks:?}");
 }
 
 #[test]

@@ -48,8 +48,10 @@ if ((BASH_VERSINFO[0] > 4 || BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)); t
   _foo_prompt() {
     builtin local code=$?
     _foo_done "$code"
+    # Unlike A, P starts no new line, which the server's screen would do and
+    # the terminal you look at would not.
+    builtin printf '\033]133;P;k=i\007' 2>/dev/null >/dev/tty
     [[ $PWD == "${_foo_pwd-}" ]] || _foo_folder
-    builtin printf '\033]133;A\007' 2>/dev/null >/dev/tty
     _foo_armed=1
     return "$code"
   }
@@ -78,9 +80,26 @@ if ((BASH_VERSINFO[0] > 4 || BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4)); t
     _foo_armed=1
     PS0=${PS0-}'${_foo_mark[_foo_armed]}${_foo_mark[_foo_armed=0]}'
     if ((BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1)); then
-      PROMPT_COMMAND=('_foo_prompt && :' "${PROMPT_COMMAND[@]}" _foo_after)
+      PROMPT_COMMAND=('_foo_prompt && :' "${PROMPT_COMMAND[@]}")
     else
-      PROMPT_COMMAND=$'_foo_prompt && :\n'${PROMPT_COMMAND-}$'\n_foo_after'
+      PROMPT_COMMAND=$'_foo_prompt && :\n'${PROMPT_COMMAND-}
+    fi
+    # _foo_after goes last, but before bash-preexec's installer, which takes
+    # what follows it at the first prompt for your first command.
+    builtin local i part installer="${__bp_install_string-}"
+    if [[ -n $installer ]]; then
+      for i in "${!PROMPT_COMMAND[@]}"; do
+        part=${PROMPT_COMMAND[i]}
+        if [[ $part == *"$installer"* ]]; then
+          PROMPT_COMMAND[i]=${part%%"$installer"*}$'\n_foo_after\n'$installer${part#*"$installer"}
+          return
+        fi
+      done
+    fi
+    if ((BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1)); then
+      PROMPT_COMMAND+=(_foo_after)
+    else
+      PROMPT_COMMAND+=$'\n_foo_after'
     fi
   }
 fi

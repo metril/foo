@@ -15,8 +15,11 @@ if [[ -o interactive ]]; then
 
   # The marks that go before a prompt.
   _foo_precmd() {
-    builtin local code=$? percent=
+    builtin local code=$? percent= mark='A'
     [[ -o promptpercent ]] && percent=1
+    # A starts a new line on the server's screen, and not on the one you look
+    # at, unless zsh has already made sure of the first column; P never does.
+    [[ -o promptsp && -o promptcr ]] || mark='P;k=i'
     builtin emulate -L zsh
     builtin local out=
     if [[ -n $_foo_open ]]; then
@@ -38,7 +41,7 @@ if [[ -o interactive ]]; then
         out+=$'\e]7;file://'$HOST$url$'\a'
       }
     fi
-    out+=$'\e]133;A\a'
+    out+=$'\e]133;'$mark$'\a'
     { builtin print -rn -- "$out" >/dev/tty } 2>/dev/null
     _foo_ready=1
     # An exported prompt would pass the mark on, and a final % would take it in.
