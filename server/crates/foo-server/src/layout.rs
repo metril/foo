@@ -1,7 +1,6 @@
 //! Sessions, their tabs and the split trees in them. Pure: the server applies
 //! requests here and tells the clients what changed.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use foo_proto::pb;
@@ -150,30 +149,6 @@ impl Layout {
         })
     }
 
-    /// The layout as it is without the panes `hidden` picks.
-    pub fn without(&self, hidden: impl Fn(u32) -> bool) -> Cow<'_, Layout> {
-        fn pick(n: &pb::Node, hidden: &impl Fn(u32) -> bool, into: &mut Vec<u32>) {
-            match &n.kind {
-                Some(Kind::Pane(p)) if hidden(*p) => into.push(*p),
-                Some(Kind::Split(s)) => s.children.iter().for_each(|c| pick(c, hidden, into)),
-                _ => {}
-            }
-        }
-        let mut gone = Vec::new();
-        let tabs = self.sessions.iter().flat_map(|s| &s.tabs);
-        for root in tabs.filter_map(|t| t.root.as_ref()) {
-            pick(root, &hidden, &mut gone);
-        }
-        if gone.is_empty() {
-            return Cow::Borrowed(self);
-        }
-        let mut shown = self.clone();
-        for pane in gone {
-            shown.detach(pane);
-        }
-        Cow::Owned(shown)
-    }
-
     /// The largest number in use: new ones must be above it.
     pub fn highest(&self) -> u32 {
         fn node(n: &pb::Node) -> u32 {
@@ -202,8 +177,9 @@ impl Layout {
     }
 
     /// The layout saved, without the panes that are gone from `panes`, and with
-    /// those it lacks as sessions of their own. Takes any bytes.
-    pub fn restore(saved: &[u8], panes: &[u32]) -> Layout {
+    /// those it lacks as sessions of their own. No number up to `used` is given
+    /// to anything but its own pane. Takes any bytes.
+    pub fn restore(saved: &[u8], panes: &[u32], used: u32) -> Layout {
         let mut seen = Seen {
             alive: panes.iter().copied().collect(),
             ..Default::default()
@@ -226,7 +202,10 @@ impl Layout {
                 layout.sessions.push(session);
             }
         }
-        let mut spare = panes.iter().copied().fold(layout.highest(), u32::max);
+        let mut spare = panes
+            .iter()
+            .copied()
+            .fold(layout.highest().max(used), u32::max);
         for &pane in panes {
             if !seen.panes.insert(pane) {
                 continue;
@@ -964,7 +943,7 @@ mod tests {
         };
         assert!(pb::ServerMessage::decode(&reply.encode_to_vec()[..]).is_ok());
         assert_eq!(
-            show(&Layout::restore(&before, &(1..=33).collect::<Vec<_>>())),
+            show(&Layout::restore(&before, &(1..=33).collect::<Vec<_>>(), 0)),
             t.show()
         );
     }
@@ -1050,9 +1029,9 @@ mod tests {
             .rename(&rename(pb::rename::What::Session(1), "web"))
             .unwrap();
         let saved = t.layout.encode();
-        assert_eq!(show(&Layout::restore(&saved, &[1, 2, 3, 4])), t.show());
+        assert_eq!(show(&Layout::restore(&saved, &[1, 2, 3, 4], 0)), t.show());
 
-        let restored = Layout::restore(&saved, &[3, 4, 7]);
+        let restored = Layout::restore(&saved, &[3, 4, 7], 0);
         assert_eq!(show(&restored), "1(1=3:10000, 4=4:10000) 7(7=7:10000)");
         assert_eq!(restored.session(1).unwrap().name, "web");
         assert_eq!(restored.highest(), 7);
@@ -1061,7 +1040,7 @@ mod tests {
         t.place(pane_to(1, beside(2, false, false))).unwrap();
         let mut saved = pb::ListReply::decode(&t.layout.encode()[..]).unwrap();
         saved.sessions.truncate(1);
-        let restored = Layout::restore(&saved.encode_to_vec(), &[1, 3, 4]);
+        let restored = Layout::restore(&saved.encode_to_vec(), &[1, 3, 4], 0);
         assert_eq!(show(&restored), "1(1=3:10000, 4=4:10000) 5(5=1:10000)");
     }
 
@@ -1107,20 +1086,20 @@ mod tests {
         let all = BTreeSet::from(panes);
         for len in 0..2000 {
             let bytes: Vec<u8> = (0..len % 200).map(|_| random.next(256) as u8).collect();
-            check(&Layout::restore(&bytes, &panes), &all);
+            check(&Layout::restore(&bytes, &panes, 0), &all);
         }
         let mut t = T::with(&[1]);
         t.add(2, Some(beside(1, false, false))).unwrap();
         t.add(3, Some(beside(2, true, false))).unwrap();
         let saved = t.layout.encode();
         for cut in 0..saved.len() {
-            check(&Layout::restore(&saved[..cut], &panes), &all);
+            check(&Layout::restore(&saved[..cut], &panes, 0), &all);
         }
         for at in 0..saved.len() {
             for _ in 0..20 {
                 let mut bytes = saved.clone();
                 bytes[at] = random.next(256) as u8;
-                check(&Layout::restore(&bytes, &panes), &all);
+                check(&Layout::restore(&bytes, &panes, 0), &all);
             }
         }
 
@@ -1150,7 +1129,7 @@ mod tests {
                 sessions,
                 ..Default::default()
             };
-            let layout = Layout::restore(&saved.encode_to_vec(), &panes);
+            let layout = Layout::restore(&saved.encode_to_vec(), &panes, 0);
             check(&layout, &all);
             show(&layout)
         };
@@ -1213,7 +1192,7 @@ mod tests {
                 ..Default::default()
             };
             let live = [1, 2, 3, 4];
-            let layout = Layout::restore(&saved.encode_to_vec(), &live);
+            let layout = Layout::restore(&saved.encode_to_vec(), &live, 0);
             check(&layout, &BTreeSet::from(live));
             assert!(layout.highest() <= (1 << 31) + 4, "{}", show(&layout));
         }
@@ -1369,7 +1348,7 @@ mod tests {
         assert!(done > 10_000, "{done}");
         assert!(weighed > 1_000, "{weighed}");
         let all: Vec<_> = panes.iter().copied().collect();
-        let restored = Layout::restore(&t.layout.encode(), &all);
+        let restored = Layout::restore(&t.layout.encode(), &all, 0);
         assert_eq!(restored.sessions(), t.layout.sessions());
     }
 }

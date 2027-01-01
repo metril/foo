@@ -127,6 +127,11 @@ impl Fixture {
         let mut child = self.server.take().expect("running");
         child.kill().unwrap();
         child.wait().unwrap();
+        // A helper it was starting shares its lock until that has run.
+        let lock = fs::File::open(self.runtime().join("server.lock")).unwrap();
+        wait_for("its lock to be free", || {
+            rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()
+        });
     }
 
     pub fn socket(&self) -> PathBuf {

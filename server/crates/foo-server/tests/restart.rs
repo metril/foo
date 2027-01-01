@@ -324,45 +324,45 @@ fn the_next_number_is_replaced_not_rewritten() {
 }
 
 #[test]
-fn a_pane_that_cannot_be_adopted_keeps_its_place() {
+fn a_pane_out_of_reach_at_one_start_is_a_session_at_the_next() {
     let mut fx = Fixture::new();
     let mut c = fx.connect();
+    // The first pane's number is also that of the session it leaves.
     let first = c.create("exec cat");
     let second = c.create_at(&["cat"], beside(first, true));
-    let sessions = c.sessions();
+    // A number used since, and free again.
+    let ended = c.create("read x");
+    c.request(Request::Kill(pb::Kill { pane: ended }));
+    c.exit(ended);
+    let dir = fx.runtime().join("panes").join(ended.to_string());
+    wait_for("its holder to go", || (!dir.exists()).then_some(()));
     fx.kill_server();
     // Something else answers at its holder's socket, and hangs up.
-    let socket = foo_hold::socket_path(&fx.runtime(), &second.to_string());
+    let socket = foo_hold::socket_path(&fx.runtime(), &first.to_string());
     let aside = socket.with_extension("aside");
     std::fs::rename(&socket, &aside).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let other = std::thread::spawn(move || drop(listener.accept().unwrap()));
     fx.start();
     other.join().unwrap();
-    // Until it is adopted, no client sees it, here or in what it is told.
-    let mut c = fx.connect();
-    let seen = c.sessions();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(panes_of(&seen[0]), [vec![first]]);
-    assert_eq!(
-        seen[0].tabs[0].root.as_ref().unwrap().kind,
-        Some(pb::node::Kind::Pane(first))
-    );
-    let rename = Request::Rename(pb::Rename {
-        what: Some(pb::rename::What::Session(first)),
-        name: "work".into(),
-    });
-    assert_eq!(c.request(rename), Reply::Done(pb::Done {}));
-    let told = c.events().find_map(|e| match &e.kind {
-        Some(Event::Session(s)) => Some(panes_of(s)),
-        _ => None,
-    });
-    assert_eq!(told, Some(vec![vec![first]]));
+    let sessions = fx.connect().sessions();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(panes_of(&sessions[0]), [vec![second]]);
 
     fx.kill_server();
     std::fs::rename(&aside, &socket).unwrap();
     fx.start();
-    let mut expected = sessions;
-    expected[0].name = "work".into();
-    assert_eq!(fx.connect().sessions(), expected);
+    let mut c = fx.connect();
+    let sessions = c.sessions();
+    assert_eq!(
+        sessions.iter().map(panes_of).collect::<Vec<_>>(),
+        [[[second]], [[first]]]
+    );
+    let (kept, back) = (&sessions[0], &sessions[1]);
+    assert_eq!(kept.session, first);
+    assert!(back.session > ended && back.tabs[0].tab > ended);
+    c.attach(first);
+    c.input(first, b"still\n");
+    c.see(first, "still\r\nstill");
+    assert!(c.create("exec cat") > back.session);
 }
