@@ -93,15 +93,20 @@ pub(crate) fn encode(spec: &HoldSpec) -> io::Result<Vec<u8>> {
         body.extend_from_slice(&v.to_le_bytes());
     }
     body.extend_from_slice(&(spec.exit_linger.as_millis() as u64).to_le_bytes());
-    for args in [&spec.argv, &spec.login_args] {
-        body.extend_from_slice(&(args.len() as u32).to_le_bytes());
-        for arg in args {
-            put(&mut body, arg.as_bytes());
-        }
+    body.extend_from_slice(&(spec.argv.len() as u32).to_le_bytes());
+    for arg in &spec.argv {
+        put(&mut body, arg.as_bytes());
     }
     for (k, v) in &spec.env {
         put(&mut body, k.as_bytes());
         put(&mut body, v.as_bytes());
+    }
+    // A server still running an older binary sends to a newer holder, so the
+    // layout does not change: these go as variables with no name, which no
+    // environment has.
+    for arg in &spec.login_args {
+        put(&mut body, b"");
+        put(&mut body, arg.as_bytes());
     }
     if body.len() > MAX_SPEC {
         return Err(io::Error::other("command and environment are too large"));
@@ -163,13 +168,16 @@ pub(crate) fn decode(input: &mut impl Read) -> io::Result<HoldSpec> {
         height_px,
     };
     spec.exit_linger = Duration::from_millis(u64::from_le_bytes(c.number()?));
-    for args in [&mut spec.argv, &mut spec.login_args] {
-        for _ in 0..u32::from_le_bytes(c.number()?) {
-            args.push(c.bytes()?);
-        }
+    for _ in 0..u32::from_le_bytes(c.number()?) {
+        spec.argv.push(c.bytes()?);
     }
     while !c.0.is_empty() {
-        spec.env.push((c.bytes()?, c.bytes()?));
+        let (name, value) = (c.bytes()?, c.bytes()?);
+        if name.is_empty() {
+            spec.login_args.push(value);
+        } else {
+            spec.env.push((name, value));
+        }
     }
     Ok(spec)
 }

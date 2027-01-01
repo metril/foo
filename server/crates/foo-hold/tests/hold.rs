@@ -1169,3 +1169,62 @@ fn a_version_1_holder_is_not_sent_a_secret() {
     // Only the Hello arrived.
     assert_eq!(proto::split(&sent).unwrap().unwrap().1, sent.len());
 }
+
+/// A server still running an older binary, after an install and before a
+/// restart, starts holders from the new one.
+#[test]
+fn what_an_older_server_sends_starts_a_login_shell() {
+    fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(bytes);
+    }
+    let fx = Fixture::new();
+    // The layout of e0ac729, written out here.
+    let mut body = Vec::new();
+    for field in [
+        b"p1".as_slice(),
+        b"xterm-256color",
+        fx.dir.as_os_str().as_encoded_bytes(),
+        b"/",
+    ] {
+        put(&mut body, field);
+    }
+    for size in [80u16, 24, 0, 0] {
+        body.extend_from_slice(&size.to_le_bytes());
+    }
+    body.extend_from_slice(&86_400_000u64.to_le_bytes());
+    // No arguments, then the environment to the end.
+    body.extend_from_slice(&0u32.to_le_bytes());
+    for field in [b"EXTRA".as_slice(), b"a b"] {
+        put(&mut body, field);
+    }
+    let mut input = Vec::new();
+    put(&mut input, &body);
+
+    let mut holder = Command::new(BIN)
+        .arg("hold")
+        .env("SHELL", "/bin/sh")
+        .env("HOME", &fx.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    holder.stdin.take().unwrap().write_all(&input).unwrap();
+    let mut report = Vec::new();
+    holder
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_end(&mut report)
+        .unwrap();
+    assert!(holder.wait().unwrap().success(), "{report:?}");
+    assert_eq!((report.len(), report[0]), (9, 0), "{report:?}");
+    let child = u32::from_le_bytes(report[5..9].try_into().unwrap());
+    let read = |what| fs::read(format!("/proc/{child}/{what}")).unwrap();
+    assert_eq!(read("cmdline"), b"-sh\0");
+    assert!(
+        read("environ")
+            .split(|&b| b == 0)
+            .any(|v| v == b"EXTRA=a b")
+    );
+}
