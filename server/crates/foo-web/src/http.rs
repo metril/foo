@@ -1,11 +1,14 @@
 //! Listeners, TLS and what is answered.
 
 use std::fs;
+use std::future::poll_fn;
 use std::net::SocketAddr;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::task::Poll;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -29,7 +32,7 @@ use tokio::time::{sleep, timeout};
 use tokio_rustls::TlsAcceptor;
 
 use crate::assets::{ASSETS, Asset};
-use crate::{Access, Config, Dirs};
+use crate::{Access, Config, Dirs, log};
 
 const MAX_CONNECTIONS: usize = 256;
 /// For a TLS handshake, and for the head of each request.
@@ -102,25 +105,31 @@ async fn start(mut config: Config) -> Result<(Vec<SocketAddr>, Signal, Signal), 
     // Again, for the ports that port 0 turned into.
     let access = Arc::new(config.access()?);
     let app = Router::new().fallback(page).with_state(access);
-    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
-    for listener in listeners {
-        tokio::spawn(accept(listener, tls.clone(), app.clone(), slots.clone()));
-    }
+    tokio::spawn(accept(listeners, tls, app));
     Ok((config.listen, terminate, interrupt))
 }
 
-async fn accept(
-    listener: TcpListener,
-    tls: Option<TlsAcceptor>,
-    app: Router,
-    slots: Arc<Semaphore>,
-) {
+/// One wait over all the listeners, so that an idle one holds no slot.
+async fn accept(listeners: Vec<TcpListener>, tls: Option<TlsAcceptor>, app: Router) {
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut first = 0;
     loop {
         // Past the limit, connections wait in the kernel.
         let Ok(slot) = slots.clone().acquire_owned().await else {
             return;
         };
-        match listener.accept().await {
+        let accepted = poll_fn(|cx| {
+            // Starting after the last one served, so none starves the others.
+            for turn in 0..listeners.len() {
+                let at = (first + turn) % listeners.len();
+                if let Poll::Ready(accepted) = listeners[at].poll_accept(cx) {
+                    first = at + 1;
+                    return Poll::Ready(accepted);
+                }
+            }
+            Poll::Pending
+        });
+        match accepted.await {
             Ok((stream, _)) => {
                 tune(&stream);
                 let (tls, app) = (tls.clone(), app.clone());
@@ -131,7 +140,7 @@ async fn accept(
             }
             // Out of descriptors, most likely: do not spin until some are free.
             Err(e) => {
-                eprintln!("foo web: cannot accept a connection: {e}");
+                log(format_args!("cannot accept a connection: {e}"));
                 sleep(ACCEPT_RETRY).await;
             }
         }
@@ -292,11 +301,20 @@ fn acceptor((cert, key): &(PathBuf, PathBuf)) -> Result<TlsAcceptor, String> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// When the certificate and key files were last changed.
-type Stamp = [Option<SystemTime>; 2];
+/// When the certificate and key files were last changed: their contents, and
+/// their owner or mode, which decides whether they can be read.
+type Stamp = [Option<[i64; 4]>; 2];
 
 fn stamp(cert: &Path, key: &Path) -> Stamp {
-    [cert, key].map(|f| fs::metadata(f).and_then(|m| m.modified()).ok())
+    [cert, key].map(|file| {
+        let meta = fs::metadata(file).ok()?;
+        Some([
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        ])
+    })
 }
 
 fn load(cert: &Path, key: &Path, provider: &CryptoProvider) -> Result<Arc<CertifiedKey>, String> {
@@ -331,7 +349,7 @@ impl ResolvesServerCert for Certificate {
             // A renewal may be half written: the old one serves until both fit.
             match load(&self.cert, &self.key, &self.provider) {
                 Ok(certified) => loaded.1 = certified,
-                Err(e) => eprintln!("foo web: {e}"),
+                Err(e) => log(e),
             }
         }
         Some(loaded.1.clone())

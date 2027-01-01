@@ -1,15 +1,18 @@
 //! `serve` as a browser sees it.
 
+use std::fs::Permissions;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use foo_web::{Config, Dirs, serve};
+use rustix::process::{Pid, Signal, kill_process};
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
@@ -263,6 +266,19 @@ fn a_renewed_certificate_is_used_without_restart() {
 
     write_at(&key, &new_key, 10);
     assert_eq!(shown(addr, &[&old, &new]), new);
+
+    // Renewed but not yet readable: a later chmod changes no content time.
+    let mode = |mode| std::fs::set_permissions(&key, Permissions::from_mode(mode)).unwrap();
+    write_at(&cert, &old_cert, 20);
+    write_at(&key, &old_key, 20);
+    mode(0);
+    // Root reads it all the same, and then there is nothing to see.
+    if std::fs::read(&key).is_err() {
+        assert_eq!(shown(addr, &[&old, &new]), new);
+        thread::sleep(Duration::from_millis(20));
+        mode(0o600);
+        assert_eq!(shown(addr, &[&old, &new]), old);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -327,15 +343,22 @@ fn slow_and_oversized_requests_are_dropped() {
     let fits = get(addr, "/", &[("Host", "localhost"), ("X", &large)]);
     assert_eq!(fits.status, 200);
 
+    // Complete, so only its size is against it.
+    let sent = Instant::now();
     let mut oversized = connect(addr);
     // The server may close before all of it is written.
     let _ = write!(
         oversized,
-        "GET / HTTP/1.1\r\nHost: localhost\r\nX: {}\r\n",
-        "a".repeat(20 << 10)
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX: {}\r\n\r\n",
+        "a".repeat(64 << 10)
     );
     let answer = until_closed(oversized);
-    assert!(answer.is_empty() || answer.starts_with(b"HTTP/1.1 431"));
+    assert!(
+        answer.is_empty() || answer.starts_with(b"HTTP/1.1 431"),
+        "{}",
+        String::from_utf8_lossy(&answer[..answer.len().min(20)])
+    );
+    assert!(sent.elapsed() < Duration::from_secs(5));
 
     let start = Instant::now();
     let silent = connect(addr);
@@ -370,42 +393,91 @@ fn a_connection_past_the_limit_waits() {
     assert_eq!(last.read(&mut byte).unwrap(), 1);
 }
 
+#[test]
+fn an_idle_listener_takes_none_of_the_limit() {
+    let mut config = config(None);
+    config.listen.push(config.listen[0]);
+    let (tx, rx) = channel();
+    thread::spawn(move || serve(config, dirs(), move |ready| tx.send(ready).unwrap()));
+    let bound = rx.recv().unwrap().unwrap();
+    for (busy, idle) in [(bound[0], bound[1]), (bound[1], bound[0])] {
+        let open: Vec<TcpStream> = (0..255).map(|_| connect(busy)).collect();
+        // Both answers must come before the silent ones are timed out.
+        let asked = Instant::now();
+        assert_eq!(get(busy, "/", &[("Host", "localhost")]).status, 200);
+        assert_eq!(get(idle, "/", &[("Host", "localhost")]).status, 200);
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
+        drop(open);
+    }
+}
+
 const SERVE_HERE: &str = "FOO_WEB_TEST_SERVE";
 
-/// Not a test of its own: the process that `a_signal_stops_it_at_once` signals.
+/// Not a test of its own: a server in its own process. `SERVE_HERE` is empty,
+/// or the directory of its certificate.
 #[test]
 fn serve_until_signalled() {
-    if std::env::var_os(SERVE_HERE).is_none() {
+    let Some(dir) = std::env::var_os(SERVE_HERE).map(PathBuf::from) else {
         return;
-    }
-    let code = serve(config(None), dirs(), |ready| {
+    };
+    let tls = (!dir.as_os_str().is_empty()).then(|| (dir.join("cert.pem"), dir.join("key.pem")));
+    let code = serve(config(tls), dirs(), |ready| {
         println!("ready {}", ready.unwrap()[0]);
     });
     assert_eq!(code, ExitCode::SUCCESS);
 }
 
+/// Starts that process, and returns it with its address.
+fn server_process(certificate: &Path, stderr: Stdio) -> (Child, SocketAddr, impl FnOnce()) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "serve_until_signalled", "--nocapture"])
+        .env(SERVE_HERE, certificate)
+        .stdout(Stdio::piped())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let addr = lines
+        .find_map(|l| Some(l.unwrap().split_once("ready ")?.1.parse().unwrap()))
+        .unwrap();
+    // Drained, so the child is not stopped by a full or closed pipe.
+    (child, addr, move || lines.for_each(drop))
+}
+
 #[test]
 fn a_signal_stops_it_at_once() {
-    use rustix::process::{Pid, Signal, kill_process};
     for signal in [Signal::TERM, Signal::INT] {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "serve_until_signalled", "--nocapture"])
-            .env(SERVE_HERE, "1")
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let addr: SocketAddr = lines
-            .find_map(|l| Some(l.unwrap().split_once("ready ")?.1.parse().unwrap()))
-            .unwrap();
+        let (mut child, addr, drain) = server_process(Path::new(""), Stdio::inherit());
         let open = connect(addr);
         let sent = Instant::now();
         kill_process(Pid::from_child(&child), signal).unwrap();
         until_closed(open);
-        // Drained, so the child is not stopped by a full or closed pipe.
-        lines.for_each(drop);
+        drain();
         let status = child.wait().unwrap();
         assert!(status.success(), "{signal:?}: {status}");
         assert!(sent.elapsed() < Duration::from_secs(5), "{signal:?}");
     }
+}
+
+#[test]
+fn a_closed_stderr_stops_nothing() {
+    let dir = scratch("stderr");
+    let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+    let (made, cert_pem, key_pem) = certificate();
+    write_at(&cert, &cert_pem, 0);
+    write_at(&key, &key_pem, 0);
+    let (mut child, addr, drain) = server_process(&dir, Stdio::piped());
+    drop(child.stderr.take());
+    // The server has something to say about this, and nowhere to say it.
+    write_at(&cert, "not a certificate", 10);
+    let shown = std::panic::catch_unwind(|| shown(addr, &[&made]));
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    drain();
+    child.wait().unwrap();
+    assert_eq!(shown.unwrap(), made);
+    std::fs::remove_dir_all(dir).unwrap();
 }

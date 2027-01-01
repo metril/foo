@@ -102,17 +102,11 @@ impl Config {
                      or insecure = true"
                 ));
             }
-            if ip.is_unspecified() {
-                if url.is_none() {
-                    return Err(format!("{addr} needs url, to know which names to accept"));
-                }
-                continue;
+            if ip.is_unspecified() && url.is_none() {
+                return Err(format!("{addr} needs url, to know which names to accept"));
             }
-            let name = match addr.ip() {
-                IpAddr::V4(ip) => ip.to_string(),
-                IpAddr::V6(ip) => format!("[{ip}]"),
-            };
-            if ip.is_loopback() {
+            // A wildcard address covers loopback too.
+            if ip.is_loopback() || ip.is_unspecified() {
                 for name in ["127.0.0.1", "localhost", "[::1]"] {
                     origins.push(Origin {
                         name: name.into(),
@@ -122,6 +116,14 @@ impl Config {
                     });
                 }
             }
+            // It is no name a browser would use, though.
+            if ip.is_unspecified() {
+                continue;
+            }
+            let name = match addr.ip() {
+                IpAddr::V4(ip) => ip.to_string(),
+                IpAddr::V6(ip) => format!("[{ip}]"),
+            };
             origins.push(Origin {
                 name,
                 port: Some(addr.port()),
@@ -436,6 +438,35 @@ mod tests {
         assert!(port.origin_ok("https://box.example:8443"));
         assert!(!port.host_ok("box.example"));
         assert!(!port.host_ok("0.0.0.0:8940"));
+    }
+
+    #[test]
+    fn a_wildcard_listener_covers_loopback() {
+        for listen in ["0.0.0.0:8940", "[::]:8940"] {
+            for (tls, scheme, other) in [(false, "http", "https"), (true, "https", "http")] {
+                let access = config(listen, "https://box.example", tls, false)
+                    .access()
+                    .unwrap();
+                for host in ["127.0.0.1:8940", "localhost:9999", "[::1]:1"] {
+                    assert!(access.host_ok(host), "{listen} {host}");
+                    assert!(
+                        access.origin_ok(&format!("{scheme}://{host}")),
+                        "{listen} {host}"
+                    );
+                    assert!(
+                        !access.origin_ok(&format!("{other}://{host}")),
+                        "{listen} {host}"
+                    );
+                }
+                for host in ["0.0.0.0:8940", "[::]:8940"] {
+                    assert!(!access.host_ok(host), "{listen} {host}");
+                    assert!(
+                        !access.origin_ok(&format!("{scheme}://{host}")),
+                        "{listen} {host}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -9,6 +9,8 @@ mod assets;
 mod config;
 mod http;
 
+use std::fmt::Display;
+use std::io::Write;
 use std::path::PathBuf;
 
 pub use assets::PAGE_VERSION;
@@ -22,4 +24,9 @@ pub struct Dirs {
     pub state: PathBuf,
     /// The `foo` binary, to run as `server start`.
     pub program: PathBuf,
+}
+
+/// One line on stderr. Nobody may be reading it: that is not worth a panic.
+fn log(message: impl Display) {
+    let _ = writeln!(std::io::stderr(), "foo web: {message}");
 }
