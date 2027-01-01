@@ -141,13 +141,14 @@ fn without_acknowledgements_at_most_a_window_is_sent() {
     let sent = c.panes[&pane].seq - start;
     assert!(sent <= (1 << 20) + (64 << 10), "{sent}");
     assert_eq!(c.panes[&pane].attaches, 1);
-    // Catching up brings the current screen.
+    // Catching up brings a newer screen, and what the server had yet to read.
+    c.ack = true;
     let seq = c.panes[&pane].seq;
     c.ack(pane, seq);
     c.until("a snapshot", |c| {
         (c.panes[&pane].attaches > 1 && !c.panes[&pane].in_snapshot).then_some(())
     });
-    assert!(screen_text(&c.panes[&pane]).unwrap().contains("600000"));
+    c.see(pane, "600000");
 }
 
 #[test]
