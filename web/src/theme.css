@@ -1,0 +1,175 @@
+/* The colours, type and spacing of the approved mockups, dark as drawn, and a
+   light set. */
+:root {
+  --bg: #242528;
+  --card: #1a1b1e;
+  --field: #2b2d31;
+  --raised: #34363b;
+  --border: #34363b;
+  --edge: #4a4d53;
+  --text: #e8e9eb;
+  --muted: #a5a9b0;
+  --accent: #7cb7ff;
+  --primary: #2f5f9e;
+  --on-primary: #fff;
+  --warn: #ffb47e;
+  --host: rgb(45 196 182);
+  --on-host: #101113;
+  --shadow: 0 24px 60px rgb(0 0 0 / .35);
+  --radius: 16px;
+  --radius-control: 9px;
+  --gap: 12px;
+  --sans: Inter, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  color-scheme: dark light;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #eceef1;
+    --card: #fff;
+    --field: #f3f4f6;
+    --raised: #e7e9ed;
+    --border: #d8dbe0;
+    --edge: #c9cdd3;
+    --text: #1d1f23;
+    --muted: #5b616b;
+    --accent: #1c64b8;
+    --warn: #a4480c;
+    --shadow: 0 24px 60px rgb(20 25 35 / .14);
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 var(--sans);
+}
+
+.card {
+  display: grid;
+  gap: var(--gap);
+  width: min(360px, 100%);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+h1 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.muted,
+.status,
+label {
+  color: var(--muted);
+}
+
+.muted {
+  font-size: 12px;
+}
+
+.tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-control);
+  background: var(--host);
+  color: var(--on-host);
+}
+
+svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+code {
+  padding: 2px 5px;
+  border-radius: 6px;
+  background: var(--field);
+  font: 12.5px var(--mono);
+  white-space: nowrap;
+}
+
+form {
+  display: grid;
+  gap: var(--gap);
+}
+
+label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+input,
+button {
+  height: 36px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font: inherit;
+}
+
+input {
+  padding: 0 11px;
+  background: var(--field);
+  border-color: var(--border);
+  color: var(--text);
+  /* Smaller, and a phone zooms into the field. */
+  font-size: 16px;
+}
+
+button {
+  padding: 0 14px;
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.error {
+  color: var(--warn);
+}

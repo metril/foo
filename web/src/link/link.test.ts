@@ -1,0 +1,429 @@
+import "fake-indexeddb/auto";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ClientMessageSchema, ServerMessageSchema } from "../gen/foo_pb.ts";
+import { encodeFrame, FrameReader } from "../wire/frames.ts";
+import { loadKey } from "./keys.ts";
+import { Link } from "./link.ts";
+
+class Socket {
+  static all: Socket[] = [];
+  static get last() {
+    return Socket.all.at(-1)!;
+  }
+  sent: (string | Uint8Array)[] = [];
+  closed = false;
+  binaryType = "blob";
+  onmessage: ((e: { data: string | ArrayBuffer }) => void) | null = null;
+  onclose: ((e: { code: number }) => void) | null = null;
+  constructor(readonly url: string) {
+    Socket.all.push(this);
+  }
+  send(data: string | Uint8Array) {
+    this.sent.push(data);
+  }
+  close() {
+    this.closed = true;
+  }
+  // The host's side.
+  say(message: object) {
+    this.onmessage?.({ data: JSON.stringify(message) });
+  }
+  drop(code = 1006) {
+    this.onclose?.({ code });
+  }
+  get texts() {
+    return this.sent.filter((s) => typeof s === "string").map((s) => JSON.parse(s) as Record<string, string>);
+  }
+  challenge(host_id = "host-a", password = false) {
+    this.say({ t: "challenge", challenge: "c", host_id, password });
+  }
+  in(version = "test", name = "atlas") {
+    this.say({ t: "in", key: "k", name, user: "ann", version });
+  }
+}
+
+class Store {
+  map = new Map<string, string>();
+  getItem = (k: string) => this.map.get(k) ?? null;
+  setItem = (k: string, v: string) => void this.map.set(k, v);
+}
+
+let page: EventTarget & { visibilityState: string; hidden: boolean };
+let address: { hash: string; pathname: string; search: string; protocol: string; host: string; reload: () => void };
+let replaced: string[];
+let links: Link[];
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  Socket.all = [];
+  links = [];
+  replaced = [];
+  page = Object.assign(new EventTarget(), { visibilityState: "visible", hidden: false });
+  address = { hash: "", pathname: "/", search: "", protocol: "http:", host: "h:1", reload: vi.fn() };
+  const window = new EventTarget();
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("localStorage", new Store());
+  vi.stubGlobal("sessionStorage", new Store());
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("location", address);
+  vi.stubGlobal("history", {
+    replaceState: (_: unknown, __: string, url: string) => {
+      replaced.push(url);
+      address.hash = "";
+    },
+  });
+  vi.stubGlobal("addEventListener", window.addEventListener.bind(window));
+  vi.stubGlobal("dispatchEvent", window.dispatchEvent.bind(window));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** Lets the key store and the signing finish. */
+async function until(done: () => unknown) {
+  for (let i = 0; i < 500 && !done(); i++) await new Promise((r) => setImmediate(r));
+  expect(done()).toBeTruthy();
+}
+const turns = async () => {
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+};
+const said = (socket: Socket) => until(() => socket.texts.length);
+
+function start(hash = "") {
+  address.hash = hash;
+  const link = new Link({}, "test");
+  links.push(link);
+  link.start();
+  return link;
+}
+function show(visibility: "visible" | "hidden") {
+  page.visibilityState = visibility;
+  page.hidden = visibility === "hidden";
+  page.dispatchEvent(new Event("visibilitychange"));
+}
+
+/** A link that has logged in with a code. */
+async function online() {
+  const link = start("#code=abc");
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.in();
+  return link;
+}
+
+it("takes the code out of the address at once", () => {
+  start("#code=abc");
+  expect(replaced).toEqual(["/"]);
+  expect(Socket.last.url).toBe("ws://h:1/ws");
+  expect(Socket.last.sent).toEqual([]);
+});
+
+it("logs in with a code, then with the key", async () => {
+  const link = start("#code=abc");
+  expect(link.state.value).toBe("connecting");
+  Socket.last.challenge();
+  await said(Socket.last);
+  const [first] = Socket.last.texts;
+  const key = (await loadKey("host-a"))!;
+  expect(first).toMatchObject({ t: "code", code: "abc" });
+  expect(Buffer.from(first!.public_key!, "base64url")).toEqual(Buffer.from(key.publicKey));
+  const signed = new TextEncoder().encode("foo-web-login-1\nhost-a\nhttp://h:1\nc");
+  const public_ = await crypto.subtle.importKey("raw", new Uint8Array(key.publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, public_, Buffer.from(first!.sig!, "base64url"), signed)).toBe(true);
+
+  Socket.last.in();
+  expect(link.state.value).toBe("online");
+  expect(link.host.value).toEqual({ name: "atlas", user: "ann" });
+  expect(JSON.stringify([...(localStorage as unknown as Store).map])).not.toContain("abc");
+
+  Socket.last.drop();
+  expect(link.state.value).toBe("offline");
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "key", key: key.id });
+});
+
+it("leaves the code alone when the key works", async () => {
+  await online();
+  start("#code=next");
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(Socket.last.texts).toHaveLength(1);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "key" });
+});
+
+it("uses the code when the key it has no longer works", async () => {
+  await online();
+  start("#code=next");
+  Socket.last.challenge();
+  await said(Socket.last);
+  const old = Socket.last;
+  old.say({ t: "out", reason: "key" });
+  await until(() => Socket.last !== old);
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "code", code: "next" });
+});
+
+it("signs nothing for a different host", async () => {
+  await online();
+  const link = start();
+  const socket = Socket.last;
+  socket.challenge("host-b");
+  await turns();
+  expect(socket.sent).toEqual([]);
+  expect(socket.closed).toBe(true);
+  expect(link.state.value).toBe("other-host");
+  expect(link.host.value?.name).toBe("atlas");
+  const opened = Socket.all.length;
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(Socket.all).toHaveLength(opened);
+
+  link.acceptHost();
+  Socket.last.challenge("host-b");
+  await turns();
+  expect(link.state.value).toBe("login");
+  expect(localStorage.getItem("foo.host")).toBe("host-b");
+  expect(await loadKey("host-a")).toBeDefined();
+});
+
+it("waits 1, 2, 4 … 30 s and retries at once when shown", async () => {
+  await online();
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(Socket.all).toHaveLength(2);
+  for (const seconds of [1, 2, 4, 8, 16, 30, 30]) {
+    const opened = Socket.all.length;
+    Socket.last.drop();
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(Socket.all).toHaveLength(opened);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(Socket.all).toHaveLength(opened + 1);
+  }
+
+  // Nothing waits while hidden.
+  show("hidden");
+  Socket.last.drop();
+  const opened = Socket.all.length;
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(Socket.all).toHaveLength(opened);
+  show("visible");
+  expect(Socket.all).toHaveLength(opened + 1);
+
+  Socket.last.drop();
+  dispatchEvent(new Event("online"));
+  expect(Socket.all).toHaveLength(opened + 2);
+});
+
+it("starts again from nothing after a connection that lasted", async () => {
+  await online();
+  await vi.advanceTimersByTimeAsync(10_000);
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.in();
+  await vi.advanceTimersByTimeAsync(10_000);
+  const opened = Socket.all.length;
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(Socket.all).toHaveLength(opened + 1);
+});
+
+it("gives up on a connection that does not log in", async () => {
+  const link = start();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(Socket.all[0]!.closed).toBe(true);
+  expect(link.state.value).toBe("offline");
+});
+
+it("sends nothing while idle for an hour", async () => {
+  await online();
+  Socket.last.say({ t: "server", up: false });
+  const sent = Socket.last.sent.length;
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(Socket.last.sent).toHaveLength(sent);
+  expect(Socket.all).toHaveLength(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("greets each new stream and hands out the client", async () => {
+  const link = await online();
+  const socket = Socket.last;
+  expect(link.client.value).toBeUndefined();
+  const answer = () => {
+    let id = 0;
+    new FrameReader((_, __, payload) => (id = fromBinary(ClientMessageSchema, payload).id)).push(socket.sent.at(-1) as Uint8Array);
+    const reply = create(ServerMessageSchema, { id, body: { case: "helloReply", value: { version: 2 } } });
+    socket.onmessage!({ data: new Uint8Array(encodeFrame(1, 0, toBinary(ServerMessageSchema, reply))).buffer });
+  };
+  socket.say({ t: "server", up: true });
+  expect(link.serverUp.value).toBe(true);
+  answer();
+  await until(() => link.client.value);
+  expect(link.client.value!.version).toBe(2);
+  const first = link.client.value;
+
+  socket.say({ t: "server", up: false });
+  expect(link.serverUp.value).toBe(false);
+  expect(link.client.value).toBeUndefined();
+  // Shown again: the host is asked to look for the server.
+  show("visible");
+  expect(socket.texts.at(-1)).toEqual({ t: "connect" });
+  link.startServer();
+  expect(socket.texts.at(-1)).toEqual({ t: "start" });
+  socket.say({ t: "start_failed", message: "no room" });
+  expect(link.error.value).toBe("no room");
+
+  socket.say({ t: "server", up: true });
+  answer();
+  await until(() => link.client.value);
+  expect(link.client.value).not.toBe(first);
+});
+
+it("drops a connection that sends what cannot be read", async () => {
+  const link = await online();
+  Socket.last.say({ t: "server", up: true });
+  Socket.last.onmessage!({ data: new Uint8Array([0]).buffer });
+  expect(Socket.last.closed).toBe(true);
+  expect(link.state.value).toBe("offline");
+});
+
+it("shows login, and does not retry, after the key was ended", async () => {
+  await online();
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.say({ t: "out", reason: "key" });
+  Socket.last.drop(1000);
+  await turns();
+  const link = links[0]!;
+  expect(link.state.value).toBe("login");
+  expect(await loadKey("host-a")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  show("visible");
+  dispatchEvent(new Event("online"));
+  expect(Socket.all).toHaveLength(2);
+});
+
+it("says a used link no longer works, and keeps no key for it", async () => {
+  const link = start("#code=old");
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.say({ t: "out", reason: "code" });
+  await turns();
+  expect(link.state.value).toBe("login");
+  expect(link.error.value).toBe("That link was already used or has expired.");
+  expect(await loadKey("host-a")).toBeUndefined();
+});
+
+it("keeps an unused code when the house is full", async () => {
+  const link = start("#code=abc");
+  Socket.last.challenge();
+  await said(Socket.last);
+  Socket.last.drop(1013);
+  expect(link.state.value).toBe("offline");
+  await vi.advanceTimersByTimeAsync(0);
+  // The key first, which the host never took.
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "key" });
+  const second = Socket.last;
+  second.say({ t: "out", reason: "key" });
+  await until(() => Socket.last !== second);
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "code", code: "abc" });
+});
+
+it("logs in with a password, which it then forgets", async () => {
+  const link = start();
+  Socket.last.challenge("host-a", true);
+  await turns();
+  expect(link.state.value).toBe("login");
+  expect(link.passwordOffered.value).toBe(true);
+  expect(Socket.last.closed).toBe(true);
+
+  link.login("wrong one");
+  expect(link.busy.value).toBe(true);
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "password", password: "wrong one" });
+  Socket.last.say({ t: "out", reason: "password" });
+  await turns();
+  expect(link.error.value).toBe("Wrong password.");
+  expect(link.busy.value).toBe(false);
+  expect(await loadKey("host-a")).toBeUndefined();
+
+  link.login("right one");
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  Socket.last.in();
+  expect(link.state.value).toBe("online");
+  expect(link.error.value).toBe("");
+  Socket.last.drop();
+  await vi.advanceTimersByTimeAsync(0);
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "key" });
+});
+
+it("waits as long as it is told to after too many passwords", async () => {
+  const link = start();
+  link.login("guess");
+  Socket.last.challenge("host-a", true);
+  await said(Socket.last);
+  Socket.last.say({ t: "out", reason: "wait", wait_s: 4 });
+  await turns();
+  expect(link.error.value).toBe("Too many attempts. Try again in 4 s.");
+  expect(link.busy.value).toBe(true);
+  // Another connection meanwhile does not lose the end of the wait.
+  address.hash = "#code=abc";
+  dispatchEvent(new Event("hashchange"));
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(link.busy.value).toBe(false);
+});
+
+it("logs out, forgetting the key", async () => {
+  const link = await online();
+  const socket = Socket.last;
+  link.logout();
+  expect(socket.texts.at(-1)).toEqual({ t: "logout" });
+  expect(socket.closed).toBe(true);
+  expect(link.state.value).toBe("login");
+  await turns();
+  expect(await loadKey("host-a")).toBeUndefined();
+});
+
+it("reloads once for a newer host, not for ever", async () => {
+  await online();
+  expect(address.reload).not.toHaveBeenCalled();
+  for (const _ of [1, 2]) {
+    start();
+    Socket.last.challenge();
+    await said(Socket.last);
+    Socket.last.in("newer");
+  }
+  expect(address.reload).toHaveBeenCalledOnce();
+});
+
+it("takes a code from a link opened in the same tab", async () => {
+  const link = start();
+  Socket.last.challenge();
+  await turns();
+  expect(link.state.value).toBe("login");
+  address.hash = "#code=late";
+  dispatchEvent(new Event("hashchange"));
+  expect(address.hash).toBe("");
+  Socket.last.challenge();
+  await said(Socket.last);
+  expect(Socket.last.texts[0]).toMatchObject({ t: "code", code: "late" });
+});
