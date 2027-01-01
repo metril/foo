@@ -16,6 +16,8 @@ private final class SurfaceIO {
 
     let input: Input
     let resize: Resize
+    /// Called after `resize`, once the terminal is about to have that grid.
+    var applied: (@Sendable (UInt16, UInt16) -> Void)?
 
     init(input: @escaping Input, resize: @escaping Resize) {
         self.input = input
@@ -52,6 +54,9 @@ final class TerminalSurfaceView: NSView {
 
     private let backend: SurfaceBackend
     private let io: SurfaceIO?
+    /// The grid Ghostty's IO thread last gave the terminal.
+    private var appliedGrid: (columns: UInt16, rows: UInt16) = (0, 0)
+    private var sizedHandler: (() -> Void)?
     private var markedText = NSMutableAttributedString()
     /// Non-nil while handling a key down; collects text committed by the input method.
     private var keyTextAccumulator: [String]?
@@ -93,6 +98,9 @@ final class TerminalSurfaceView: NSView {
         switch backend {
         case .host:
             guard let io else { return false }
+            io.applied = { [weak self] columns, rows in
+                DispatchQueue.main.async { [weak self] in self?.gridApplied(columns, rows) }
+            }
             config.backend = GHOSTTY_SURFACE_IO_BACKEND_HOST_MANAGED
             config.receive_userdata = Unmanaged.passUnretained(io).toOpaque()
             config.receive_buffer = { userdata, data, length in
@@ -102,6 +110,7 @@ final class TerminalSurfaceView: NSView {
             config.receive_resize = { userdata, columns, rows, widthPx, heightPx in
                 let io = Unmanaged<SurfaceIO>.fromOpaque(userdata!).takeUnretainedValue()
                 io.resize(columns, rows, widthPx, heightPx)
+                io.applied?(columns, rows)
             }
             guard let surface = ghostty_surface_new(runtime.app, &config) else { return false }
             self.surface = surface
@@ -161,6 +170,7 @@ final class TerminalSurfaceView: NSView {
     /// main thread, which the writer may be waiting on.
     func close(completion: @escaping () -> Void = {}) {
         NotificationCenter.default.removeObserver(self)
+        sizedHandler = nil
         guard let surface else { return completion() }
         self.surface = nil
         // Ghostty's own backend has no feed; it stops its threads and child here.
@@ -198,6 +208,25 @@ final class TerminalSurfaceView: NSView {
         guard let surface else { return (0, 0) }
         let size = ghostty_surface_size(surface)
         return (size.columns, size.rows)
+    }
+
+    /// Runs `body` once the terminal has the view's grid. A new terminal starts
+    /// small and gets its size on another thread; a full screen program's screen
+    /// put into it before that would be cut to fit, and not drawn again.
+    func whenSized(_ body: @escaping () -> Void) {
+        sizedHandler = body
+        runIfSized()
+    }
+
+    private func gridApplied(_ columns: UInt16, _ rows: UInt16) {
+        appliedGrid = (columns, rows)
+        runIfSized()
+    }
+
+    private func runIfSized() {
+        guard surface != nil, appliedGrid.columns > 0, appliedGrid == gridSize, let body = sizedHandler else { return }
+        sizedHandler = nil
+        body()
     }
 
     /// Text of the visible screen.

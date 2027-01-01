@@ -502,17 +502,19 @@ final class MainWindowController: NSObject, NSWindowDelegate, NSMenuItemValidati
         placeholder.isHidden = true
         dim.isHidden = true
 
-        var size = view.gridSize
-        if size.columns == 0 || size.rows == 0 { size = (80, 24) }
         // Called on the feed's queue, which is drained before the surface is freed.
         nonisolated(unsafe) let surfaceHandle = target
-        session.attach(pane: pane, size: PaneSize(cols: UInt32(size.columns), rows: UInt32(size.rows)), feed: feed) { [weak self] data in
-            let restored = restoreSnapshot(surfaceHandle, data)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.binding?.pane == pane else { return }
-                self.history.loaded()
+        view.whenSized { [weak self, weak view] in
+            guard let view, self?.binding === binding else { return }
+            let grid = view.gridSize
+            session.attach(pane: pane, size: PaneSize(cols: UInt32(grid.columns), rows: UInt32(grid.rows)), feed: feed) { [weak self] data in
+                let restored = restoreSnapshot(surfaceHandle, data)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.binding?.pane == pane else { return }
+                    self.history.loaded()
+                }
+                return restored
             }
-            return restored
         }
         focus(view)
     }

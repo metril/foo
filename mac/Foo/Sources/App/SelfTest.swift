@@ -58,7 +58,7 @@ final class SelfTest: @unchecked Sendable {
 
     private static let names = [
         "feed_text", "split_utf8", "key_callback", "mouse_callback", "resize_callback",
-        "no_query_replies", "snapshot_vim", "corrupt_snapshot", "close_during_flood", "metal_device", "rendered_pixels",
+        "no_query_replies", "snapshot_vim", "corrupt_snapshot", "restore_at_start", "close_during_flood", "metal_device", "rendered_pixels",
         "frame_delivery", "resize_coverage",
     ] + SessionScenarios.names
 
@@ -124,6 +124,7 @@ final class SelfTest: @unchecked Sendable {
         checkResize(terminal)
         checkQueries(terminal)
         checkSnapshots(terminal)
+        checkRestoreAtStart()
         checkCloseDuringFlood()
         checkMetal(terminal)
         checkPixels(terminal)
@@ -255,6 +256,41 @@ final class SelfTest: @unchecked Sendable {
         record("corrupt_snapshot", !truncatedAccepted && !flippedAccepted && before == after,
                "truncated accepted: \(truncatedAccepted), flipped accepted: \(flippedAccepted), "
                    + "screen unchanged: \(before == after)")
+    }
+
+    /// A screen that arrives as soon as a terminal opens is not cut to the
+    /// terminal's first size.
+    private func checkRestoreAtStart() {
+        guard let snapshot = fixture("wide", "snapshot") else {
+            return record("restore_at_start", false, "fixture missing from the bundle")
+        }
+        func rowsKept(waiting: Bool) -> (Int, String) {
+            guard let t = makeTerminal(size: NSSize(width: 1250, height: 800)) else { return (-1, "no surface") }
+            let done = DispatchSemaphore(value: 0)
+            main {
+                let put = { t.view.restoreSnapshot(snapshot) { _ in done.signal() } }
+                if waiting { t.view.whenSized(put) } else { put() }
+            }
+            let restored = done.wait(timeout: .now() + 5) == .success
+            // Past the time Ghostty takes to apply a size.
+            Thread.sleep(forTimeInterval: 0.3)
+            let lines = Self.lines(main { t.view.screenText() })
+            let kept = (1...36).filter { row in
+                let number = row < 10 ? "0\(row)" : "\(row)"
+                return lines.contains { $0.hasPrefix("row \(number)") && $0.hasSuffix("end \(number)") }
+            }.count
+            let grid = main { t.view.gridSize }
+            let closed = DispatchSemaphore(value: 0)
+            main {
+                t.view.close { closed.signal() }
+                t.window.close()
+            }
+            _ = closed.wait(timeout: .now() + 5)
+            return (kept, "restored: \(restored), grid \(grid.columns)x\(grid.rows), widest \(lines.map(\.count).max() ?? 0)")
+        }
+        let early = rowsKept(waiting: false)
+        let (kept, detail) = rowsKept(waiting: true)
+        record("restore_at_start", kept == 36, "kept \(kept) of 36 rows, \(detail); without waiting \(early.0), \(early.1)")
     }
 
     private func checkCloseDuringFlood() {
@@ -515,14 +551,14 @@ final class SelfTest: @unchecked Sendable {
         onMain(body)
     }
 
-    private func makeTerminal() -> Terminal? {
+    private func makeTerminal(size: NSSize = NSSize(width: 1000, height: 700)) -> Terminal? {
         main {
             let recorder = Recorder()
             let view = TerminalSurfaceView(
                 input: { recorder.input($0) },
                 resize: { columns, rows, _, _ in recorder.resize(columns: columns, rows: rows) })
             view.reportsOcclusion = false
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                   styleMask: [.titled, .closable, .resizable],
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
