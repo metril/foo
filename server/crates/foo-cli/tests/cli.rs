@@ -126,7 +126,7 @@ fn ls_new_and_kill_print_safely_and_stable_json() {
     });
     assert_eq!(fx.foo(&["kill", "nothing"]).status.code(), Some(1));
     assert_eq!(fx.foo(&["frobnicate"]).status.code(), Some(2));
-    assert_eq!(fx.json(&["version"])["protocol"], 2);
+    assert_eq!(fx.json(&["version"])["protocol"], 3);
 }
 
 #[test]

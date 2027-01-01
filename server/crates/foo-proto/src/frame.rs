@@ -5,7 +5,7 @@ use zstd::zstd_safe::{self, InBuffer, OutBuffer};
 /// The oldest version this build speaks.
 pub const MIN_VERSION: u32 = 1;
 /// The newest version of the protocol this build speaks.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Largest value of a frame's length field.
 pub const MAX_FRAME_LEN: usize = 1 << 20;
 /// Largest payload after decompression.

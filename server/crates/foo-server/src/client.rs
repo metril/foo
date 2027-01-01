@@ -707,6 +707,10 @@ impl Client {
                 self.done(id);
             }
             Request::SendSecret(secret) => self.secret(id, secret),
+            Request::Place(_)
+            | Request::SetWeights(_)
+            | Request::Rename(_)
+            | Request::MoveSession(_) => self.error(id, "bad_request", "unknown request"),
             // The Mac applies what it allows; nothing here waits for it.
             Request::PolicyReply(_) => {}
         }
@@ -749,6 +753,7 @@ impl Client {
                 version,
                 server_version: crate::VERSION.into(),
                 ghostty_commit: crate::GHOSTTY_COMMIT.into(),
+                instance: String::new(),
             }),
         );
         self.version.set(version);

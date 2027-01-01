@@ -185,6 +185,7 @@ impl Server {
                 .values()
                 .map(|p| p.info.borrow().clone())
                 .collect(),
+            ..Default::default()
         }
     }
 

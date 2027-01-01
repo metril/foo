@@ -152,6 +152,7 @@ fn controls(cases: &mut Cases) {
                 version: 1,
                 server_version: "0.1.0".into(),
                 ghostty_commit: "0123abcd".into(),
+                instance: String::new(),
             }),
         ),
     );
@@ -187,6 +188,7 @@ fn controls(cases: &mut Cases) {
             }),
         ),
     );
+    version_3(cases);
     cases.control(
         "control create",
         CLIENT,
@@ -198,6 +200,7 @@ fn controls(cases: &mut Cases) {
                 argv: vec!["make".into(), "-j3".into()],
                 cols: 80,
                 rows: 24,
+                target: None,
             }),
         ),
     );
@@ -276,6 +279,8 @@ fn controls(cases: &mut Cases) {
                     can_check_secret: true,
                     ..Default::default()
                 }],
+                sessions: Vec::new(),
+                now_ms: 0,
             }),
         ),
     );
@@ -290,6 +295,177 @@ fn controls(cases: &mut Cases) {
                 message: "pane 9 does not exist".into(),
             }),
         ),
+    );
+}
+
+/// What version 3 adds: sessions, tabs and splits.
+fn version_3(cases: &mut Cases) {
+    use pb::client_message::Body as C;
+    use pb::event::Kind as E;
+    use pb::server_message::Body as S;
+    use pb::target::To;
+    const CLIENT: &str = "foo.v1.ClientMessage";
+    const SERVER: &str = "foo.v1.ServerMessage";
+
+    let target = |to| Some(pb::Target { to: Some(to) });
+    let pane = |pane, weight| pb::Node {
+        kind: Some(pb::node::Kind::Pane(pane)),
+        weight,
+    };
+    let split = pb::Split {
+        split: 9,
+        down: true,
+        children: vec![pane(3, 2500), pane(8, 7500)],
+    };
+    let session = pb::Session {
+        session: 3,
+        name: "web".into(),
+        tabs: vec![
+            pb::Tab {
+                tab: 3,
+                name: "logs".into(),
+                root: Some(pb::Node {
+                    kind: Some(pb::node::Kind::Split(split)),
+                    weight: 10_000,
+                }),
+            },
+            pb::Tab {
+                tab: 10,
+                name: String::new(),
+                root: Some(pane(10, 10_000)),
+            },
+        ],
+    };
+    let event = |kind| {
+        server(
+            0,
+            S::Event(pb::Event {
+                pane: 0,
+                kind: Some(kind),
+            }),
+        )
+    };
+
+    let create = |to| {
+        C::Create(pb::Create {
+            cols: 80,
+            rows: 24,
+            target: target(to),
+            ..Default::default()
+        })
+    };
+    cases.control(
+        "control create beside a pane",
+        CLIENT,
+        client(
+            8,
+            create(To::Beside(pb::Beside {
+                pane: 3,
+                down: true,
+                before: true,
+            })),
+        ),
+    );
+    cases.control(
+        "control create in a session",
+        CLIENT,
+        client(9, create(To::Session(3))),
+    );
+    cases.control(
+        "control place pane in a new session",
+        CLIENT,
+        client(
+            10,
+            C::Place(pb::Place {
+                what: Some(pb::place::What::Pane(8)),
+                target: target(To::NewSession(true)),
+            }),
+        ),
+    );
+    cases.control(
+        "control place tab",
+        CLIENT,
+        client(
+            11,
+            C::Place(pb::Place {
+                what: Some(pb::place::What::Tab(10)),
+                target: target(To::TabAt(pb::TabAt {
+                    session: 3,
+                    index: 0,
+                })),
+            }),
+        ),
+    );
+    cases.control(
+        "control set weights",
+        CLIENT,
+        client(
+            12,
+            C::SetWeights(pb::SetWeights {
+                split: 9,
+                weights: vec![4000, 6000],
+            }),
+        ),
+    );
+    cases.control(
+        "control rename",
+        CLIENT,
+        client(
+            13,
+            C::Rename(pb::Rename {
+                what: Some(pb::rename::What::Tab(10)),
+                name: "tests".into(),
+            }),
+        ),
+    );
+    cases.control(
+        "control move session",
+        CLIENT,
+        client(
+            14,
+            C::MoveSession(pb::MoveSession {
+                session: 3,
+                index: 2,
+            }),
+        ),
+    );
+    cases.control(
+        "control hello reply with an instance",
+        SERVER,
+        server(
+            1,
+            S::HelloReply(pb::HelloReply {
+                version: 3,
+                server_version: "0.1.0".into(),
+                ghostty_commit: "0123abcd".into(),
+                instance: "00112233445566778899aabbccddeeff".into(),
+            }),
+        ),
+    );
+    cases.control(
+        "control list reply with sessions",
+        SERVER,
+        server(
+            15,
+            S::ListReply(pb::ListReply {
+                panes: Vec::new(),
+                sessions: vec![session.clone()],
+                now_ms: 1_798_761_600_000,
+            }),
+        ),
+    );
+    cases.control("control event session", SERVER, event(E::Session(session)));
+    cases.control(
+        "control event session closed",
+        SERVER,
+        event(E::SessionClosed(3)),
+    );
+    cases.control(
+        "control event session order",
+        SERVER,
+        event(E::Order(pb::SessionOrder {
+            sessions: vec![8, 3],
+        })),
     );
 }
 

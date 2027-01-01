@@ -9,7 +9,7 @@ use foo_proto::{Frame, pb};
 fn a_pane_is_created_listed_attached_and_typed_into() {
     let fx = Fixture::new();
     let mut c = fx.connect();
-    assert_eq!(c.hello.version, 2);
+    assert_eq!(c.hello.version, 3);
     assert_eq!(c.hello.ghostty_commit, COMMIT);
     let pane = c.create_argv("echo", &["/bin/cat"]);
     let listed = c.list();
@@ -64,8 +64,8 @@ fn no_common_version_is_answered_with_zero_then_closed() {
     let fx = Fixture::new();
     let mut c = Client::raw(&fx.socket());
     let id = c.send(Request::Hello(pb::Hello {
-        min_version: 3,
-        max_version: 4,
+        min_version: 4,
+        max_version: 5,
         ..Default::default()
     }));
     let Reply::HelloReply(reply) = c.until("HelloReply", |c| c.reply(id)) else {

@@ -1,4 +1,4 @@
-//! Wire protocol, versions 1 and 2.
+//! Wire protocol, versions 1 to 3.
 
 mod frame;
 

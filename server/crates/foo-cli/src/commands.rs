@@ -390,6 +390,7 @@ fn new(args: &Args, name: Option<&str>) -> Result<Output, Failure> {
         argv: args.command.clone(),
         cols: size.map_or(0, |s| s.ws_col.into()),
         rows: size.map_or(0, |s| s.ws_row.into()),
+        target: None,
     };
     match open()?.request(Request::Create(create))? {
         Reply::CreateReply(reply) => done(

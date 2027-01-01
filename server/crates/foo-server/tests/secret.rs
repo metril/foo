@@ -66,7 +66,7 @@ fn send(c: &mut Client, pane: u32, value: &[u8]) -> String {
 fn both_clients_hear_a_prompt_start_and_end() {
     let fx = Fixture::new();
     let (mut a, mut b) = (fx.connect(), fx.connect());
-    assert_eq!((a.hello.version, b.hello.version), (2, 2));
+    assert_eq!((a.hello.version, b.hello.version), (3, 3));
     // `b` only watches the list.
     b.list();
     let pane = asking(&mut a, PROMPT);
@@ -406,8 +406,8 @@ fn a_version_1_client_still_works() {
     let fx = Fixture::new();
     let speaking = |versions| Client::speaking(&fx.socket(), COMMIT, true, versions);
     assert_eq!(speaking((2, 2)).hello.version, 2);
-    assert_eq!(speaking((1, 9)).hello.version, 2);
-    assert_eq!(speaking((3, 9)).hello.version, 0);
+    assert_eq!(speaking((1, 9)).hello.version, 3);
+    assert_eq!(speaking((4, 9)).hello.version, 0);
     let mut old = speaking((1, 1));
     assert_eq!(old.hello.version, 1);
     let mut new = fx.connect();

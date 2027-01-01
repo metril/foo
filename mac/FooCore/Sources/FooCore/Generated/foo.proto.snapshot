@@ -1,4 +1,4 @@
-// Control messages of the Foo wire protocol, versions 1 and 2. They are the payload of
+// Control messages of the Foo wire protocol, versions 1 to 3. They are the payload of
 // CONTROL frames on channel 0: clients send ClientMessage, the server sends
 // ServerMessage.
 syntax = "proto3";
@@ -22,6 +22,12 @@ message ClientMessage {
     PolicyReply policy_reply = 11;
     // Version 2.
     SendSecret send_secret = 12;
+    // Version 3.
+    Place place = 13;
+    SetWeights set_weights = 14;
+    Rename rename = 15;
+    MoveSession move_session = 16;
+    // 17 is Close.
   }
 }
 
@@ -57,12 +63,18 @@ message HelloReply {
   uint32 version = 1;
   string server_version = 2;
   string ghostty_commit = 3;
+  // The same for as long as numbers are not reused on this host (version 3).
+  string instance = 4;
 }
 
 message List {}
 
 message ListReply {
   repeated PaneInfo panes = 1;
+  // In order (version 3).
+  repeated Session sessions = 2;
+  // The host's clock, in Unix milliseconds (version 3).
+  uint64 now_ms = 3;
 }
 
 message PaneInfo {
@@ -86,6 +98,8 @@ message Create {
   repeated string argv = 3;
   uint32 cols = 4;
   uint32 rows = 5;
+  // Where the pane goes (version 3). Absent: a new session at the end.
+  Target target = 6;
 }
 
 message CreateReply {
@@ -175,7 +189,103 @@ message Event {
     Size resized = 7;
     // A program started or stopped asking for a password (version 2 only).
     bool asks_secret = 8;
+    // A session that is new or has changed, whole (version 3). Like the two
+    // below, it comes with pane 0.
+    Session session = 9;
+    uint32 session_closed = 10;
+    SessionOrder order = 11;
   }
+}
+
+// Sessions, their tabs and the panes in them. Version 3.
+message Session {
+  uint32 session = 1;
+  // Typed by a person, else empty.
+  string name = 2;
+  repeated Tab tabs = 3;
+}
+
+message Tab {
+  uint32 tab = 1;
+  string name = 2;
+  Node root = 3;
+}
+
+// A pane, or a split of the space among more nodes.
+message Node {
+  oneof kind {
+    uint32 pane = 1;
+    Split split = 2;
+  }
+  // Its share among its siblings, 1 to 10000.
+  uint32 weight = 3;
+}
+
+message Split {
+  uint32 split = 1;
+  // The children are one above the other, not side by side.
+  bool down = 2;
+  // Two or more.
+  repeated Node children = 3;
+}
+
+message SessionOrder {
+  repeated uint32 sessions = 1;
+}
+
+// Where a new or moved pane or tab goes. Version 3.
+message Target {
+  oneof to {
+    // A new tab at the end of this session.
+    uint32 session = 1;
+    Beside beside = 2;
+    // Right after the session it came from, or at the end.
+    bool new_session = 3;
+    // Tabs only.
+    TabAt tab_at = 4;
+  }
+}
+
+message Beside {
+  uint32 pane = 1;
+  bool down = 2;
+  bool before = 3;
+}
+
+message TabAt {
+  uint32 session = 1;
+  uint32 index = 2;
+}
+
+// Moves a pane or a tab. Version 3.
+message Place {
+  oneof what {
+    uint32 pane = 1;
+    uint32 tab = 2;
+  }
+  Target target = 3;
+}
+
+// One weight for each child of a split. Version 3.
+message SetWeights {
+  uint32 split = 1;
+  repeated uint32 weights = 2;
+}
+
+// Version 3.
+message Rename {
+  oneof what {
+    uint32 session = 1;
+    uint32 tab = 2;
+  }
+  // Empty: back to an automatic name.
+  string name = 3;
+}
+
+// Version 3.
+message MoveSession {
+  uint32 session = 1;
+  uint32 index = 2;
 }
 
 message Size {

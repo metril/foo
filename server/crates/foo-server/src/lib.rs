@@ -8,6 +8,9 @@
 #![deny(unsafe_code)]
 
 mod client;
+// Until the server keeps layouts, only the tests use it.
+#[allow(dead_code)]
+mod layout;
 mod pane;
 pub mod paths;
 mod queue;

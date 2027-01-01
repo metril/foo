@@ -185,6 +185,358 @@
           "message": {
             "json": {
               "create": {
+                "cols": 80,
+                "rows": 24,
+                "target": {
+                  "beside": {
+                    "before": true,
+                    "down": true,
+                    "pane": 3
+                  }
+                }
+              },
+              "id": 8
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "0808220e2050281832081206080310011801"
+        }
+      ],
+      "hex": "1401000808220e2050281832081206080310011801",
+      "name": "control create beside a pane"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "create": {
+                "cols": 80,
+                "rows": 24,
+                "target": {
+                  "session": 3
+                }
+              },
+              "id": 9
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080922082050281832020803"
+        }
+      ],
+      "hex": "0e0100080922082050281832020803",
+      "name": "control create in a session"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 10,
+              "place": {
+                "pane": 8,
+                "target": {
+                  "newSession": true
+                }
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080a6a0608081a021801"
+        }
+      ],
+      "hex": "0c0100080a6a0608081a021801",
+      "name": "control place pane in a new session"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 11,
+              "place": {
+                "tab": 10,
+                "target": {
+                  "tabAt": {
+                    "session": 3
+                  }
+                }
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080b6a08100a1a0422020803"
+        }
+      ],
+      "hex": "0e0100080b6a08100a1a0422020803",
+      "name": "control place tab"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 12,
+              "setWeights": {
+                "split": 9,
+                "weights": [
+                  4000,
+                  6000
+                ]
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080c720808091204a01ff02e"
+        }
+      ],
+      "hex": "0e0100080c720808091204a01ff02e",
+      "name": "control set weights"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 13,
+              "rename": {
+                "name": "tests",
+                "tab": 10
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080d7a09100a1a057465737473"
+        }
+      ],
+      "hex": "0f0100080d7a09100a1a057465737473",
+      "name": "control rename"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 14,
+              "moveSession": {
+                "index": 2,
+                "session": 3
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "080e82010408031002"
+        }
+      ],
+      "hex": "0b0100080e82010408031002",
+      "name": "control move session"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "helloReply": {
+                "ghosttyCommit": "0123abcd",
+                "instance": "00112233445566778899aabbccddeeff",
+                "serverVersion": "0.1.0",
+                "version": 3
+              },
+              "id": 1
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "0801123508031205302e312e301a08303132336162636422203030313132323333343435353636373738383939616162626363646465656666"
+        }
+      ],
+      "hex": "3b01000801123508031205302e312e301a08303132336162636422203030313132323333343435353636373738383939616162626363646465656666",
+      "name": "control hello reply with an instance"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 15,
+              "listReply": {
+                "nowMs": "1798761600000",
+                "sessions": [
+                  {
+                    "name": "web",
+                    "session": 3,
+                    "tabs": [
+                      {
+                        "name": "logs",
+                        "root": {
+                          "split": {
+                            "children": [
+                              {
+                                "pane": 3,
+                                "weight": 2500
+                              },
+                              {
+                                "pane": 8,
+                                "weight": 7500
+                              }
+                            ],
+                            "down": true,
+                            "split": 9
+                          },
+                          "weight": 10000
+                        },
+                        "tab": 3
+                      },
+                      {
+                        "root": {
+                          "pane": 10,
+                          "weight": 10000
+                        },
+                        "tab": 10
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "080f1a3e1235080312037765621a21080312046c6f67731a171212080910011a05080318c4131a05080818cc3a18904e1a09080a1a05080a18904e1880a8aff4ac34"
+        }
+      ],
+      "hex": "440100080f1a3e1235080312037765621a21080312046c6f67731a171212080910011a05080318c4131a05080818cc3a18904e1a09080a1a05080a18904e1880a8aff4ac34",
+      "name": "control list reply with sessions"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "event": {
+                "session": {
+                  "name": "web",
+                  "session": 3,
+                  "tabs": [
+                    {
+                      "name": "logs",
+                      "root": {
+                        "split": {
+                          "children": [
+                            {
+                              "pane": 3,
+                              "weight": 2500
+                            },
+                            {
+                              "pane": 8,
+                              "weight": 7500
+                            }
+                          ],
+                          "down": true,
+                          "split": 9
+                        },
+                        "weight": 10000
+                      },
+                      "tab": 3
+                    },
+                    {
+                      "root": {
+                        "pane": 10,
+                        "weight": 10000
+                      },
+                      "tab": 10
+                    }
+                  ]
+                }
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "32374a35080312037765621a21080312046c6f67731a171212080910011a05080318c4131a05080818cc3a18904e1a09080a1a05080a18904e"
+        }
+      ],
+      "hex": "3b010032374a35080312037765621a21080312046c6f67731a171212080910011a05080318c4131a05080818cc3a18904e1a09080a1a05080a18904e",
+      "name": "control event session"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "event": {
+                "sessionClosed": 3
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "32025003"
+        }
+      ],
+      "hex": "06010032025003",
+      "name": "control event session closed"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "event": {
+                "order": {
+                  "sessions": [
+                    8,
+                    3
+                  ]
+                }
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "32065a040a020803"
+        }
+      ],
+      "hex": "0a010032065a040a020803",
+      "name": "control event session order"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "create": {
                 "argv": [
                   "make",
                   "-j3"

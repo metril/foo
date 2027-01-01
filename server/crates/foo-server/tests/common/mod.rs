@@ -462,6 +462,7 @@ impl Client {
             argv: argv.iter().map(|a| a.to_string()).collect(),
             cols: 80,
             rows: 24,
+            target: None,
         }));
         match reply {
             Reply::CreateReply(r) => r.pane,
