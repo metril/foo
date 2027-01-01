@@ -314,3 +314,28 @@ it("keeps it too when a new connection no longer lists it, until another is chos
   sessions.show(2);
   expect([sessions.shown.value, sessions.gone.value]).toEqual([2, undefined]);
 });
+
+it.each([
+  [true, true],
+  [false, false],
+])("gives the next terminal the keyboard when a session ends by itself only if its own had it: %s", async (had, takes) => {
+  const { sessions, server, list } = setup();
+  list(1, 2);
+  const { view } = await live(sessions, server);
+  view.keyboard = had;
+  server.say({ case: "event", value: { pane: 1, kind: { case: "exited", value: 0 } } });
+  expect([sessions.shown.value, sessions.keyboard]).toEqual([2, takes]);
+});
+
+it("gives it the keyboard after the person ends the shown session, or picks another", async () => {
+  const { sessions, server, list } = setup();
+  list(1, 2, 3);
+  const { view } = await live(sessions, server);
+  view.keyboard = false;
+  void sessions.end(1);
+  server.say({ case: "event", value: { pane: 1, kind: { case: "exited", value: 0 } } });
+  expect([sessions.shown.value, sessions.keyboard]).toEqual([2, true]);
+  sessions.keyboard = false;
+  sessions.show(3);
+  expect(sessions.keyboard).toBe(true);
+});

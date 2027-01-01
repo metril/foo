@@ -29,9 +29,14 @@ export class Sessions {
     policy: (id) => this.client?.reply(id, false),
   };
 
+  /** Whether the shown pane's terminal takes the keyboard as it appears. */
+  keyboard = true;
+
   private link?: Followed;
   private client?: FooClient;
   private stream?: PaneStream;
+  /** The session the person last ended. */
+  private killed = 0;
   /** A session asked for while there was no server. */
   private wanted = false;
   /** Detached because the page is hidden. */
@@ -88,8 +93,9 @@ export class Sessions {
     stream.dispose();
   }
 
-  show(pane: number): void {
+  show(pane: number, keyboard = true): void {
     if (pane === this.shown.value) return this.stream?.focus();
+    this.keyboard = keyboard;
     this.shown.value = pane;
     this.gone.value = undefined;
     try {
@@ -116,6 +122,7 @@ export class Sessions {
   }
 
   async end(pane: number): Promise<void> {
+    this.killed = pane;
     const request = this.client?.request({ case: "kill", value: create(KillSchema, { pane }) });
     if (request) await this.asked("Couldn't end the session", request);
   }
@@ -168,8 +175,11 @@ export class Sessions {
    * The shown pane is gone. While its password field holds typing it stays, so
    * that no other terminal gets the keyboard under the person's hands.
    */
-  private leave(info: PaneInfo | undefined, next: () => void): void {
+  private leave(info: PaneInfo | undefined, pick: () => number): void {
     const stream = info && this.of(info.pane);
+    // A session that ended by itself passes on only a keyboard its terminal had,
+    // not one from an extension's popup or a dialog.
+    const next = () => this.show(pick(), !stream || info.pane === this.killed || stream.hasKeyboard());
     if (!stream?.holding) return next();
     this.gone.value = info;
     stream.released = next;
@@ -188,7 +198,7 @@ export class Sessions {
           // Then the first.
         }
         const now = this.list.value;
-        this.show(now.some((p) => p.pane === saved) ? saved : (now[0]?.pane ?? 0));
+        return now.some((p) => p.pane === saved) ? saved : (now[0]?.pane ?? 0);
       });
     }
     if (this.wanted) {
@@ -212,7 +222,7 @@ export class Sessions {
         const info = this.list.value[at];
         this.list.value = this.list.value.filter((p) => p.pane !== pane);
         if (this.shown.value === pane) {
-          this.leave(info, () => this.show((this.list.value[at] ?? this.list.value[at - 1])?.pane ?? 0));
+          this.leave(info, () => (this.list.value[at] ?? this.list.value[at - 1])?.pane ?? 0);
         }
         return;
       }

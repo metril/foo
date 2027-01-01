@@ -3,12 +3,13 @@ import { signal } from "@preact/signals";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { PaneInfo } from "../gen/foo_pb.ts";
+import { Attached_Mode, type PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
+import type { FooClient } from "../wire/client.ts";
 import type { PaneStream } from "../pane.ts";
-import type { Sessions } from "../sessions.ts";
+import { Sessions } from "../sessions.ts";
 import type { ViewEvents } from "../term/view.ts";
-import { FakeView } from "../testing.ts";
+import { connection, FakeView } from "../testing.ts";
 import { App } from "./App.tsx";
 
 const HOSTILE = '<img src=x onerror="alert(1)">';
@@ -27,6 +28,7 @@ function fake(...panes: PaneInfo[]) {
     list: signal(panes),
     shown: signal(panes[0]?.pane ?? 0),
     gone: signal<PaneInfo | undefined>(undefined),
+    keyboard: true,
     show: vi.fn(),
     create: vi.fn(),
     end: vi.fn(),
@@ -227,4 +229,48 @@ it("leaves ⇧⌥P alone while a menu or a dialog is open", async () => {
   act(() => $<HTMLButtonElement>("dialog button:not(.primary)").click());
   chord();
   expect($(".ask")).not.toBeNull();
+});
+
+it("leaves the keyboard alone for a session shown without it", async () => {
+  const { draw, sessions, views } = fake(pane(1));
+  sessions.keyboard = false;
+  draw();
+  await vi.waitFor(() => expect(sessions.open).toHaveBeenCalled());
+  expect(views[0]!.log).not.toContain("focus");
+});
+
+it("keeps a typed-into field when a new connection no longer lists its session", async () => {
+  const sessions = new Sessions();
+  const first = connection(sessions.events);
+  const link = {
+    client: signal<FooClient | undefined>(first.client),
+    state: signal<LinkState>("online"),
+    serverUp: signal(true),
+    host: signal({ name: "atlas", user: "ann" }),
+    error: signal(""),
+    startServer: vi.fn(),
+    logout: vi.fn(),
+  };
+  const stop = sessions.follow(link);
+  const views: FakeView[] = [];
+  const terminals = { createView: () => (views.push(new FakeView()), views.at(-1)!), loadFont: () => Promise.resolve() };
+  act(() => render(<App link={link as unknown as Link} sessions={sessions} terminals={terminals} />, document.body));
+  const listed = (server: typeof first, ...panes: PaneInfo[]) =>
+    act(() => server.say({ case: "listReply", value: { panes } }, server.all("list")[0]!.id));
+  const more = { session: 0, tab: 0, canCheckSecret: true };
+  listed(first, pane(1, { ...more, asksSecret: true }), pane(2, more));
+  await vi.waitFor(() => expect(first.all("attach")).toHaveLength(1));
+  first.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.SCREEN_TEXT, cols: 80, rows: 24 } }, first.all("attach")[0]!.id);
+  first.snapshot(1, "");
+  await vi.waitFor(() => expect($("#secret-password")).not.toBeNull());
+  $<HTMLInputElement>("#secret-password").value = "half";
+  act(() => first.say({ case: "event", value: { pane: 1, kind: { case: "asksSecret", value: false } } }));
+
+  act(() => void (link.client.value = undefined));
+  const next = connection(sessions.events);
+  act(() => void (link.client.value = next.client));
+  listed(next, pane(2, more));
+  expect([sessions.shown.value, sessions.gone.value?.pane, views.length]).toEqual([1, 1, 1]);
+  expect($(".ask [role=status]").textContent).toBe("The program stopped asking. Nothing was sent.");
+  stop();
 });

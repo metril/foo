@@ -29,12 +29,21 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
   const [shown, setShown] = useState<{ stream: PaneStream; prompt: SecretPrompt }>();
   // Counts what may have moved the cursor.
   const moves = useSignal(0);
-  const latest = useMemo(() => computed(() => sessions.list.value.find((p) => p.pane === info.pane) ?? info), []);
+  // Once unlisted, what was last listed, which no longer asks.
+  const latest = useMemo(() => {
+    let last = info;
+    return computed(() => {
+      const listed = sessions.list.value.find((p) => p.pane === info.pane);
+      return listed ? (last = listed) : { ...last, asksSecret: false };
+    });
+  }, []);
 
   useLayoutEffect(() => {
     let made: PaneStream | undefined;
     let prompt: SecretPrompt | undefined;
     let gone = false;
+    // As it was when this pane was chosen.
+    const { keyboard } = sessions;
     // The terminal's focus-out was kept from the program, so its return is too.
     let unheard = false;
     void terminals.loadFont().then(() => {
@@ -61,7 +70,7 @@ export function PaneCard({ info, host, sessions, terminals }: Props) {
       });
       made = new PaneStream(info.pane, view);
       sessions.open(made);
-      view.focus();
+      if (keyboard) view.focus();
       prompt = new SecretPrompt(made, latest);
       setShown({ stream: made, prompt });
     });

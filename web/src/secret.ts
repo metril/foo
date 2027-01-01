@@ -21,6 +21,7 @@ const NOT_SENT: Record<string, string> = {
   offline: "Nothing was sent: the connection is lost.",
   closed: "The connection was lost, so the password may not have been sent.",
 };
+const ENDED_UNHEARD = "The session ended, so the password may not have been sent.";
 
 const encoder = new TextEncoder();
 
@@ -104,6 +105,7 @@ export class SecretPrompt {
 
   openByHand(): void {
     if (this.pane.state.peek() !== "live") return;
+    clearTimeout(this.timer);
     this.takes = true;
     if (this.state === "closed") this.to(this.asking ? "asking" : "byHand");
   }
@@ -111,6 +113,7 @@ export class SecretPrompt {
   async submit(value: string): Promise<void> {
     if (this.state === "closed" || this.state === "sending") return;
     if (this.state === "over") return this.close(true);
+    clearTimeout(this.timer);
     const text = value.endsWith("\n") ? value.slice(0, -1) : value;
     this.note.value = "";
     if (this.state === "byHand") {
@@ -137,7 +140,7 @@ export class SecretPrompt {
       const code = error instanceof FooError ? error.code : "closed";
       const why = NOT_SENT[code] ?? `Nothing was sent: ${code}.`;
       // With no prompt left to answer, it only waits to be dismissed.
-      if ((this.state as State) === "over" || code === "secret_ended" || code === "closed") return this.keep(why);
+      if ((this.state as State) === "over" || !this.asking || code === "secret_ended" || code === "closed") return this.keep(why);
       this.to("asking");
       this.note.value = why;
     }
@@ -187,7 +190,11 @@ export class SecretPrompt {
       if (why === SESSION_ENDED && this.note.peek() === STOPPED) this.note.value = why;
     } else if (why === LOST && this.state === "sending" && !this.field.filled()) {
       // The send, cut off, says for itself what became of it.
-    } else if (this.field.filled() || this.field.focused()) this.keep(why);
+    } else if (this.field.filled() || this.field.focused()) {
+      // With its answer still out, the password may have reached the program.
+      const unheard = this.state === "sending";
+      this.keep(unheard ? (why === LOST ? NOT_SENT.closed! : ENDED_UNHEARD) : why);
+    }
     // Only the person gives the keyboard back to a terminal.
     else this.close(false);
   }
@@ -200,6 +207,8 @@ export class SecretPrompt {
 
   /** A prompt that has had no field yet. */
   private offer(): void {
+    // Quiet output armed it for the prompt before this one.
+    clearTimeout(this.timer);
     if (!this.asking) return;
     this.answered = false;
     if (this.state === "closed") {

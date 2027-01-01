@@ -462,3 +462,80 @@ it.each([
   for (const asked of events) s.asks(asked);
   expect([field.text, s.prompt.note.value]).toEqual([text, note]);
 });
+
+/** A send answered with Done, and output after it: the quiet timer runs. */
+async function armed() {
+  const s = await shown();
+  s.asks(true);
+  const field = holding(s.prompt);
+  void s.prompt.submit("one");
+  s.done();
+  await vi.waitFor(() => expect(s.prompt.open.value).toBeUndefined());
+  vi.useFakeTimers();
+  s.prompt.printed();
+  return { ...s, field };
+}
+
+it.each([
+  ["a prompt is announced", (s: Shown) => (s.asks(false), s.asks(true))],
+  ["the field is opened by hand", (s: Shown) => s.prompt.openByHand()],
+])("leaves the typed text alone when %s before output was quiet", async (_, reopen) => {
+  const s = await armed();
+  reopen(s);
+  s.field.text = "typed";
+  await vi.advanceTimersByTimeAsync(1000);
+  expect([s.field.text, s.prompt.note.value]).toEqual(["typed", ""]);
+});
+
+it("hears the answer to a send made before output was quiet", async () => {
+  const s = await armed();
+  s.asks(false);
+  s.asks(true);
+  s.prompt.printed();
+  void s.prompt.submit("two");
+  await vi.advanceTimersByTimeAsync(1000);
+  s.done();
+  await vi.advanceTimersByTimeAsync(0);
+  expect([s.prompt.open.value, s.prompt.note.value]).toEqual([undefined, ""]);
+});
+
+it("disarms the timer on a send and on closing", async () => {
+  const s = await armed();
+  s.prompt.openByHand();
+  void s.prompt.submit("two");
+  expect(vi.getTimerCount()).toBe(0);
+  s.prompt.printed();
+  s.prompt.cancel();
+  s.prompt.printed();
+  s.prompt.openByHand();
+  s.prompt.cancel();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([
+  ["secret_invalid", "Nothing was sent: it's empty, too long or has control characters."],
+  ["not_attached", "Nothing was sent: the pane isn't attached."],
+])("only waits to be dismissed after %s once the prompt has ended", async (code, why) => {
+  const s = await shown();
+  s.asks(true);
+  void s.prompt.submit("pw");
+  s.asks(false);
+  s.fail(code);
+  await vi.waitFor(() => expect(s.prompt.note.value).toBe(why));
+  expect(s.pane.holding).toBe(true);
+  await s.prompt.submit("again");
+  expect([s.prompt.open.value, s.secrets()]).toEqual([undefined, ["pw"]]);
+});
+
+it.each([
+  ["the session ends", "The session ended, so the password may not have been sent.", (s: Shown) => s.pane.ended()],
+  ["the connection is lost", "The connection was lost, so the password may not have been sent.", (s: Shown) => s.pane.offline()],
+])("does not claim nothing was sent when %s with a send unanswered", async (_, why, lose) => {
+  const s = await shown();
+  s.asks(true);
+  const field = holding(s.prompt);
+  void s.prompt.submit("pw");
+  field.text = "more";
+  lose(s);
+  expect([s.prompt.note.value, field.text]).toEqual([why, ""]);
+});
