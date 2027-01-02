@@ -1,0 +1,461 @@
+// @vitest-environment happy-dom
+// Copy mode on the real xterm.js: its buffer, markers, reflow and selection.
+import { Terminal } from "@xterm/xterm";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CopyMode, type Key } from "./copy.ts";
+
+const terms: Terminal[] = [];
+afterEach(() => {
+  terms.splice(0).forEach((term) => term.dispose());
+  document.body.replaceChildren();
+});
+
+async function made(text = "", { cols = 20, rows = 5, scrollback = 100, refuse = false } = {}) {
+  const el = document.body.appendChild(document.createElement("div"));
+  const term = new Terminal({ cols, rows, scrollback, allowProposedApi: true });
+  term.open(el);
+  // With no size on screen the viewport cannot scroll: the buffer does it alone.
+  (term as unknown as { _core: { _viewport?: unknown } })._core._viewport = undefined;
+  const clipped: string[] = [];
+  let refused = 0;
+  const copy = new CopyMode(term, el, {
+    clip: async (text) => {
+      if (refuse) throw new Error("no");
+      clipped.push(text);
+    },
+    changed: () => {},
+  });
+  const write = (data: string) => new Promise<void>((done) => term.write(data, done));
+  await write(text);
+  const press = (...keys: (string | Partial<Key>)[]) => {
+    for (const k of keys) {
+      const key = typeof k === "string" ? { key: k } : k;
+      copy.key({ key: "", code: "", ctrlKey: false, altKey: false, shiftKey: false, repeat: false, ...key }, () => refused++);
+    }
+  };
+  /** The rows on screen. */
+  const screen = () =>
+    Array.from({ length: term.rows }, (_, y) => term.buffer.active.getLine(term.buffer.active.viewportY + y)?.translateToString(true) ?? "");
+  /** The text from the cursor to the end of its row, which is where it is. */
+  const here = () => {
+    const cursor = term.element!.querySelector<HTMLElement>(".copy-cursor")!;
+    const x = Math.round((parseFloat(cursor.style.left) / 100) * term.cols);
+    const y = Math.round((parseFloat(cursor.style.top) / 100) * term.rows);
+    return term.buffer.active.getLine(term.buffer.active.viewportY + y)!.translateToString(true, x);
+  };
+  const tick = () => new Promise<void>((done) => setTimeout(done));
+  const yank = async () => {
+    press("Enter");
+    await tick();
+    return clipped.at(-1);
+  };
+  return { term, copy, write, press, screen, here, yank, clipped, refused: () => refused };
+}
+
+const ctrl = (key: string, code = "") => ({ key, code, ctrlKey: true });
+const alt = (code: string) => ({ key: "∑", code, altKey: true });
+const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\r\n");
+
+describe("moving", () => {
+  it("by cell and line, with arrows, vi's letters and emacs' Ctrl", async () => {
+    const t = await made("abc\r\ndef\r\nghi");
+    t.copy.enter();
+    t.press("g", "0");
+    expect(t.here()).toBe("abc");
+    t.press("l", "ArrowRight");
+    expect(t.here()).toBe("c");
+    t.press("h", "ArrowLeft", "j");
+    expect(t.here()).toBe("def");
+    t.press("ArrowDown", "k");
+    expect(t.here()).toBe("def");
+    t.press("ArrowUp", ctrl("n"), ctrl("n"), ctrl("p"));
+    expect(t.here()).toBe("def");
+    // Past the end of a line is the next one, and back.
+    t.press("l", "l", "l");
+    expect(t.here()).toBe("ghi");
+    t.press("h");
+    expect(t.here()).toBe("f");
+  });
+
+  it("keeps the column through a shorter line, and the end after $", async () => {
+    const t = await made("abcdef\r\nx\r\nghijkl");
+    t.copy.enter();
+    t.press("g", "0", "l", "l", "j");
+    expect(t.here()).toBe("x");
+    t.press("j");
+    expect(t.here()).toBe("ijkl");
+    t.press("g", "0", "$", "j", "j");
+    expect(t.here()).toBe("l");
+  });
+
+  it("by word, as tmux separates them", async () => {
+    const t = await made("one two.three  (4)\r\nfive");
+    t.copy.enter();
+    t.press("g", "0", "w");
+    expect(t.here()).toBe("two.three  (4)");
+    t.press("w");
+    expect(t.here()).toBe(".three  (4)");
+    t.press("w", "w");
+    expect(t.here()).toBe("(4)");
+    t.press("w", "w", "w");
+    expect(t.here()).toBe("five");
+    t.press("b");
+    expect(t.here()).toBe(")");
+    t.press("b", "b", "b");
+    expect(t.here()).toBe("three  (4)");
+    t.press("0", "e");
+    expect(t.here()).toBe("e two.three  (4)");
+    t.press("e");
+    expect(t.here()).toBe("o.three  (4)");
+  });
+
+  it("to the ends of a line that wrapped", async () => {
+    const t = await made("  start of a line that is long enough to wrap\r\nafter", { rows: 6 });
+    t.copy.enter();
+    t.press("g", "j", "0");
+    expect(t.here()).toBe("  start of a line th");
+    t.press("$");
+    expect(t.here()).toBe("p");
+    t.press("^");
+    expect(t.here()).toBe("start of a line th");
+    t.press(ctrl("e"));
+    expect(t.here()).toBe("p");
+    t.press(ctrl("a"));
+    expect(t.here()).toBe("  start of a line th");
+    t.press("End");
+    expect(t.here()).toBe("p");
+    t.press("Home");
+    expect(t.here()).toBe("  start of a line th");
+  });
+
+  it("by page and half page, and to both ends of the history", async () => {
+    const t = await made(lines(50), { rows: 10 });
+    t.copy.enter();
+    expect(t.copy.place.value).toEqual({ at: 0, of: 40 });
+    t.press("PageUp");
+    expect(t.copy.place.value?.at).toBe(8);
+    expect(t.screen()[9]).toBe("line 41");
+    t.press(ctrl("u"));
+    expect(t.copy.place.value?.at).toBe(13);
+    t.press(ctrl("d"), "PageDown");
+    expect(t.copy.place.value?.at).toBe(0);
+    t.press(alt("KeyV"), ctrl("v"), alt("KeyV"), ctrl("f"));
+    expect(t.copy.place.value?.at).toBe(0);
+    t.press("g");
+    expect([t.copy.place.value?.at, t.screen()[0]]).toEqual([40, "line 0"]);
+    // At the top a page goes no further.
+    t.press("PageUp");
+    expect(t.copy.place.value?.at).toBe(40);
+    t.press("G");
+    expect(t.copy.place.value?.at).toBe(0);
+    t.press("k", "k");
+    expect(t.copy.place.value?.at).toBe(0);
+    for (let i = 0; i < 10; i++) t.press("k");
+    expect(t.copy.place.value?.at).toBe(3);
+  });
+
+  it("over wide characters and emoji whole", async () => {
+    const t = await made("a漢字🙂b");
+    t.copy.enter();
+    t.press("0", "l");
+    expect(t.here()).toBe("漢字🙂b");
+    t.press("l", "l");
+    expect(t.here()).toBe("🙂b");
+    t.press("h");
+    expect(t.here()).toBe("字🙂b");
+    t.press("v", "l");
+    expect(await t.yank()).toBe("字🙂");
+  });
+});
+
+describe("copying", () => {
+  it("takes from where Space or v was to the cursor, both ways", async () => {
+    for (const start of [" ", "v"]) {
+      const t = await made("alpha beta");
+      t.copy.enter();
+      t.press("0", "w", start, "e");
+      expect(await t.yank()).toBe("beta");
+      expect(t.copy.on).toBe(false);
+    }
+    const t = await made("alpha beta");
+    t.copy.enter();
+    t.press("h", ctrl(" ", "Space"), "0", "y");
+    await new Promise((done) => setTimeout(done));
+    expect(t.clipped).toEqual(["alpha beta"]);
+  });
+
+  it("joins wrapped lines, and drops the blanks at the ends", async () => {
+    const t = await made("a line that is long enough to wrap\r\nshort", { rows: 6 });
+    t.copy.enter();
+    t.press("g", "0", " ", "j", "j", "$");
+    expect(await t.yank()).toBe("a line that is long enough to wrap\nshort");
+  });
+
+  it("takes whole lines with V, all of a wrapped one", async () => {
+    const t = await made("first\r\na line that is long enough to wrap\r\nlast", { rows: 6 });
+    t.copy.enter();
+    t.press("g", "j", "j", "l", "l", "V");
+    expect(await t.yank()).toBe("a line that is long enough to wrap");
+    t.copy.enter();
+    t.press("g", "j", "V", "g");
+    expect(await t.yank()).toBe("first\na line that is long enough to wrap");
+  });
+
+  it("with Ctrl+W and Alt+W too, and Ctrl+Shift+C stays", async () => {
+    for (const key of [ctrl("w"), alt("KeyW")]) {
+      const t = await made("word");
+      t.copy.enter();
+      t.press("0", "v", "e", key);
+      await new Promise((done) => setTimeout(done));
+      expect([t.clipped, t.copy.on]).toEqual([["word"], false]);
+    }
+    const t = await made("word");
+    t.copy.enter();
+    t.press("0", "v", "e", { key: "C", code: "KeyC", ctrlKey: true, shiftKey: true });
+    await new Promise((done) => setTimeout(done));
+    expect([t.clipped, t.copy.on]).toEqual([["word"], true]);
+  });
+
+  it("leaves the clipboard alone with nothing selected, and stays when refused", async () => {
+    const t = await made("word");
+    t.copy.enter();
+    t.press("Enter");
+    expect([t.clipped, t.copy.on]).toEqual([[], false]);
+    const no = await made("word", { refuse: true });
+    no.copy.enter();
+    no.press("0", "v", "e", "y");
+    await new Promise((done) => setTimeout(done));
+    expect([no.refused(), no.copy.on, no.term.getSelection()]).toEqual([1, true, "word"]);
+  });
+
+  it("copies what the mouse selected", async () => {
+    const t = await made("alpha beta");
+    t.copy.enter();
+    t.term.select(6, 0, 4);
+    expect(await t.yank()).toBe("beta");
+  });
+});
+
+describe("leaving", () => {
+  it("at Escape only once nothing is selected, at q and Ctrl+C at once", async () => {
+    const t = await made("word");
+    t.copy.enter();
+    t.press("v", "Escape");
+    expect([t.copy.on, t.term.hasSelection()]).toEqual([true, false]);
+    t.press("Escape");
+    expect(t.copy.on).toBe(false);
+    for (const key of ["q", ctrl("c")]) {
+      t.copy.enter();
+      t.press("v", key);
+      expect([t.copy.on, t.term.hasSelection(), t.copy.place.value]).toEqual([false, false, undefined]);
+    }
+  });
+
+  it("goes back to the end", async () => {
+    const t = await made(lines(30));
+    t.copy.enter();
+    t.press("g", "q");
+    expect(t.term.buffer.active.viewportY).toBe(t.term.buffer.active.baseY);
+  });
+
+  it("does nothing at a key that means nothing", async () => {
+    const t = await made("word");
+    t.copy.enter();
+    t.press("0", "x", "z", "Delete", "Backspace", "Tab", ctrl("z"), alt("KeyX"));
+    expect([t.copy.on, t.here(), t.term.hasSelection()]).toEqual([true, "word", false]);
+  });
+
+  it("counts a held key that does not move once", async () => {
+    const t = await made("word");
+    t.copy.enter();
+    t.press({ key: "q", repeat: true }, { key: "v", repeat: true });
+    expect([t.copy.on, t.term.hasSelection()]).toEqual([true, false]);
+    t.press("0", { key: "l", repeat: true });
+    expect(t.here()).toBe("ord");
+  });
+});
+
+describe("what is read does not move", () => {
+  const reading = async (t: Awaited<ReturnType<typeof made>>) => {
+    t.copy.enter();
+    t.press("g", "j", "j", "w");
+    return [t.screen(), t.here()] as const;
+  };
+
+  it("as output arrives", async () => {
+    const t = await made(lines(8));
+    const before = await reading(t);
+    await t.write(`\r\n${lines(20)}`);
+    expect([t.screen(), t.here()]).toEqual(before);
+    expect(t.copy.place.value?.of).toBe(23);
+  });
+
+  it("and with the cursor on the program's own screen", async () => {
+    const t = await made(lines(8));
+    t.copy.enter();
+    t.press("k", "0");
+    const before = t.screen();
+    await t.write("\r\nmore\r\nyet more");
+    expect([t.screen(), t.here()]).toEqual([before, "line 6"]);
+  });
+
+  it("as old lines are dropped, and on the oldest left once its own is", async () => {
+    const t = await made(lines(15), { scrollback: 10 });
+    t.copy.enter();
+    for (let i = 0; i < 8; i++) t.press("k");
+    t.press("0");
+    expect(t.here()).toBe("line 6");
+    const before = t.screen();
+    await t.write("\r\na\r\nb");
+    expect([t.screen(), t.here()]).toEqual([before, "line 6"]);
+    await t.write(`\r\n${lines(10)}`);
+    expect(t.here()).toBe(t.screen()[0]);
+    expect(t.term.buffer.active.viewportY).toBe(0);
+  });
+
+  it("with the selection, as output arrives", async () => {
+    const t = await made(lines(8));
+    t.copy.enter();
+    t.press("g", "0", "v", "j", "$");
+    await t.write(`\r\n${lines(20)}`);
+    expect(await t.yank()).toBe("line 0\nline 1");
+  });
+
+  it("as a new width wraps lines anew", async () => {
+    const long = "0123456789 abcdefghij ABCDEFGHIJ klmnopqrst";
+    const t = await made(`${lines(3)}\r\n${long}\r\n${lines(6)}`, { cols: 40 });
+    t.copy.enter();
+    t.press("g", "j", "j", "j", "w", "w", "v", "e");
+    expect(t.here().startsWith("J")).toBe(true);
+    for (const cols of [12, 60, 25]) {
+      t.term.resize(cols, 5);
+      t.copy.resized();
+      expect(t.here().startsWith("J")).toBe(true);
+      expect(t.term.getSelection()).toBe("ABCDEFGHIJ");
+    }
+  });
+
+  it("as a wide character leaves a cell empty at the end of a row", async () => {
+    const t = await made("abcd漢字efgh\r\n", { cols: 20 });
+    t.copy.enter();
+    t.press("g", "0", "v", "$");
+    t.term.resize(5, 5);
+    t.copy.resized();
+    expect(t.here()).toBe("h");
+    expect(t.term.getSelection()).toBe("abcd漢字efgh");
+    t.press("/");
+    expect(t.copy.find("d漢字", false)).toBe(true);
+    expect(t.here()).toBe("d");
+  });
+
+  it("on the alternate screen at its place, whatever is drawn", async () => {
+    const t = await made(`${lines(8)}\x1b[?1049h\x1b[Hone\r\ntwo\r\nsix`);
+    t.copy.enter();
+    t.press("g", "j", "0");
+    expect(t.here()).toBe("two");
+    await t.write("\x1b[Hnew\r\nnew too");
+    expect(t.here()).toBe("new too");
+    expect(t.copy.place.value).toEqual({ at: 0, of: 0 });
+  });
+
+  it("on the oldest line once the screen is reset", async () => {
+    const t = await made(lines(8));
+    await reading(t);
+    t.copy.lost();
+    t.term.reset();
+    await t.write(lines(3));
+    expect(t.here()).toBe("line 0");
+  });
+});
+
+describe("searching", () => {
+  const text = "Apple pie\r\nbanana\r\nan apple\r\nAPPLE\r\nthe end";
+
+  it("goes on and round, n the same way and N the other", async () => {
+    const t = await made(text, { rows: 10 });
+    t.copy.enter();
+    t.press("g", "0");
+    expect(t.copy.find("apple", true)).toBe(true);
+    expect(t.here()).toBe("apple");
+    t.press("n");
+    expect(t.here()).toBe("APPLE");
+    t.press("n");
+    expect(t.here()).toBe("Apple pie");
+    t.press("N");
+    expect(t.here()).toBe("APPLE");
+  });
+
+  it("up, and with a capital only as written", async () => {
+    const t = await made(text, { rows: 10 });
+    t.copy.enter();
+    expect(t.copy.find("Apple", false)).toBe(true);
+    expect(t.here()).toBe("Apple pie");
+    t.press("n");
+    expect(t.here()).toBe("Apple pie");
+    expect(t.copy.find("apple", false)).toBe(true);
+    expect(t.here()).toBe("APPLE");
+  });
+
+  it("twice in one line, across a wrap, and after wide characters", async () => {
+    const t = await made("漢🙂 xy and xy 0123456789 needle", { rows: 6 });
+    t.copy.enter();
+    t.press("g", "0");
+    t.copy.find("xy", true);
+    expect(t.here().startsWith("xy and")).toBe(true);
+    t.press("n");
+    expect(t.here().startsWith("xy 0")).toBe(true);
+    expect(t.copy.find("needle", true)).toBe(true);
+    t.press("v", "e");
+    expect(await t.yank()).toBe("needle");
+  });
+
+  it("moves nothing when there is none", async () => {
+    const t = await made(text, { rows: 10 });
+    t.copy.enter();
+    t.press("g", "0", "j");
+    expect(t.copy.find("cherry", true)).toBe(false);
+    t.press("n");
+    expect(t.here()).toBe("banana");
+  });
+
+  it("reads a long history in slices, and gives up at a key", async () => {
+    const t = await made(`needle\r\n${lines(3000)}`, { scrollback: 5000 });
+    // Every look at the clock finds the slice spent.
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 100));
+    t.copy.enter();
+    const found = t.copy.find("needle", false);
+    expect(found).toBeInstanceOf(Promise);
+    await t.write(`\r\n${lines(100)}`);
+    expect(await found).toBe(true);
+    expect(t.here()).toBe("needle");
+    t.press("G");
+    void t.copy.find("needle", false);
+    t.press("g", "j");
+    await new Promise((done) => setTimeout(done, 50));
+    expect(t.here()).toBe("line 0");
+    clock.mockRestore();
+  });
+
+  it("opens by / ? Ctrl+S and Ctrl+R", async () => {
+    const t = await made(text);
+    t.copy.enter();
+    for (const [key, down] of [["/", true], ["?", false], [ctrl("s"), true], [ctrl("r"), false]] as const) {
+      t.press(key);
+      expect(t.copy.search.value).toEqual({ down, missed: false });
+      t.copy.search.value = undefined;
+    }
+  });
+});
+
+it("says the mode, and the line as it moves", async () => {
+  const t = await made("one\r\ntwo\r\ntwo");
+  t.copy.enter();
+  expect(t.copy.said.value).toBe("Copy mode");
+  t.press("g");
+  expect(t.copy.said.value).toBe("one");
+  t.press("j");
+  expect(t.copy.said.value).toBe("two");
+  t.press("j");
+  expect(t.copy.said.value).toBe("two\u00a0");
+});
