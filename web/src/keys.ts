@@ -55,14 +55,16 @@ export function install(workspace: Workspace): () => void {
   /** Until when arrows repeat without the prefix, on the events' clock. */
   let until = 0;
   /**
-   * The keys whose press was a command's or a mode's, or that of a dialog, menu
-   * or name field, kept with it. Held down, they type nothing anywhere else.
+   * The keys that are down: where each was pressed, and whether its repeats are
+   * to type nothing. Held, a key goes on only where it was pressed.
    */
-  const taken = new Map<string, Element | null>();
+  const down = new Map<string, { at: EventTarget | null; pane: number; spent?: boolean }>();
   const codeOf = (event: KeyboardEvent) => event.code || event.key;
 
   const eat = (event: Event) => {
-    if (event.type === "keydown") taken.set(codeOf(event as KeyboardEvent), null);
+    const key = event.type === "keydown" && down.get(codeOf(event as KeyboardEvent));
+    // A command's or a mode's key does no more while held.
+    if (key) key.spent = true;
     event.preventDefault();
     event.stopImmediatePropagation();
     eating = true;
@@ -106,14 +108,13 @@ export function install(workspace: Workspace): () => void {
     if (prefix) event.preventDefault();
     eating = false;
     const code = codeOf(event);
-    const target = event.target as Element | null;
-    const owner = target?.closest?.(OWN) ?? document.querySelector("dialog, [role=menu]");
-    if (!event.repeat) taken.delete(code);
-    else if (taken.has(code)) {
-      // An arrow that resizes or moves repeats in its time, and a key of a
-      // field or list goes on in it.
-      const arrow = event.key.startsWith("Arrow") && event.timeStamp < until;
-      if (!arrow && !(owner && owner === taken.get(code))) return eat(event);
+    const owner = (event.target as Element | null)?.closest?.(OWN) ?? document.querySelector("dialog, [role=menu]");
+    const pane = arrangement.focused.peek();
+    const key = down.get(code);
+    if (!event.repeat || !key) down.set(code, { at: event.target, pane });
+    else if (key.spent || key.at !== event.target || key.pane !== pane) {
+      // Arrows that resize or move repeat in their time.
+      if (!(event.key.startsWith("Arrow") && event.timeStamp < until)) return eat(event);
     }
     if (composing) {
       if (event.isComposing || event.key === "Process" || event.key === "Unidentified") return eat(event);
@@ -132,7 +133,6 @@ export function install(workspace: Workspace): () => void {
       return void (ui.drag.value = undefined);
     }
     if (owner) {
-      taken.set(code, owner);
       until = 0;
       return end();
     }
@@ -202,14 +202,14 @@ export function install(workspace: Workspace): () => void {
     }
   };
   const keyup = (event: KeyboardEvent) => {
-    taken.delete(codeOf(event));
+    down.delete(codeOf(event));
     eating = false;
   };
   const blur = () => {
     end();
     until = 0;
     eating = tail = composing = false;
-    taken.clear();
+    down.clear();
   };
   const pointer = () => {
     end();

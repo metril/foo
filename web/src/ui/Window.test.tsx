@@ -670,6 +670,30 @@ it("swallows the repeats of a key it took until the key is let go", async () => 
   expect(inputs(server)).toEqual([]);
 });
 
+it("swallows the repeats of a key once the keyboard is somewhere else, wherever that is", async () => {
+  const { workspace } = await arranged([[1, 2]]);
+  const [here, there] = [1, 2].map(() => document.body.appendChild(document.createElement("textarea"))) as unknown as [Element, Element];
+  const down = (target: Element, key = "Enter") => press(key, { code: key }, target);
+  const held = (target: Element, key = "Enter") => press(key, { code: key, repeat: true }, target);
+  // Held where it was pressed, it goes on.
+  down(here, "j");
+  expect(held(here, "j")).toBe(false);
+  // Return on a row or in a field, after which the keyboard is elsewhere.
+  down(rows()[0]!);
+  expect([held(there), held(there), held(rows()[0]!)]).toEqual([true, true, true]);
+  act(() => void dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter" })));
+  expect(held(there)).toBe(false);
+  // The same element, but another pane's keyboard.
+  down(here);
+  act(() => workspace.arrangement.focus(2));
+  expect(held(here)).toBe(true);
+  // Pressed afresh, it is as new.
+  down(here);
+  expect(held(here)).toBe(false);
+  here.remove();
+  there.remove();
+});
+
 it("closes a pane as the host says: an idle shell ends and its neighbour gets the keyboard", async () => {
   const { server, workspace, answer, event, views } = await arranged([[1, 2]], [[5]]);
   const { arrangement } = workspace;

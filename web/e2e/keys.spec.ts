@@ -74,6 +74,21 @@ test("a held Return that ends the Move mode types nothing", async ({ page, host,
   expect(await got(host, page)).toBe("done\n");
 });
 
+test("Return held on a row of the list, or after a password, types nothing", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  await term.enter("clear; read -rs -p 'Password: ' x; echo OPEN; cat > typed");
+  const field = page.locator(".slot:not([hidden]) input[type=password]");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("abc");
+  await hold(page, "Enter");
+  await term.shows(/OPEN/);
+  await page.keyboard.press("Shift+Alt+S");
+  await expect(page.locator(".row[aria-current]")).toBeFocused();
+  await hold(page, "Enter");
+  await expect(page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
+  expect(await got(host, page)).toBe("done\n");
+});
+
 test("an input method's letter after the prefix is the command, and no more of it", async ({ page, context, host, faults, browserName }) => {
   test.skip(browserName !== "chromium", "only Chromium can be given an input method");
   await typed(host, page, faults);
