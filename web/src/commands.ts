@@ -8,6 +8,8 @@ import { beside, border, layout, type Move, prune, type Rect, shifted, smallest 
 import type { Workspace } from "./workspace.ts";
 
 export const PREFIX = "Ctrl+B";
+/** How long the page says what went wrong. */
+export const SAID_MS = 8_000;
 /** The smallest a pane is made by resizing, with the gap around it. */
 export const LEAF = { w: 88, h: 56 };
 
@@ -103,6 +105,14 @@ export function bind(to: Workspace, isMac = /Mac|iP(hone|ad)/.test(navigator.pla
   workspace = to;
   mac = isMac;
   return ui;
+}
+
+/** Says it in the pane's header, for a while. */
+export function say(pane: number, text: string): void {
+  const { said } = ui;
+  const now = { pane, text };
+  said.value = now;
+  setTimeout(() => said.peek() === now && (said.value = undefined), SAID_MS);
 }
 
 // What commands are about.
@@ -389,7 +399,7 @@ async function paste(pane: number): Promise<void> {
     }
   } catch {
     // Refused, or not there without https.
-    ui.said.value = { pane, text: "The browser refused to paste." };
+    say(pane, "The browser refused to paste.");
   }
 }
 

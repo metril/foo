@@ -1209,6 +1209,32 @@ it("drops held typing with the connection, and says so", async () => {
   expect([sent(), mode()]).toEqual([[], "What you typed was not sent."]);
 });
 
+it("takes back after 8 s what was said in a pane's header", async () => {
+  const { type, link } = await typedInto([[1]]);
+  after("%");
+  type(0, "b");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  act(() => void (link.client.value = undefined));
+  await act(async () => void (await vi.advanceTimersByTimeAsync(7_999)));
+  expect(mode()).toBe("What you typed was not sent.");
+  await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+  expect(mode()).toBe("");
+  vi.useRealTimers();
+});
+
+it("takes back after 8 s what an empty window says of typing", async () => {
+  const { type, link, answer, event } = await typedInto([[1]]);
+  after("x");
+  type(0, "ls");
+  await answer("close", { case: "closeReply", value: { result: 1 } });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  event(1, { case: "exited", value: 0 });
+  expect(link.error.value).toBe("What you typed was not sent.");
+  await act(async () => void (await vi.advanceTimersByTimeAsync(8_000)));
+  expect(link.error.value).toBe("");
+  vi.useRealTimers();
+});
+
 it("asks nothing before ending an idle session from its row", async () => {
   const { server } = await arranged([[1]]);
   press("F10", { shiftKey: true }, rows()[0]!);

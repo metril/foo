@@ -3,7 +3,7 @@
 import { create, equals, type MessageInitShape } from "@bufbuild/protobuf";
 import { batch, effect, signal, untracked } from "@preact/signals";
 import { Arrangement } from "./arrangement.ts";
-import { ui } from "./commands.ts";
+import { SAID_MS, say, ui } from "./commands.ts";
 import {
   CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
   PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, SwapSchema, type TargetSchema,
@@ -18,8 +18,6 @@ import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 
 /** Hidden this long, the page stops streaming; away this long, another may have taken over. */
 const AWAY_MS = 10_000;
-/** How long what the server refused stays said. */
-const SAID_MS = 8_000;
 /** The most typing held for a pane that is not there yet. */
 const HELD_BYTES = 64 * 1024;
 /**
@@ -382,8 +380,8 @@ export class Workspace {
   /** Says so in the pane's header, or with no pane in the host block. */
   private notSent(pane: number): void {
     const text = "What you typed was not sent.";
-    if (pane) ui.said.value = { pane, text };
-    else if (this.link) this.link.error.value = text;
+    if (pane) say(pane, text);
+    else this.sayHost(text);
   }
 
   private asks(pane: number): boolean {
@@ -398,12 +396,12 @@ export class Workspace {
     if (asks || held.asked) {
       this.held = undefined;
       const why = asks ? "this pane asks for a password" : "a password was being asked for";
-      if (held.size) ui.said.value = { pane: held.to, text: `Not sent, as ${why}.` };
+      if (held.size) say(held.to, `Not sent, as ${why}.`);
       return;
     }
     if (!this.streams.of(held.to)?.ready) return;
     this.held = undefined;
-    if (held.over) ui.said.value = { pane: held.to, text: "Too much to hold: nothing you typed or pasted was sent." };
+    if (held.over) say(held.to, "Too much to hold: nothing you typed or pasted was sent.");
     for (const bytes of held.chunks) ui.panes.get(held.to)?.send(bytes);
   }
 
@@ -532,11 +530,17 @@ export class Workspace {
       // Cut off with its connection, which the page already shows.
       if (this.link && error instanceof FooError && error.code !== "closed") {
         // Never the host's own text.
-        const said = (this.link.error.value = REFUSED[error.code] ?? `${failure}.`);
-        clearTimeout(this.forget);
-        this.forget = setTimeout(() => this.link?.error.peek() === said && this.unsaid(), SAID_MS);
+        this.sayHost(REFUSED[error.code] ?? `${failure}.`);
       }
     }
+  }
+
+  /** Says it in the host block, for a while. */
+  private sayHost(text: string): void {
+    if (!this.link) return;
+    this.link.error.value = text;
+    clearTimeout(this.forget);
+    this.forget = setTimeout(() => this.link?.error.peek() === text && this.unsaid(), SAID_MS);
   }
 
   private unsaid(): void {
@@ -549,7 +553,7 @@ export class Workspace {
     this.online.value = !!client;
     // Nothing on its way is answered now.
     this.sent.clear();
-    if (!client && (this.held?.size || this.held?.over)) ui.said.value = { pane: this.held.from, text: "What you typed was not sent." };
+    if (!client && (this.held?.size || this.held?.over)) say(this.held.from, "What you typed was not sent.");
     if (!client) {
       this.held = undefined;
       this.closing.clear();

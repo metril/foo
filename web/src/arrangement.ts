@@ -127,7 +127,7 @@ export class Arrangement {
     return this.tabsUsed.find((tab) => tab !== current?.tab && tabs.some((t) => t.tab === tab));
   }
 
-  /** Gives the focused pane the whole area, or ends that. */
+  /** Runs `move` as one that was asked for, see `asking`. */
   private ask(move: () => void): void {
     const was = this.asking;
     this.asking = true;
@@ -138,6 +138,7 @@ export class Arrangement {
     }
   }
 
+  /** Gives the focused pane the whole area, or ends that. */
   zoom(): void {
     this.whole.value = this.whole.peek() ? 0 : this.pane.peek();
     this.draw();
