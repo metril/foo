@@ -254,7 +254,9 @@ fn waits_for_a_slow_server_then_overwrites() {
         start.elapsed()
     );
     // The stalled server is still connected and learns what it lost.
-    let seen = read_until(&mut stalled, 0, |s| s.end() == len);
+    // By the Read already made: a second could be answered after its `Gone`.
+    let mut seen = Seen::default();
+    follow(&mut stalled, &mut seen, |s| s.end() == len);
     assert!(!seen.gaps.is_empty());
     assert!(seen.before_gaps > 0, "nothing arrived before the gap");
     assert!(!seen.data.is_empty());

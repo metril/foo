@@ -34,7 +34,7 @@ usage: foo server start [--scrollback-lines N] | stop | status
        foo name [TEXT]
        foo connect
        foo version
-All commands accept --json.
+All commands accept --json. A TEXT that starts with - goes after --.
 ";
 
 /// No server is running.
@@ -131,7 +131,12 @@ fn parse(args: Vec<OsString>) -> Result<Args, Failure> {
         };
         match arg.as_str() {
             "--" => {
-                out.command = args.by_ref().collect::<Result<_, _>>()?;
+                let rest: Vec<String> = args.by_ref().collect::<Result<_, _>>()?;
+                // For an agent's words they are only text, dash or not.
+                match out.words.first().map(String::as_str) {
+                    Some("agent" | "name") => out.words.extend(rest),
+                    _ => out.command = rest,
+                }
             }
             "--json" => out.json = true,
             "--service" => out.service = true,

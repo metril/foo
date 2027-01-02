@@ -9,6 +9,8 @@ foo agent working | waiting [TEXT] | done     [--stdin]
 foo name [TEXT]                               no text: back to automatic
 ```
 
+A `TEXT` that starts with `-` goes after `--`: `foo name -- "- fix"`.
+
 | State | Means |
 |---|---|
 | `working` | busy with what it was asked |

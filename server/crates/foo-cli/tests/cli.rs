@@ -458,6 +458,9 @@ fn ask(fx: &Fixture, body: pb::client_message::Body) {
     }
 }
 
+/// A hook has 1 s; the rest is for starting it on a loaded machine.
+const HOOK_LIMIT: Duration = Duration::from_millis(1200);
+
 /// Run as a hook in `pane` would.
 fn hook(fx: &Fixture, pane: &str, args: &[&str]) -> Command {
     let mut command = fx.command(args);
@@ -565,6 +568,14 @@ fn a_hook_message_is_read_from_standard_input() {
         fed(waiting(), input);
         assert_eq!(reported(&fx), (json!("waiting"), json!("")));
     }
+    // 64 KiB is the most that is read.
+    let mut input = br#"{"message":"edge"}"#.to_vec();
+    input.resize(64 << 10, b' ');
+    fed(waiting(), &input);
+    assert_eq!(reported(&fx).1, "edge");
+    input.push(b' ');
+    fed(waiting(), &input);
+    assert_eq!(reported(&fx).1, "");
     // A typed text stands in for a missing message.
     fed(
         hook(&fx, "1", &["agent", "waiting", "typed", "--stdin"]),
@@ -579,11 +590,7 @@ fn a_hook_message_is_read_from_standard_input() {
         .spawn()
         .unwrap();
     assert!(child.wait().unwrap().success());
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        start.elapsed()
-    );
+    assert!(start.elapsed() < HOOK_LIMIT, "{:?}", start.elapsed());
     assert_eq!(reported(&fx).0, "done");
 
     // Without --stdin it is not read.
@@ -609,7 +616,7 @@ fn outside_foo_it_does_nothing_and_succeeds() {
         for args in all {
             let start = Instant::now();
             quiet(command(args).output().unwrap());
-            assert!(start.elapsed() < Duration::from_secs(2), "{args:?}");
+            assert!(start.elapsed() < HOOK_LIMIT, "{args:?}");
         }
     };
     // No server, and none is started.
@@ -678,6 +685,22 @@ fn a_name_is_set_and_cleared() {
     command.arg(std::ffi::OsStr::from_bytes(b"a\xffb"));
     quiet(command.output().unwrap());
     assert_eq!(status(&fx)["agent_name"], "a\u{fffd}b");
+}
+
+#[test]
+fn a_text_that_starts_with_a_dash_goes_after_two_dashes() {
+    let fx = Fixture::new();
+    sleeper(&fx);
+    quiet(hook(&fx, "1", &["name", "--", "- fix"]).output().unwrap());
+    assert_eq!(status(&fx)["agent_name"], "- fix");
+    quiet(
+        hook(&fx, "1", &["agent", "waiting", "--", "--json"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(reported(&fx), (json!("waiting"), json!("--json")));
+    quiet(hook(&fx, "1", &["name", "--"]).output().unwrap());
+    assert_eq!(status(&fx)["agent_name"], Value::Null);
 }
 
 #[test]
