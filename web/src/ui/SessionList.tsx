@@ -17,7 +17,7 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   const host = link.host.value;
   const lost = link.state.value !== "online";
   const { side, width, folded, idle } = prefs.value;
-  const { nav, handlers, menu, at, shut, current, back } = useTree(workspace, link, { bar: false, over });
+  const { nav, handlers, menu, at, hold, shut, current, back } = useTree(workspace, link, { bar: false, over });
   const views = useViews(workspace, host?.user ?? "");
   const sessions = model.sessions.value;
   const focused = workspace.arrangement.focused.value;
@@ -32,12 +32,15 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   /** Shown whatever is folded: where the keyboard or a name is. */
   const kept = (i: number) => {
     const { session, tabs } = sessions[i]!;
-    return named(session) || at === `s${session}` || tabs.some((t) => at === `t${t.tab}` || panesOf(t.root).some((p) => at === `p${p}`));
+    const holds = (key: string) => at === key || !!hold?.rows.includes(key);
+    return named(session) || holds(`s${session}`) || tabs.some((t) => holds(`t${t.tab}`) || panesOf(t.root).some((p) => holds(`p${p}`)));
   };
+  /** Shown, or just left by a click that may be a double one. */
+  const shownNow = (id: number) => id === current || id === hold?.current;
   const calm = !folded && many ? sessions.flatMap((_, i) => (states[i] === "idle" ? [i] : [])) : [];
   // One row in place of one would say less. Whether there is one takes no
   // account of the shown session or the keyboard, which a press changes.
-  const folds = calm.length > 1 ? calm.filter((i) => sessions[i]!.session !== current && !kept(i)) : [];
+  const folds = calm.length > 1 ? calm.filter((i) => !shownNow(sessions[i]!.session) && !kept(i)) : [];
   const visible = sessions.map((_, i) => (folded ? states[i] === "needs" || kept(i) : idle || !folds.includes(i)));
 
   const keys = sessions.flatMap((s, i) => (visible[i] ? [`s${s.session}`] : []));
@@ -57,7 +60,7 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
     const id = session.session;
     const panes = session.tabs.map((tab) => panesOf(tab.root));
     const several = session.tabs.length > 1;
-    const inside = id === current && (several || (panes[0]?.length ?? 0) > 1);
+    const inside = shownNow(id) && (several || (panes[0]?.length ?? 0) > 1);
     const open = inside && !shut.has(id);
     list.push(
       <Row

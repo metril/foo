@@ -15,6 +15,8 @@ import { Rename } from "./Rename.tsx";
 
 /** Moved less than this, it was a click. */
 const SLACK = 5;
+/** Within this a second press is taken for a double-click. */
+const DOUBLE_MS = 500;
 
 export interface View {
   state: State;
@@ -143,6 +145,16 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   const [shut, setShut] = useState<ReadonlySet<number>>(new Set());
   /** To be given the keyboard once drawn. */
   const wanted = useRef<string | undefined>(undefined);
+  /** What a click left, which stays as it was while it may be a double-click. */
+  const [hold, setHold] = useState<{ current?: number; rows: (string | undefined)[] }>();
+  const before = useRef<{ current?: number; at?: string }>(undefined);
+  /** The row of the click, which a double-click is about. */
+  const first = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!hold) return;
+    const timer = setTimeout(() => setHold(undefined), DOUBLE_MS);
+    return () => clearTimeout(timer);
+  }, [hold]);
   const shift = useRef(false);
   /** A drag's release is not a click. */
   const dragged = useRef(false);
@@ -314,6 +326,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
 
   const pointerdown = (event: PointerEvent) => {
     dragged.current = false;
+    before.current = { current, at };
     // What the keyboard leaves is folded away only once the click is made.
     pointing.current = true;
     const over = () => {
@@ -370,11 +383,20 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     onContextMenu: context.onContextMenu,
     onPointerDown: pointerdown,
     onClick: (event: MouseEvent) => {
+      // The second press of a double-click: the rows may not be where they were.
+      if (event.detail > 1) return;
       const row = itemOf(event.target);
-      if (row && !dragged.current && !row.classList.contains("naming")) act(row);
+      const key = (first.current = row?.dataset.key);
+      if (!row || dragged.current || row.classList.contains("naming")) return;
+      if (/^[stp]/.test(key!)) {
+        const was = before.current ?? { current, at };
+        setHold({ current: was.current, rows: [was.at, key] });
+      }
+      before.current = undefined;
+      act(row);
     },
-    onDblClick: (event: MouseEvent) => {
-      const key = itemOf(event.target)?.dataset.key;
+    onDblClick: () => {
+      const key = first.current;
       if (!key) return;
       // The click before it asked for a terminal's keyboard, which the name keeps.
       arrangement.take(arrangement.focused.peek());
@@ -395,10 +417,10 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   const current = arrangement.current()?.session;
   /** Brings the current one into sight, and again once the keyboard has left. */
   useEffect(() => {
-    if (!at) nav.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [current, at]);
+    if (!at && !hold) nav.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [current, at, hold]);
 
-  return { nav, handlers, menu, at, shut, current, back: useRef((key: string) => void (wanted.current = key)).current };
+  return { nav, handlers, menu, at, hold, shut, current, back: useRef((key: string) => void (wanted.current = key)).current };
 }
 
 /** What each session's state means for folding; drawn again only when that changes. */

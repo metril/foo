@@ -61,6 +61,9 @@ const tabStops = () => items().filter((item) => item.tabIndex === 0).map((item) 
 const press = (key: string, init: KeyboardEventInit = {}) =>
   act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })));
 const click = (el: Element) => act(() => void (el as HTMLElement).click());
+/** A click as a mouse makes it: `detail` counts the presses of a double-click. */
+const mouse = (el: Element, type: string, detail: number) =>
+  act(() => void el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })));
 const focus = (key: string) => act(() => row(key).focus());
 const settle = () => act(async () => void (await Promise.resolve()));
 const nine: Sessions = [[[1]], [[2]], [[3]], [[4]], [[5]], [[6]], [[7]], [[8]], [[9]]];
@@ -281,4 +284,33 @@ it("folds what the keyboard leaves only once a press is over", async () => {
   expect(names()).toContain("s5");
   act(() => void dispatchEvent(new PointerEvent("pointerup")));
   expect(names()).not.toContain("s5");
+});
+
+it("renames the row a double-click began on, and moves no row until its time has passed", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { workspace } = page([[[1, 2]], [[3]], [[4]]]);
+  const show = vi.spyOn(workspace.arrangement, "show");
+  mouse(row("s3"), "click", 1);
+  const held = items().map((i) => i.dataset.key);
+  expect(held).toEqual(["host", "s1", "p1", "p2", "s3", "s4"]);
+  // Wherever the second press lands.
+  mouse(row("s4"), "click", 2);
+  mouse(row("s4"), "dblclick", 2);
+  expect(show.mock.calls).toEqual([[{ session: 3 }]]);
+  expect(row("s3").querySelector("input")).toBeTruthy();
+  act(() => void vi.advanceTimersByTime(500));
+  expect(items().map((i) => i.dataset.key)).toEqual(["host", "s1", "s4"]);
+  expect($('[data-key="s3"] input')).toBeTruthy();
+  vi.useRealTimers();
+});
+
+it("holds the idle row's folding too, with more than six sessions", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { rang } = page(nine, { names: named });
+  rang(5);
+  mouse(row("s5"), "click", 1);
+  expect(names()).toEqual(["atlas", "s1", "s5", "7 idle"]);
+  act(() => void vi.advanceTimersByTime(500));
+  expect(names()).toEqual(["atlas", "s5", "8 idle"]);
+  vi.useRealTimers();
 });
