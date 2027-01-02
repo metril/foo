@@ -209,7 +209,7 @@ pub fn stop() -> io::Result<Option<Option<usize>>> {
     let panes = Conn::connect(&socket)
         .and_then(|mut c| c.list())
         .ok()
-        .map(|p| p.len());
+        .map(|p| p.panes.len());
     let handle = watch(pid)?;
     pidfd_send_signal(&handle, Signal::TERM)?;
     if !exited(&handle) {

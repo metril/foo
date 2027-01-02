@@ -4,9 +4,12 @@ mod common;
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use common::*;
@@ -118,6 +121,7 @@ fn ls_new_and_kill_print_safely_and_stable_json() {
         json!({"panes": [{
             "pane": 1, "session": 1, "tab": 1, "name": "a[2Jb", "title": "",
             "cwd": fx.dir.to_str().unwrap(), "cols": 80, "rows": 24,
+            "session_name": null, "tab_name": null, "status": null,
         }]})
     );
     assert_eq!(fx.json(&["kill", "a[2Jb"]), json!({"killed": 1}));
@@ -401,4 +405,339 @@ fn the_terminfo_entry_is_from_the_pinned_ghostty() {
         entry.contains(&format!("from Ghostty {commit}.")),
         "run scripts/gen-terminfo.sh"
     );
+}
+
+/// Read one control message, of either side.
+fn receive<M: Message + Default>(stream: &mut UnixStream, decoder: &mut Decoder) -> Option<M> {
+    let mut buf = [0; 4096];
+    loop {
+        if let Some(frame) = decoder.next().unwrap() {
+            return Some(M::decode(frame.payload).unwrap());
+        }
+        match stream.read(&mut buf).unwrap() {
+            0 => return None,
+            n => decoder.push(&buf[..n]),
+        }
+    }
+}
+
+fn send(stream: &mut UnixStream, message: &impl Message) {
+    let mut out = BytesMut::new();
+    Encoder::new(false)
+        .encode(&Frame::control(message), &mut out)
+        .unwrap();
+    stream.write_all(&out).unwrap();
+}
+
+/// Ask the server for what the commands cannot do.
+fn ask(fx: &Fixture, body: pb::client_message::Body) {
+    use pb::client_message::Body;
+    use pb::server_message::Body as Reply;
+    let mut stream = UnixStream::connect(fx.dir.join("r/server.sock")).unwrap();
+    let mut decoder = Decoder::new();
+    let hello = Body::Hello(pb::Hello {
+        min_version: 3,
+        max_version: 3,
+        ..Default::default()
+    });
+    for (id, body) in [(1, hello), (2, body)] {
+        send(
+            &mut stream,
+            &pb::ClientMessage {
+                id,
+                body: Some(body),
+            },
+        );
+        loop {
+            let answer: pb::ServerMessage = receive(&mut stream, &mut decoder).unwrap();
+            if answer.id == id {
+                assert!(!matches!(answer.body, Some(Reply::Error(_))), "{answer:?}");
+                break;
+            }
+        }
+    }
+}
+
+/// Run as a hook in `pane` would.
+fn hook(fx: &Fixture, pane: &str, args: &[&str]) -> Command {
+    let mut command = fx.command(args);
+    command.env("FOO_PANE", pane);
+    command
+}
+
+/// Exit 0 with nothing said, as every report ends.
+fn quiet(out: Output) {
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        (String::new(), String::new())
+    );
+}
+
+/// Give `input` to a hook and close it.
+fn fed(mut command: Command, input: &[u8]) {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // All of it is taken, however long.
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    quiet(child.wait_with_output().unwrap());
+}
+
+fn status(fx: &Fixture) -> Value {
+    fx.json(&["ls"])["panes"][0]["status"].clone()
+}
+
+fn reported(fx: &Fixture) -> (Value, Value) {
+    let agent = status(fx)["agent"].clone();
+    (agent["state"].clone(), agent["text"].clone())
+}
+
+fn sleeper(fx: &Fixture) {
+    fx.json(&["new", "p", "--", "sh", "-c", "exec sleep 1000"]);
+}
+
+#[test]
+fn an_agent_reports_from_its_pane() {
+    let fx = Fixture::new();
+    let script =
+        format!("{BIN} agent waiting 'may I?' > out 2>&1; echo $? >> out; exec sleep 1000");
+    fx.json(&["new", "--", "sh", "-c", &script]);
+    wait_for("the report", || {
+        (reported(&fx) == (json!("waiting"), json!("may I?"))).then_some(())
+    });
+    wait_for("the exit status", || {
+        (fs::read_to_string(fx.dir.join("out")).ok()? == "0\n").then_some(())
+    });
+    for state in ["working", "done"] {
+        quiet(hook(&fx, "1", &["agent", state]).output().unwrap());
+        assert_eq!(reported(&fx), (json!(state), json!("")));
+    }
+    // A pane that has gone is nothing to tell a hook about.
+    quiet(hook(&fx, "99", &["agent", "done"]).output().unwrap());
+    assert_eq!(
+        text(
+            &hook(&fx, "1", &["--json", "agent", "done"])
+                .output()
+                .unwrap()
+                .stdout
+        ),
+        "{\"pane\":1}\n"
+    );
+    for wrong in [
+        &["agent"][..],
+        &["agent", "idle"],
+        &["agent", "working", "text"],
+        &["agent", "done", "text"],
+        &["agent", "waiting", "a", "b"],
+        &["name", "a", "b"],
+        &["name", "--stdin"],
+    ] {
+        let out = hook(&fx, "1", wrong).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{wrong:?}: {out:?}");
+    }
+}
+
+#[test]
+fn a_hook_message_is_read_from_standard_input() {
+    let fx = Fixture::new();
+    sleeper(&fx);
+    let waiting = || hook(&fx, "1", &["agent", "waiting", "--stdin"]);
+    fed(
+        waiting(),
+        br#"{"hook_event_name":"Notification","message":"Allow \u001bBash?"}"#,
+    );
+    assert_eq!(reported(&fx), (json!("waiting"), json!("Allow Bash?")));
+    fed(waiting(), b"{\"message\":\"bad \xff byte\"}");
+    assert_eq!(reported(&fx).1, "bad \u{fffd} byte");
+    let long = format!("{{\"message\":\"{}\"}}", "x".repeat(200 << 10));
+    for input in [
+        &b"not json"[..],
+        b"[1]",
+        br#"{"message":7}"#,
+        b"",
+        long.as_bytes(),
+    ] {
+        fed(waiting(), br#"{"message":"before"}"#);
+        fed(waiting(), input);
+        assert_eq!(reported(&fx), (json!("waiting"), json!("")));
+    }
+    // A typed text stands in for a missing message.
+    fed(
+        hook(&fx, "1", &["agent", "waiting", "typed", "--stdin"]),
+        b"{}",
+    );
+    assert_eq!(reported(&fx).1, "typed");
+
+    // Input that is never closed does not hold up the report.
+    let start = Instant::now();
+    let mut child = hook(&fx, "1", &["agent", "done", "--stdin"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(reported(&fx).0, "done");
+
+    // Without --stdin it is not read.
+    let file = fx.dir.join("input");
+    fs::write(&file, br#"{"message":"no"}"#).unwrap();
+    let mut input = fs::File::open(&file).unwrap();
+    let mut command = hook(&fx, "1", &["agent", "waiting"]);
+    quiet(command.stdin(input.try_clone().unwrap()).output().unwrap());
+    let mut rest = String::new();
+    input.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, r#"{"message":"no"}"#);
+}
+
+#[test]
+fn outside_foo_it_does_nothing_and_succeeds() {
+    let fx = Fixture::new();
+    let all = [
+        &["agent", "working"][..],
+        &["agent", "waiting", "--stdin"],
+        &["name", "x"],
+    ];
+    let nothing = |command: &dyn Fn(&[&str]) -> Command| {
+        for args in all {
+            let start = Instant::now();
+            quiet(command(args).output().unwrap());
+            assert!(start.elapsed() < Duration::from_secs(2), "{args:?}");
+        }
+    };
+    // No server, and none is started.
+    nothing(&|args| hook(&fx, "1", args));
+    assert!(!fx.dir.join("r/server.sock").exists());
+    sleeper(&fx);
+    nothing(&|args| fx.command(args));
+    nothing(&|args| hook(&fx, "one", args));
+    nothing(&|args| {
+        let mut command = hook(&fx, "1", args);
+        command.env("TMUX", "/tmp/tmux-0/default,1,0");
+        command
+    });
+    assert_eq!(status(&fx), Value::Null);
+    // With --json too.
+    quiet(fx.foo(&["--json", "agent", "done"]));
+
+    // A socket that never answers, then a server too old to be told.
+    let other = fx.dir.join("other");
+    fs::create_dir(&other).unwrap();
+    let listener = UnixListener::bind(other.join("server.sock")).unwrap();
+    let there = |args: &[&str]| {
+        let mut command = hook(&fx, "1", args);
+        command.env("FOO_RUNTIME_DIR", &other);
+        command
+    };
+    nothing(&there);
+    for _ in all {
+        drop(listener.accept().unwrap());
+    }
+    let old = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut decoder = Decoder::new();
+        let hello: pb::ClientMessage = receive(&mut stream, &mut decoder).unwrap();
+        let reply = pb::server_message::Body::HelloReply(pb::HelloReply {
+            version: 2,
+            ..Default::default()
+        });
+        send(
+            &mut stream,
+            &pb::ServerMessage {
+                id: hello.id,
+                body: Some(reply),
+            },
+        );
+        // Nothing more is sent to it.
+        assert!(receive::<pb::ClientMessage>(&mut stream, &mut decoder).is_none());
+    });
+    quiet(there(&["agent", "done"]).output().unwrap());
+    old.join().unwrap();
+}
+
+#[test]
+fn a_name_is_set_and_cleared() {
+    let fx = Fixture::new();
+    sleeper(&fx);
+    quiet(
+        hook(&fx, "1", &["name", "fix the\u{1b} build"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(status(&fx)["agent_name"], "fix the build");
+    quiet(hook(&fx, "1", &["name"]).output().unwrap());
+    assert_eq!(status(&fx)["agent_name"], Value::Null);
+    let mut command = hook(&fx, "1", &["name"]);
+    command.arg(std::ffi::OsStr::from_bytes(b"a\xffb"));
+    quiet(command.output().unwrap());
+    assert_eq!(status(&fx)["agent_name"], "a\u{fffd}b");
+}
+
+#[test]
+fn ls_shows_names_and_status() {
+    use pb::client_message::Body;
+    let fx = Fixture::new();
+    sleeper(&fx);
+    sleeper(&fx);
+    quiet(hook(&fx, "1", &["agent", "working"]).output().unwrap());
+    let rename = |what, name: &str| {
+        ask(
+            &fx,
+            Body::Rename(pb::Rename {
+                what: Some(what),
+                name: name.into(),
+            }),
+        );
+    };
+    use pb::rename::What;
+    rename(What::Session(1), "web");
+    rename(What::Tab(1), "logs");
+    let panes = fx.json(&["ls"])["panes"].clone();
+    assert_eq!(panes[0]["session_name"], "web");
+    assert_eq!(panes[0]["tab_name"], "logs");
+    assert_eq!(panes[1]["session_name"], Value::Null);
+    let mut status = panes[0]["status"].clone();
+    assert!(status["agent"]["at_ms"].as_u64().unwrap() > 0);
+    status["agent"]["at_ms"].take();
+    assert_eq!(
+        status,
+        json!({
+            "program": "sleep", "full_screen": false, "running": null, "exit": null,
+            "attention": null, "agent_name": null,
+            "agent": {"state": "working", "text": "", "at_ms": null},
+        })
+    );
+
+    // A session of two panes is not one pane to kill.
+    ask(
+        &fx,
+        Body::Create(pb::Create {
+            argv: vec!["sleep".into(), "1000".into()],
+            target: Some(pb::Target {
+                to: Some(pb::target::To::Session(1)),
+            }),
+            ..Default::default()
+        }),
+    );
+    let refused = |name: &str, code: i32| {
+        let out = fx.foo(&["kill", name]);
+        assert_eq!(out.status.code(), Some(code), "{name}: {out:?}");
+        assert_eq!(fx.json(&["ls"])["panes"].as_array().unwrap().len(), 3);
+        text(&out.stderr)
+    };
+    assert!(refused("web", 2).contains("several panes"));
+    refused("we", 1);
+    refused("", 1);
+    // Nor is a name that a pane and a session both have.
+    rename(What::Session(2), "p");
+    refused("p", 2);
+    rename(What::Session(2), "solo");
+    assert_eq!(fx.json(&["kill", "solo"]), json!({"killed": 2}));
 }

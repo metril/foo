@@ -1,5 +1,6 @@
 //! The `foo` command.
 
+mod agent;
 mod commands;
 mod conn;
 mod daemon;

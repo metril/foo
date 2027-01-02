@@ -16,6 +16,8 @@ pub struct Conn {
     decoder: Decoder,
     encoder: Encoder,
     next_id: u32,
+    /// The protocol version agreed on.
+    pub version: u32,
     pub server_version: String,
     pub server_pid: i32,
 }
@@ -43,6 +45,7 @@ impl Conn {
             decoder: Decoder::new(),
             encoder: Encoder::new(false),
             next_id: 0,
+            version: 0,
             server_version: String::new(),
             server_pid,
         };
@@ -55,6 +58,7 @@ impl Conn {
         };
         match conn.request(Request::Hello(hello))? {
             Reply::HelloReply(reply) if (MIN_VERSION..=VERSION).contains(&reply.version) => {
+                conn.version = reply.version;
                 conn.server_version = reply.server_version;
                 Ok(conn)
             }
@@ -101,9 +105,9 @@ impl Conn {
         }
     }
 
-    pub fn list(&mut self) -> io::Result<Vec<pb::PaneInfo>> {
+    pub fn list(&mut self) -> io::Result<pb::ListReply> {
         match self.request(Request::List(pb::List {}))? {
-            Reply::ListReply(reply) => Ok(reply.panes),
+            Reply::ListReply(reply) => Ok(reply),
             _ => Err(invalid("unexpected answer")),
         }
     }

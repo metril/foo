@@ -75,7 +75,7 @@ Sessions, tabs and splits belong to the host. Windows belong to the Mac and only
 - **Roll-up:** a collapsed row shows its children's counts and the most urgent state, waiting first, so nothing that needs you is hidden. Finished subagents collapse into a count and clear when the parent finishes.
 - **Navigation:** selecting an agent goes to its pane. Subagents running inside the parent's pane lead there; ones with their own pane lead to that pane and stay nested under their parent, even across tabs, windows and sessions on a host. A shortcut jumps to the next agent waiting.
 - **Source:** agent hooks report start, state and stop with an ID and a parent ID, never guesses from screen text. Panes and agents started from inside an agent inherit its ID through the environment, which links them without support from the tool. When a tool does not report a parent, the subagent is listed under the pane's main agent.
-- **Open interface:** `foo agent start|update|stop --id ID [--parent ID]` lets any tool report. On tmux hosts the same data goes through pane options.
+- **Open interface:** `foo agent working | waiting [TEXT] | done` and `foo name [TEXT]` let any tool report from its pane ([agents.md](agents.md)). IDs and parents (`--id`, `--parent`) follow as additions. On tmux hosts the same data goes through pane options.
 
 ## Hosts without the Foo server
 The server is optional. Connecting never asks about it.

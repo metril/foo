@@ -18,7 +18,7 @@ use pb::server_message::Body as Reply;
 use serde_json::{Value, json};
 
 use crate::conn::{self, Conn};
-use crate::{daemon, install, web};
+use crate::{agent, daemon, install, web};
 
 const USAGE: &str = "\
 usage: foo server start [--scrollback-lines N] | stop | status
@@ -30,6 +30,8 @@ usage: foo server start [--scrollback-lines N] | stop | status
        foo new [NAME] [--cwd DIR] [-- COMMAND...]
        foo ls
        foo kill PANE
+       foo agent working | waiting [TEXT] | done [--stdin]
+       foo name [TEXT]
        foo connect
        foo version
 All commands accept --json.
@@ -155,11 +157,20 @@ fn parse(args: Vec<OsString>) -> Result<Args, Failure> {
     Ok(out)
 }
 
-pub fn run(args: Vec<OsString>) -> ExitCode {
+pub fn run(mut args: Vec<OsString>) -> ExitCode {
     let json = args
         .iter()
         .take_while(|a| *a != "--")
         .any(|a| a == "--json");
+    // An agent's words are not to be trusted, and no reason to fail.
+    let first = args
+        .iter()
+        .find(|a| !a.as_encoded_bytes().starts_with(b"-"));
+    if first.is_some_and(|a| a == "agent" || a == "name") {
+        for arg in &mut args {
+            *arg = arg.to_string_lossy().into_owned().into();
+        }
+    }
     let result = parse(args).and_then(|args| {
         let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
         if !args.command.is_empty() && words.first() != Some(&"new") {
@@ -195,6 +206,14 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             ["ls"] => list(),
             ["new", rest @ ..] if rest.len() <= 1 => new(&args, rest.first().copied()),
             ["kill", pane] => kill(pane),
+            ["agent", "working"] => report(&args, pb::agent::State::Working, ""),
+            ["agent", "waiting"] => report(&args, pb::agent::State::Waiting, ""),
+            ["agent", "waiting", text] => report(&args, pb::agent::State::Waiting, text),
+            ["agent", "done"] => report(&args, pb::agent::State::Done, ""),
+            ["name", rest @ ..] if rest.len() <= 1 && !args.stdin => {
+                let name = rest.first().copied().unwrap_or_default();
+                agent::report(pb::report::What::Name(name.into()), false)
+            }
             ["version"] => done(
                 format!("foo {VERSION} (protocol {PROTOCOL}, ghostty {GHOSTTY_COMMIT})"),
                 json!({"version": VERSION, "protocol": PROTOCOL, "ghostty_commit": GHOSTTY_COMMIT}),
@@ -205,7 +224,8 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     });
     match result {
         Ok(result) => {
-            let text = if json {
+            // Null: there is nothing to say, not even in JSON.
+            let text = if json && !result.json.is_null() {
                 result.json.to_string()
             } else {
                 result.text
@@ -226,6 +246,15 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             ExitCode::from(e.code)
         }
     }
+}
+
+fn report(args: &Args, state: pb::agent::State, text: &str) -> Result<Output, Failure> {
+    let agent = pb::Agent {
+        state: state.into(),
+        text: text.into(),
+        at_ms: 0,
+    };
+    agent::report(pb::report::What::Agent(agent), args.stdin)
 }
 
 fn open() -> Result<Conn, Failure> {
@@ -286,7 +315,7 @@ fn status() -> Result<Output, Failure> {
     // A server that is there but does not answer is still running.
     let answer = pid.map(|_| {
         Conn::connect(&socket).and_then(|mut server| {
-            let panes = server.list()?.len();
+            let panes = server.list()?.panes.len();
             Ok((server.server_version, panes))
         })
     });
@@ -348,16 +377,61 @@ fn status() -> Result<Output, Failure> {
     })
 }
 
-fn pane_json(p: &pb::PaneInfo) -> Value {
+fn pane_json(p: &pb::PaneInfo, sessions: &[pb::Session]) -> Value {
+    let session = sessions.iter().find(|s| s.session == p.session);
+    let tab = session.and_then(|s| s.tabs.iter().find(|t| t.tab == p.tab));
     json!({
         "pane": p.pane, "session": p.session, "tab": p.tab, "name": p.name,
         "title": p.title, "cwd": p.cwd, "cols": p.cols, "rows": p.rows,
+        "session_name": session.and_then(|s| known(&s.name)),
+        "tab_name": tab.and_then(|t| known(&t.name)),
+        "status": p.status.as_ref().map(status_json),
+    })
+}
+
+/// An empty string is one that is not known.
+fn known(text: &str) -> Option<&str> {
+    Some(text).filter(|t| !t.is_empty())
+}
+
+fn status_json(status: &pb::PaneStatus) -> Value {
+    use pb::agent::State;
+    use pb::attention::Kind;
+    let command = status.command.as_ref();
+    let attention = status.attention.as_ref().map(|a| {
+        let kind = match a.kind() {
+            Kind::Bell => Some("bell"),
+            Kind::Notification => Some("notification"),
+            Kind::Unspecified => None,
+        };
+        json!({"kind": kind, "text": a.text, "at_ms": a.at_ms})
+    });
+    let agent = status.agent.as_ref().map(|a| {
+        let state = match a.state() {
+            State::Working => Some("working"),
+            State::Waiting => Some("waiting"),
+            State::Done => Some("done"),
+            State::Unspecified => None,
+        };
+        json!({"state": state, "text": a.text, "at_ms": a.at_ms})
+    });
+    json!({
+        "program": known(&status.program),
+        "full_screen": status.full_screen,
+        "running": command.map(|c| c.ended_ms.is_none()),
+        "exit": command.and_then(|c| c.exit),
+        "attention": attention,
+        "agent": agent,
+        "agent_name": known(&status.agent_name),
     })
 }
 
 fn list() -> Result<Output, Failure> {
-    let panes = open()?.list()?;
-    let json = json!({"panes": panes.iter().map(pane_json).collect::<Vec<_>>()});
+    let list = open()?.list()?;
+    let panes = &list.panes;
+    let json = json!({
+        "panes": panes.iter().map(|p| pane_json(p, &list.sessions)).collect::<Vec<_>>()
+    });
     let text = panes
         .iter()
         .map(|p| {
@@ -401,22 +475,35 @@ fn new(args: &Args, name: Option<&str>) -> Result<Output, Failure> {
     }
 }
 
-/// `pane` is a number, or the name of exactly one pane.
+/// `pane` is a number, or a name that means exactly one pane: its own, or the
+/// one typed for its session.
 fn kill(pane: &str) -> Result<Output, Failure> {
     let mut conn = open()?;
     let id = match pane.parse::<u32>() {
         Ok(id) => id,
         Err(_) => {
-            let named: Vec<u32> = conn
-                .list()?
+            let list = conn.list()?;
+            let sessions: Vec<u32> = list
+                .sessions
                 .iter()
-                .filter(|p| p.name == pane)
+                .filter(|s| s.name == pane)
+                .map(|s| s.session)
+                .collect();
+            let named: Vec<u32> = list
+                .panes
+                .iter()
+                .filter(|p| p.name == pane || sessions.contains(&p.session))
                 .map(|p| p.pane)
                 .collect();
             match named.as_slice() {
-                [id] => *id,
-                [] => return Err(io::Error::other(format!("no pane {}", shown(pane))).into()),
-                _ => return Err(usage("several panes have that name; give a number")),
+                // An empty name is no name.
+                [id] if !pane.is_empty() => *id,
+                [_, _, ..] if !pane.is_empty() => {
+                    return Err(usage(
+                        "that name means several panes, or a session of several panes; give a number",
+                    ));
+                }
+                _ => return Err(io::Error::other(format!("no pane {}", shown(pane))).into()),
             }
         }
     };

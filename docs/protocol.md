@@ -256,7 +256,8 @@ or `FOO_SCROLLBACK_LINES`).
 | `foo server status` | exit 3 when not running, 1 when running but not answering |
 | `foo server install [--service]`, `uninstall` | under the home directory only |
 | `foo new [NAME] [--cwd DIR] [-- CMD...]` | starts the server if needed |
-| `foo ls`, `foo kill PANE` | `PANE` is a number or a unique name |
+| `foo ls`, `foo kill PANE` | `PANE` is a number, or a name: a pane's own, or the one typed for a session of one pane. A name of several panes kills none |
+| `foo agent working \| waiting [TEXT] \| done [--stdin]`, `foo name [TEXT]` | sends `Report` for the pane in `FOO_PANE`; see [agents.md](agents.md) |
 | `foo connect`, `foo version` | |
 | `foo web start` | start it detached if needed, and print a login link |
 | `foo web stop`, `status`, `link` | exit 3 when not running |
@@ -285,8 +286,9 @@ One object on standard output. Fields may be added, never renamed or removed.
 | `server install` | `{"installed":[S],"service":B,"warnings":[S]}` |
 | `server uninstall` | `{"removed":[S],"warnings":[S]}` |
 | `new` | `{"pane":N}` |
-| `ls` | `{"panes":[{"pane":N,"session":N,"tab":N,"name":S,"title":S,"cwd":S,"cols":N,"rows":N}]}` |
+| `ls` | `{"panes":[{"pane":N,"session":N,"tab":N,"name":S,"title":S,"cwd":S,"cols":N,"rows":N,"session_name":S\|null,"tab_name":S\|null,"status":STATUS\|null}]}` |
 | `kill` | `{"killed":N}` |
+| `agent`, `name` | `{"pane":N}`, or nothing at all when there was nobody to tell |
 | `version` | `{"version":S,"protocol":N,"ghostty_commit":S}` |
 | `web start` | `{"running":true,"pid":N,"already_running":B,"url":S}` |
 | `web stop` | `{"stopped":true}` |
@@ -295,6 +297,10 @@ One object on standard output. Fields may be added, never renamed or removed.
 | `web logout` | `{"logins":[{"id":S,"browser":S,"origin":S,"used":N}]}`, or `{"ended":N}` |
 | `web passwd` | `{"password":B}` |
 | `web install` | `{"installed":[S],"service":B,"warnings":[S]}` |
+
+`STATUS` is `{"program":S\|null,"full_screen":B,"running":B\|null,"exit":N\|null,"attention":{"kind":"bell"\|"notification","text":S,"at_ms":N}\|null,"agent":{"state":"working"\|"waiting"\|"done","text":S,"at_ms":N}\|null,"agent_name":S\|null}`,
+as under [Pane status](#pane-status); `running` and `exit` are of the latest
+command, null without shell integration.
 
 Errors go to standard error as `{"error":{"code":S,"message":S}}`, with code
 `usage`, `no_server`, `not_running` or `failed`. `connect` writes only the bridge to standard
