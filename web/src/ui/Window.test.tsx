@@ -540,11 +540,12 @@ it("takes the key after the prefix, and nothing of it reaches what has the keybo
 
 it("sends one Ctrl+B for the prefix twice, and nothing for one ended by Escape or an unknown key", async () => {
   const { server } = await arranged([[1]]);
-  prefix();
+  const terminal = document.querySelector(".term")!;
+  prefix({}, terminal);
   // Held down.
-  expect(prefix({ repeat: true })).toBe(true);
+  expect(prefix({ repeat: true }, terminal)).toBe(true);
   expect(inputs(server)).toEqual([]);
-  expect(prefix()).toBe(true);
+  expect(prefix({}, terminal)).toBe(true);
   expect(inputs(server)).toEqual(["\u0002"]);
   expect(press("%")).toBe(false);
 

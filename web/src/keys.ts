@@ -1,7 +1,7 @@
 // The keyboard: the prefix and the key after it, the repeating arrows, the Move
 // mode and the chords. It listens before anything else does, and what it takes
 // reaches neither a terminal nor a field. Nothing here waits on a timer.
-import { afterPrefix, type CommandId, commands, mac, shortcut, ui, type Way } from "./commands.ts";
+import { afterPrefix, atRow, type CommandId, commands, mac, shortcut, ui, type Way } from "./commands.ts";
 import { beside, layout, type Move, moved, neighbour } from "./model/tree.ts";
 import type { Workspace } from "./workspace.ts";
 
@@ -91,7 +91,9 @@ export function install(workspace: Workspace): () => void {
   };
   const resolve = (id: CommandId | undefined, at: number, code?: string) => {
     end();
-    run(id);
+    const row = (document.activeElement as Element | null)?.closest<HTMLElement>(".sidebar [data-key]")?.dataset.key;
+    if (id && row && atRow(id, row)) ui.said.value = undefined;
+    else run(id);
     const key = code ? down.get(code) : undefined;
     if (key && id && commands[id].group === "Resize") key.again = id;
     // `Ctrl+B ←` and its like go on repeating.
@@ -171,8 +173,9 @@ export function install(workspace: Workspace): () => void {
       }
       if (prefix) {
         end();
-        // What is typed at a password field is not the program's.
-        if ((event.target as Element).matches?.("input[type=password]")) return;
+        // Only where it would have been typed to the program: not from the list,
+        // nor at a password field.
+        if (!(event.target as Element).closest?.(".term")) return;
         return ui.panes.get(arrangement.focused.peek())?.send(Uint8Array.of(2));
       }
       return resolve(afterPrefix(event, mac), event.timeStamp, code);

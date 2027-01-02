@@ -6,7 +6,7 @@ import { options, render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commands, ui } from "../commands.ts";
-import { ListReplySchema, type PaneInfo } from "../gen/foo_pb.ts";
+import { Attached_Mode, ListReplySchema, type PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
 import { peek, setPrefs } from "../list.ts";
 import type { FooClient } from "../wire/client.ts";
@@ -397,4 +397,65 @@ it("ends a name being typed in a hidden list when its session is ended elsewhere
   event(0, { case: "sessionClosed", value: 2 });
   await settle();
   expect([ui.renaming.value, $(".sidebar"), toTerminal.mock.calls.at(-1)]).toEqual([undefined, null, [1]]);
+});
+
+/** Ctrl+B and `key`, where the keyboard is. */
+const tmux = (key: string) => {
+  press("b", { ctrlKey: true, code: "KeyB" });
+  press(key);
+};
+
+it("takes the prefix's keys on a row to be about that row, and closes nothing else", () => {
+  const { server } = page([[[1, 2], [4]], [[5]]]);
+  const closed = () => server.all("close").map((c) => c.pane);
+  // No tab, and no pane.
+  for (const key of ["host", "s5"]) {
+    focus(key);
+    tmux("x");
+    tmux("&");
+  }
+  focus("p2");
+  tmux("&");
+  focus("t4");
+  tmux("x");
+  expect(closed()).toEqual([]);
+  tmux("&");
+  focus("p2");
+  tmux("x");
+  expect(closed()).toEqual([4, 2]);
+  focus("s5");
+  tmux("$");
+  expect(document.activeElement!.closest("[data-key]")!.getAttribute("data-key")).toBe("s5");
+  press("Escape");
+  expect(at()).toBe("s5");
+  focus("t4");
+  tmux(",");
+  expect(document.activeElement!.closest("[data-key]")!.getAttribute("data-key")).toBe("t4");
+  press("Escape");
+  // On a row of another kind, the current one as anywhere.
+  focus("s5");
+  tmux(",");
+  expect(ui.renaming.value).toEqual({ tab: 1 });
+  press("Escape");
+  focus("p2");
+  tmux("$");
+  expect(document.activeElement!.closest("[data-key]")!.getAttribute("data-key")).toBe("s1");
+});
+
+it("sends the prefix twice only from a terminal", async () => {
+  const { server } = page([[[1]]]);
+  await settle();
+  act(() => server.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  await act(() => new Promise((done) => setTimeout(done)));
+  const sent = () => server.sent.flatMap((m) => ("input" in m ? [m.input] : [])).length;
+  focus("s1");
+  tmux("b");
+  press("b", { ctrlKey: true, code: "KeyB" });
+  press("b", { ctrlKey: true, code: "KeyB" });
+  expect(sent()).toBe(0);
+  const inside = $(".term").appendChild(document.createElement("textarea"));
+  act(() => inside.focus());
+  press("b", { ctrlKey: true, code: "KeyB" });
+  press("b", { ctrlKey: true, code: "KeyB" });
+  expect(sent()).toBe(1);
 });

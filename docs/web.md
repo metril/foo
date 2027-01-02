@@ -102,7 +102,7 @@ copy it. Browsers also restrict the clipboard there.
 - The keys are tmux's, after Ctrl+B: `%` and `"` split, arrows and `o` move
   between panes, `c` opens a tab, `x` closes a pane, `z` zooms, `?` lists them
   all, and `>` opens the pane's menu. A tmux window is a tab here. Ctrl+B twice
-  sends one to the program. Closing ends an idle shell only; anything else goes
+  in a terminal sends one to the program. Closing ends an idle shell only; anything else goes
   on running.
 - ⇧⌥N new session, ⇧⌥S to the session list and back, ⇧⌥P the password field.
   Installed as an app, Ctrl+Shift+N, T and W (⌘ on a Mac) also make a session,
@@ -114,6 +114,9 @@ copy it. Browsers also restrict the clipboard there.
   the session; F2 or a double-click renames; Alt and an arrow, or dragging,
   reorders. Ctrl+Shift+1 to 9 (⌘1 to 9 on a Mac, installed) shows a session by
   its place. With more than six, idle sessions fold into one row.
+- After Ctrl+B on a row of the list: `$` renames its session, `,` renames a tab
+  row, `&` closes it and `x` closes a pane row. On other rows `&` and `x` do
+  nothing; the other keys act on the shown session, as anywhere.
 - Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
 - Without WebGL 2, text after a flag emoji is drawn one cell to the left.
 - A page hidden for 10 s stops receiving output and catches up when shown. An

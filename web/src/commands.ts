@@ -192,6 +192,25 @@ export function giveBack(to: HTMLElement | null | undefined): void {
   toFocused();
 }
 
+/**
+ * One of the prefix's keys while `row` of the list has the keyboard: a session,
+ * a tab or a pane row is what its command is about, and `x` and `&` close
+ * nothing but the row. False if the command is as anywhere.
+ */
+export function atRow(id: CommandId, row: string): boolean {
+  const kind = row[0];
+  const of = Number(row.slice(1));
+  if (id === "closePane") {
+    if (kind === "p" && commands.closePane.enabled(of)) commands.closePane.run(of);
+  } else if (id === "closeTab") {
+    const tab = workspace.model.sessions.value.flatMap((s) => s.tabs).find((t) => t.tab === of);
+    if (kind === "t" && layouts()) void workspace.close(...panesOf(tab?.root));
+  } else if ((id === "renameSession" && kind === "s") || (id === "renameTab" && kind === "t")) {
+    if (layouts()) ui.renaming.value = { ...(kind === "s" ? { session: of } : { tab: of }), list: true, back: true };
+  } else return false;
+  return true;
+}
+
 // The table.
 
 type Def = Omit<Command, "id">;
