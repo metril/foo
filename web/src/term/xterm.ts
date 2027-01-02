@@ -199,6 +199,7 @@ export const createView: CreateView = (el, on) => {
     copy,
     write,
     restore: (bytes) => {
+      copy.restoring();
       reset();
       return write(bytes).then(() => copy.restored());
     },

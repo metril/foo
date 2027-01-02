@@ -391,6 +391,7 @@ describe("an erased screen", () => {
 
 describe("after a snapshot in place of the backlog", () => {
   const restore = async (t: Awaited<ReturnType<typeof made>>, text: string) => {
+    t.copy.restoring();
     t.copy.lost();
     t.term.reset();
     await t.write(text);
@@ -429,6 +430,49 @@ describe("after a snapshot in place of the backlog", () => {
       await restore(t, now);
       expect(t.copy.place.value?.at).toBe(t.copy.place.value?.of);
     }
+  });
+
+  it("keeps a selection only on the very text it had", async () => {
+    const log = (packages: number) =>
+      Array.from({ length: packages }, (_, p) => `package ${p}\r\nfetch\r\nunpack\r\nbuild\r\ntest\r\ninstall\r\ndone`).join("\r\n");
+    const wrong: unknown[] = [];
+    let kept = 0;
+    for (const select of ["v", "V"]) {
+      for (let up = 0; up < 20; up++) {
+        const t = await made(log(8), { scrollback: 200 });
+        t.copy.enter();
+        for (let i = 0; i < up + 6; i++) t.press("k");
+        t.press(select, "j", "j", "j", "j", "l");
+        const noted = t.term.getSelection();
+        await restore(t, log(9 + (up % 3)));
+        const now = t.term.getSelection();
+        if (now === noted) kept++;
+        else if (now) wrong.push([select, up, noted, now]);
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(kept).toBeGreaterThan(0);
+  });
+
+  it("leaves the reader's line on the screen row it had", async () => {
+    const t = await made(numbers(0, 40));
+    t.copy.enter();
+    t.press("g", "J", "J", "J", "J", "J", "j", "j", "j");
+    const before = t.screen();
+    await restore(t, numbers(0, 60));
+    expect(t.screen()).toEqual(before);
+    expect(t.here()).toBe(before[3]);
+  });
+
+  it("starts at the program's cursor when entered while it is written", async () => {
+    const t = await made("old");
+    t.copy.restoring();
+    t.copy.lost();
+    t.term.reset();
+    t.copy.enter();
+    await t.write(`${numbers(0, 40)}\r\nprompt$ \r\x1b[3C`);
+    t.copy.restored();
+    expect([t.copy.place.value?.at, t.here()]).toEqual([0, "mpt$ "]);
   });
 
   it("takes of two the one that stood as far from the end", async () => {

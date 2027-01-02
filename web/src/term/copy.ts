@@ -68,6 +68,8 @@ interface State {
   x: number;
   y: number;
   alternate: boolean;
+  /** Entered while the screen was being written anew: its cursor is not there yet. */
+  early: boolean;
 }
 
 /** What the mode does with Ctrl and no other key; the rest of those are the browser's. */
@@ -99,7 +101,9 @@ export class CopyMode {
   /** Each row's characters, until the buffer changes: a word or a long line asks many times. */
   private readonly rows = new Map<number, Row>();
   /** What was read before a reset. */
-  private sought?: { cursor: Passage; anchor?: Passage };
+  private sought?: { cursor: Passage; anchor?: Passage; selected: string };
+  /** Screens that are being written in place of this one. */
+  private writing = 0;
   /** Output has yet to be drawn. */
   private undrawn = false;
   private readonly cursor = document.createElement("div");
@@ -121,7 +125,7 @@ export class CopyMode {
       }),
       // xterm.js may bring its scrollbar up to date only as it draws.
       term.onRender(() => {
-        if (!this.state) return;
+        if (!this.state || this.writing) return;
         if (this.undrawn) this.scroll();
         this.undrawn = false;
         this.draw();
@@ -181,17 +185,23 @@ export class CopyMode {
 
   enter(): void {
     if (this.state) return;
+    this.start();
+    (this.term.element?.querySelector(".xterm-screen") ?? this.el).append(this.cursor);
+    this.cursor.hidden = this.writing > 0;
+    this.host.changed(true);
+    this.said.value = "Copy mode";
+    this.sync();
+  }
+
+  /** At the program's cursor. */
+  private start(): void {
     this.rows.clear();
     const { cursorX, cursorY, baseY, viewportY, type } = this.term.buffer.active;
     // Scrolled back by the mouse, what is on screen stays there.
     const y = Math.max(viewportY, Math.min(baseY + cursorY, viewportY + this.term.rows - 1));
     const p = this.lead({ x: Math.min(cursorX, this.term.cols - 1), y });
-    this.state = { lines: false, goal: p.x, x: p.x, y: y - viewportY, alternate: type === "alternate" };
+    this.state = { lines: false, goal: p.x, x: p.x, y: y - viewportY, alternate: type === "alternate", early: this.writing > 0 };
     this.state.cursor = this.hold(p);
-    (this.term.element?.querySelector(".xterm-screen") ?? this.el).append(this.cursor);
-    this.host.changed(true);
-    this.said.value = "Copy mode";
-    this.sync();
   }
 
   leave(): void {
@@ -212,21 +222,34 @@ export class CopyMode {
     });
   }
 
+  /** Another screen is to be written in this one's place, until `restored`: what is shown waits. */
+  restoring(): void {
+    this.writing++;
+  }
+
   /** The screen is to be reset: what was read is noted, to be looked for in what comes. */
   lost(): void {
     const state = this.state;
     if (!state) return;
     this.rows.clear();
     if (!this.sought && state.cursor && !state.alternate) {
-      this.sought = { cursor: this.passage(state.cursor), anchor: state.anchor && this.passage(state.anchor) };
+      this.sought = {
+        cursor: this.passage(state.cursor),
+        anchor: state.anchor && this.passage(state.anchor),
+        selected: this.term.getSelection(),
+      };
     }
     this.release(state.cursor);
     this.drop();
     state.cursor = undefined;
   }
 
-  /** What replaces the screen is there. Where the lines are not found: the oldest line. */
+  /**
+   * What replaces the screen is there. Where the lines are not found: the oldest
+   * line. The selection stays only on the very text it had.
+   */
   restored(): void {
+    if (--this.writing) return;
     const state = this.state;
     if (!state) return;
     this.rows.clear();
@@ -236,10 +259,18 @@ export class CopyMode {
     const [cursor, anchor] = found;
     this.release(state.cursor);
     this.drop();
+    if (state.early) {
+      this.start();
+      return this.sync();
+    }
     if (!cursor) state.y = 0;
     else if (anchor) state.anchor = this.hold(anchor);
     state.cursor = this.hold(cursor ?? { x: 0, y: 0 });
     this.sync();
+    if (state.anchor && this.term.getSelection() !== sought?.selected) {
+      this.drop();
+      this.term.clearSelection();
+    }
   }
 
   dispose(): void {
@@ -653,7 +684,7 @@ export class CopyMode {
   /** What was read where it was on screen, after output or a new size. */
   private sync(): void {
     const state = this.state;
-    if (!state) return;
+    if (!state || this.writing) return;
     const { type } = this.term.buffer.active;
     if (state.alternate !== (type === "alternate")) {
       // The program changed screens: the same place on the other.
@@ -693,7 +724,7 @@ export class CopyMode {
   /** The person scrolled: the cursor goes along to stay in sight. */
   private adopt(): void {
     const state = this.state;
-    if (!state) return;
+    if (!state || this.writing) return;
     const { viewportY, baseY } = this.term.buffer.active;
     const p = this.at();
     const y = clamp(p.y, viewportY, viewportY + this.term.rows - 1);

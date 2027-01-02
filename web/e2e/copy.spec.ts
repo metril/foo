@@ -500,6 +500,8 @@ test("a snapshot in place of the backlog leaves the reader on its own line", asy
   // Once the rows are drawn.
   await expect.poll(() => here(page)).toBe("41");
   const place = (await indicator(page).textContent())!;
+  const top = () => page.locator(".copy-cursor").evaluate((el) => (el as HTMLElement).style.top);
+  const row = await top();
   faults.endsWeb = true;
   await host.crash("web");
   await expect(page.locator(".sidebar.lost")).toBeVisible();
@@ -509,4 +511,6 @@ test("a snapshot in place of the backlog leaves the reader on its own line", asy
   await expect(page.locator(".sidebar:not(.lost)")).toBeVisible();
   await expect(indicator(page)).not.toHaveText(place);
   await expect.poll(() => here(page)).toBe("41");
+  // On the screen row it had.
+  expect(await top()).toBe(row);
 });
