@@ -5,7 +5,7 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { swallowQueries } from "./queries.ts";
-import { FOCUS_IN, FOCUS_OUT, isReport } from "./reports.ts";
+import { FOCUS_IN, FOCUS_OUT, isMouse, isReport } from "./reports.ts";
 import type { CreateView, TerminalView } from "./view.ts";
 import { useServerWidths } from "./widths.ts";
 
@@ -98,8 +98,14 @@ export const createView: CreateView = (el, on) => {
     },
     true,
   );
+  // Whether a pointer event is being handled: the wheel and an Alt click make
+  // arrow keys, which only this tells from typed ones.
+  const pointing = () => /^(wheel|mouse|pointer|touch)|gesture/.test(window.event?.type ?? "");
   term.onData((data) => {
-    if (!isReport(data)) on.input(encoder.encode(data));
+    if (isReport(data)) return;
+    const bytes = encoder.encode(data);
+    if (isMouse(data) || pointing()) on.report(bytes);
+    else on.input(bytes);
   });
   // xterm.js's own focus reports are dropped above, as it also makes them while
   // reading output; these are made when the focus really moves.
@@ -109,7 +115,7 @@ export const createView: CreateView = (el, on) => {
   };
   term.textarea!.addEventListener("focus", focus(true));
   term.textarea!.addEventListener("blur", focus(false));
-  term.onBinary((data) => on.input(Uint8Array.from(data, (c) => c.charCodeAt(0))));
+  term.onBinary((data) => on.report(Uint8Array.from(data, (c) => c.charCodeAt(0))));
 
   term.onWriteParsed(() => on.printed());
   term.onScroll(() => on.moved());

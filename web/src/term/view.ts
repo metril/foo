@@ -35,8 +35,10 @@ export interface TerminalView {
 }
 
 export interface ViewEvents {
-  /** Typed or pasted; never something the terminal says on its own. */
+  /** Typed or pasted by a person; never something the terminal says on its own. */
   input(bytes: Uint8Array): void;
+  /** What the terminal makes of the mouse, for a program that follows it. */
+  report(bytes: Uint8Array): void;
   resize(): void;
   /** Output was processed. */
   printed(): void;

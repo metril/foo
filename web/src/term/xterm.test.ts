@@ -20,11 +20,13 @@ function view() {
   const sent: string[] = [];
   const reports: [boolean, string | undefined][] = [];
   let focus = (_: boolean, __?: Uint8Array) => {};
+  const pointed: string[] = [];
   const calls = { printed: 0, moved: 0 };
   const made = createView(el, {
     printed: () => calls.printed++,
     moved: () => calls.moved++,
     input: (bytes) => sent.push(text.decode(bytes)),
+    report: (bytes) => pointed.push(text.decode(bytes)),
     resize: () => {},
     focus: (focused, report) => {
       reports.push([focused, report && text.decode(report)]);
@@ -34,7 +36,7 @@ function view() {
   views.push(made);
   const write = (data: string) => made.write(new TextEncoder().encode(data));
   const textarea = el.querySelector("textarea")!;
-  return { view: made, el, textarea, calls, sent, reports, write, onFocus: (f: typeof focus) => (focus = f) };
+  return { view: made, el, textarea, calls, sent, pointed, reports, write, onFocus: (f: typeof focus) => (focus = f) };
 }
 
 it("sends no report of its own while it reads output or a restore", async () => {
@@ -71,6 +73,33 @@ it("reports a real focus and blur, if the program asked", async () => {
   ]);
   // Only through `focus`, which knows whether this page is the one in use.
   expect(sent).toEqual([]);
+});
+
+it("keeps what it makes of the mouse apart from what was typed", () => {
+  let term!: Terminal & { _core: { coreService: { triggerBinaryEvent(data: string): void } } };
+  const open = Terminal.prototype.open;
+  vi.spyOn(Terminal.prototype, "open").mockImplementation(function (this: typeof term, el) {
+    term = this;
+    open.call(this, el);
+  });
+  const { sent, pointed } = view();
+  // Reports of the mouse by their own form, in each encoding.
+  term.input("\x1b[<35;3;4M", true);
+  term.input("\x1b[<0;30;4m", true);
+  term._core.coreService.triggerBinaryEvent("\x1b[M !!");
+  term.input("ls", true);
+  term.input("\x1b[A", true);
+  // The same bytes as an arrow key, made of the wheel or of an Alt click.
+  for (const type of ["wheel", "mouseup", "-xterm-gesturechange"]) {
+    vi.stubGlobal("event", { type });
+    term.input("\x1bOA", true);
+  }
+  // A paste is the person's, by whatever button.
+  vi.stubGlobal("event", { type: "paste" });
+  term.input("x", true);
+  vi.unstubAllGlobals();
+  expect(sent).toEqual(["ls", "\x1b[A", "x"]);
+  expect(pointed).toEqual(["\x1b[<35;3;4M", "\x1b[<0;30;4m", "\x1b[M !!", "\x1bOA", "\x1bOA", "\x1bOA"]);
 });
 
 function paste(textarea: Element, clipboard: string): Event {

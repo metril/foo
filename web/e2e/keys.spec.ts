@@ -150,6 +150,23 @@ test("what is typed right after a split or a close reaches the pane that gets th
   await expect(focused(page).locator(".xterm-rows")).toContainText("OLD-4");
 });
 
+test("the mouse over a pane whose program follows it never types into the next", async ({ page, host, faults }) => {
+  await slow(page);
+  const term = await shell(host, page, faults);
+  await term.enter("clear; printf '\\033[?1003h\\033[?1006h'; echo OPEN; cat > /dev/null");
+  await term.shows(/^OPEN/m);
+  const old = (await box(page, Number(await focused(page).getAttribute("data-pane"))));
+  await tmux(page, "Shift+Digit5");
+  await page.keyboard.type("cat > new\n");
+  for (let i = 0; i < 20; i++) {
+    await page.mouse.move(old.x + 20 + i * 9, old.y + 80);
+    await page.waitForTimeout(10);
+  }
+  await page.keyboard.type("done\n");
+  await expect.poll(() => written(host, "new")).toContain("done\n");
+  expect(written(host, "new")).toBe("done\n");
+});
+
 test("drags a gap and a header with the pointer", async ({ page, host, faults }) => {
   await shell(host, page, faults);
   const first = Number(await focused(page).getAttribute("data-pane"));

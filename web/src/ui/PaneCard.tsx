@@ -40,13 +40,13 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
   const [prompt, setPrompt] = useState<SecretPrompt>();
   /** What the terminal's events are for. */
   const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
-  /** Typed, pasted, or sent by a command. */
-  const input = (bytes: Uint8Array) => {
-    // The keyboard is on its way to another pane.
-    if (workspace.holds(pane, bytes)) return;
+  /** To this pane's own program. */
+  const own = (bytes: Uint8Array) => {
     live.prompt?.typed(bytes);
     live.stream?.input(bytes);
   };
+  /** Typed, pasted, or sent by a command: held while the keyboard is on its way to another pane. */
+  const input = (bytes: Uint8Array) => void (workspace.holds(pane, bytes) || own(bytes));
   // Counts what may have moved the cursor.
   const moves = useSignal(0);
   // Once unlisted, what was last listed, which no longer asks.
@@ -71,6 +71,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
       if (gone) return;
       view = terminals.createView(ref.current!, {
         input,
+        report: own,
         resize: () => {
           live.stream?.fit();
           moves.value++;

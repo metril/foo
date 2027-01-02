@@ -1109,6 +1109,14 @@ it("ignores a second close of a pane that is closing", async () => {
   expect(server.all("close").map((c) => c.pane)).toEqual([1, 1]);
 });
 
+it("never holds what the terminal reports, which is its own pane's", async () => {
+  const { type, sent, events } = await typedInto([[1]]);
+  after("%");
+  type(0, "l");
+  act(() => events[0]!.report(new TextEncoder().encode("\x1b[<35;3;4M")));
+  expect(sent()).toEqual([[1, "\x1b[<35;3;4M"]]);
+});
+
 it("drops held typing with the connection, and beyond 64 KiB, and says so", async () => {
   const { type, sent, link } = await typedInto([[1]]);
   after("%");
