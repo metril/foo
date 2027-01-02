@@ -28,6 +28,8 @@ describe("paneView", () => {
     ["a notification's text for an agent with none", { status: { agent: agent(WAITING, SEEN + 2), attention: bell(SEEN + 1, "t") } }, "needs", "asks", SEEN + 2, "t"],
     ["an agent working", { status: { program: "claude", agent: agent(WORKING, 7, "tests") } }, "working", "running", 7, "tests"],
     ["a command", { status: { program: "cargo", command: open } }, "working", "running", 5_000],
+    ["a script", { status: { program: "python3", command: open } }, "working", "running", 5_000],
+    ["a long script ended", { status: { program: "bash", command: ended(SEEN + 1, 10_100) } }, "done", "finished", SEEN + 1],
     ["a full-screen program", { status: { program: "cargo", command: open, fullScreen: true } }, "idle", ""],
     ["an interactive program", { status: { program: "psql", command: open } }, "idle", ""],
     ["an agent that does not report", { status: { program: "claude", command: open } }, "idle", ""],

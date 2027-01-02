@@ -23,8 +23,9 @@ const INTERACTIVE = new Set(
   [
     // Shells, as the server knows them.
     "sh bash zsh fish dash ksh mksh ash csh tcsh nu xonsh pwsh",
-    // Prompts of languages and databases.
-    "python ipython node deno bun irb pry ghci lua julia r scala erl iex clojure",
+    // Prompts of languages and databases. Not python, node and the like, which
+    // mostly run scripts.
+    "ipython irb pry ghci r erl iex",
     "psql mysql mariadb sqlite3 redis-cli mongosh",
     // Elsewhere, and what holds other programs.
     "ssh mosh mosh-client telnet tmux screen zellij",
@@ -49,7 +50,7 @@ export function programIcon(name: string, title: string): IconName {
 export const isAgent = (program: string) => AGENTS.has(program);
 
 export function isInteractive(program: string): boolean {
-  // "tmux: client" is how tmux names itself, and "python3.12" is python.
+  // "tmux: client" is how tmux names itself, and "ipython3" is ipython.
   const name = program.toLowerCase().split(":")[0]!;
   return INTERACTIVE.has(name) || INTERACTIVE.has(name.replace(/[\d.]+$/, ""));
 }
