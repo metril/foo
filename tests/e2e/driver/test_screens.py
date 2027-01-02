@@ -9,7 +9,8 @@ from harness import SERVERS, assert_consecutive, counter, numbers
 def test_reattach(setup, server):
     host, client, pane = setup.pane(server)
     pane.line("export KEPT=abc123; cd /tmp; printf '\\033[1;31mred\\033[0m\\n'; seq 1 100; echo shell=$$")
-    pane.wait("^shell=\\d+$")
+    # And the prompt, or the terminal shows what is typed once before it too.
+    pane.wait("^shell=\\d+\\n.*[$%#>]$")
     pane.send("echo half-typed")
     pane.wait("echo half-typed$")
     before, history = pane.dump(), pane.text(history=True)
