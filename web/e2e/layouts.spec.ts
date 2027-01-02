@@ -3,7 +3,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 import type { Page } from "@playwright/test";
 import { ClientMessageSchema } from "../src/gen/foo_pb.ts";
 import { CONTROL, FrameReader } from "../src/wire/frames.ts";
-import { expect, logIn, shell, test } from "./fixture.ts";
+import { expect, shell, test } from "./fixture.ts";
 
 const shown = (page: Page) => page.locator(".slot:not([hidden]) .pane");
 const rows = (page: Page, pane: number) => page.locator(`.pane[data-pane="${pane}"] .xterm-rows`);
@@ -44,21 +44,6 @@ test("a split and a tab by another client", async ({ host, page, faults }) => {
   await page.reload();
   await expect(shown(page)).toHaveCount(2);
   await expect(page.locator(`.pane[data-pane="${below}"]`)).toHaveClass("pane focused");
-});
-
-test("a pane whose WebGL context is lost still shows its text", async ({ host, page, faults, browserName }) => {
-  test.skip(browserName !== "chromium", "the other headless browsers have no WebGL");
-  await page.addInitScript(() => sessionStorage.setItem("test.webgl", "1"));
-  await host.session();
-  await logIn(page, faults, await host.web());
-  const canvas = page.locator(".slot:not([hidden]) .xterm-screen canvas");
-  await expect(canvas.first()).toBeAttached();
-  await canvas.evaluateAll((all: HTMLCanvasElement[]) => {
-    for (const one of all) one.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
-  });
-  await page.locator(".slot:not([hidden]) .xterm-screen").click();
-  await page.keyboard.type("echo STILL-$((3+3))\n");
-  await expect(page.locator(".slot:not([hidden]) .xterm-rows")).toContainText("STILL-6");
 });
 
 /** As if the page's window had the focus, or not: headless ones all think they have. */

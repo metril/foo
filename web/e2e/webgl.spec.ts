@@ -1,4 +1,5 @@
-// WebGL contexts, of which a browser gives a page only so many.
+// WebGL contexts, of which a browser gives a page only so many. Chromium alone
+// runs these: the other headless browsers have no WebGL.
 import type { Page } from "@playwright/test";
 import { expect, logIn, test } from "./fixture.ts";
 
@@ -10,8 +11,7 @@ const draws = (page: Page) =>
     ),
   );
 
-test("the visible pane draws with WebGL, however many came before", async ({ host, page, faults, browserName }) => {
-  test.skip(browserName !== "chromium", "the other headless browsers have no WebGL");
+test("the visible pane draws with WebGL, however many came before", async ({ host, page, faults }) => {
   test.setTimeout(120_000);
   await page.addInitScript(() => sessionStorage.setItem("test.webgl", "1"));
   const crowded: string[] = [];
@@ -58,4 +58,18 @@ test("the visible pane draws with WebGL, however many came before", async ({ hos
     return times.sort((a, b) => a - b);
   });
   console.log(`back to a recent pane, two frames: median ${cost[10]!.toFixed(1)} ms, worst ${cost[19]!.toFixed(1)} ms`);
+});
+
+test("a pane whose WebGL context is lost still shows its text", async ({ host, page, faults }) => {
+  await page.addInitScript(() => sessionStorage.setItem("test.webgl", "1"));
+  await host.session();
+  await logIn(page, faults, await host.web());
+  const canvas = page.locator(".slot:not([hidden]) .xterm-screen canvas");
+  await expect(canvas.first()).toBeAttached();
+  await canvas.evaluateAll((all: HTMLCanvasElement[]) => {
+    for (const one of all) one.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+  });
+  await page.locator(".slot:not([hidden]) .xterm-screen").click();
+  await page.keyboard.type("echo STILL-$((3+3))\n");
+  await expect(page.locator(".slot:not([hidden]) .xterm-rows")).toContainText("STILL-6");
 });

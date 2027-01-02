@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from ci_gate import MAC_JOBS, failures, mac_changed  # noqa: E402
+from ci_gate import MAC_JOBS, WORKFLOW, e2e_faults, failures, mac_changed  # noqa: E402
 
 SCRIPT = Path(__file__).with_name("ci_gate.py")
 JOBS = (*MAC_JOBS, "server-test", "web-e2e")
@@ -102,3 +102,27 @@ def test_what_decides_whether_the_mac_jobs_run(tmp_path):
         assert mac("pull_request", base) == "mac=true", base
     git("update-ref", "-d", "refs/remotes/origin/main")
     assert mac("push", second) == "mac=true"
+
+
+CI = Path(WORKFLOW).read_text(encoding="utf-8")
+
+
+def test_the_workflow_runs_every_browser_test():
+    assert e2e_faults(CI) == []
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        # Named specs, of which a new one would not be one.
+        ('--shard="$SHARD/$OF"', '"$SUITE.spec"'),
+        ('--shard="$SHARD/$OF"', '--shard="$SHARD/$OF" login.spec'),
+        ("shard: [1, 2, 3]", "shard: [1, 2]"),
+        ("of: [3]", "of: [4]"),
+        ("project: [chromium, firefox, webkit]", "project: [firefox, webkit]"),
+        ("- project: budgets", "- project: chromium"),
+    ],
+)
+def test_a_workflow_that_could_leave_a_test_out_fails(old, new):
+    assert CI.count(old) == 1
+    assert e2e_faults(CI.replace(old, new))
