@@ -605,6 +605,33 @@ it("takes the whole of a composition that began after the prefix", async () => {
   box.remove();
 });
 
+it("clears a composition only at its end, and takes the next one as the person's own", async () => {
+  const { workspace } = await arranged([[1, 2]]);
+  const box = document.body.appendChild(document.createElement("textarea"));
+  const ime = (type: string, data = "", isComposing = true) => {
+    let reached = false;
+    const hear = () => (reached = true);
+    box.addEventListener(type, hear);
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperties(event, { data: { value: data }, isComposing: { value: isComposing } });
+    act(() => void box.dispatchEvent(event));
+    box.removeEventListener(type, hear);
+    return !reached;
+  };
+  prefix();
+  press("Process", { code: "KeyZ", isComposing: true }, box);
+  box.value = "z";
+  expect([ime("compositionstart"), ime("input", "z"), box.value]).toEqual([true, true, "z"]);
+  expect(workspace.arrangement.zoomed.value).toBe(1);
+  // It was dropped with no end: two more words come through whole.
+  for (const word of ["ni", "go"]) {
+    press("Process", { code: "KeyN", isComposing: true }, box);
+    box.value = word;
+    expect([ime("compositionstart"), ime("input", word), ime("compositionend", word), box.value]).toEqual([false, false, false, word]);
+  }
+  box.remove();
+});
+
 it("takes no key while a dialog, a menu or a name field has the keyboard", async () => {
   const { server } = await arranged([[1]]);
   after("?");

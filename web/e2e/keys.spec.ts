@@ -109,7 +109,14 @@ test("an input method's letter after the prefix is the command, and no more of i
   await key("keyUp", "z", 90);
   await cdp.send("Input.insertText", { text: "zz" });
   await expect(page.locator(".pane.focused textarea")).toHaveValue("");
-  expect(await got(host, page)).toBe("done\n");
+  // Words composed after it are the person's own.
+  for (const word of ["日本", "語"]) {
+    await key("rawKeyDown", "Process", 229);
+    await compose("a");
+    await key("keyUp", "a", 65);
+    await cdp.send("Input.insertText", { text: word });
+  }
+  expect(await got(host, page)).toBe("日本語done\n");
 });
 
 test("the prefix twice gives the program one Ctrl+B", async ({ page, host, faults }) => {

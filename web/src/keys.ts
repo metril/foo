@@ -184,6 +184,12 @@ export function install(workspace: Workspace): () => void {
 
   const follows = (event: Event) => {
     const mode = ui.moving.peek();
+    // With nothing of the page's waiting, a composition that begins is the
+    // person's own, whether or not the one before it was seen to end.
+    if (event.type === "compositionstart" && !ui.prefix.peek() && !mode && !tail) {
+      composing = eating = false;
+      return;
+    }
     if (!eating && !composing && !tail && !mode && !ui.prefix.peek()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -193,7 +199,8 @@ export function install(workspace: Workspace): () => void {
     // Its first character is the key. The rest of it goes nowhere.
     if (ui.prefix.peek() && composing && done && data) typed(data[0]!, event.timeStamp);
     // What a composition left in a terminal's textarea is not typed after all.
-    if (done && event.target instanceof HTMLTextAreaElement) event.target.value = "";
+    // Only at its end: cleared during it, Chromium drops it without one.
+    if (done && (ended || !isComposing) && event.target instanceof HTMLTextAreaElement) event.target.value = "";
     // Over, or text that was never a composition. Firefox sends an `input` after the end.
     if (composing && (ended || (event.type === "input" && !isComposing))) {
       composing = false;
