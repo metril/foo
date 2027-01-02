@@ -95,7 +95,7 @@ const indent = (level: number) => ({ paddingLeft: `${12 + 18 * (level - 2)}px` }
 
 export function Row({ workspace, of, kind, id, view, level, stop, bar, current, expanded, line, drop, renaming, same, back }: RowProps) {
   const now = view.value;
-  /** How wide a bar's entry was as a row, which its name field is then too. */
+  /** How wide a bar's entry was as a row, which its name field is then too, at least. */
   const wide = useRef<number>(undefined);
   if (!renaming) wide.current = undefined;
   else if (bar) wide.current ??= document.querySelector(`.bar [data-key="${of}"]`)?.getBoundingClientRect().width;
@@ -104,7 +104,7 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
   if (renaming) {
     const origin = ui.renaming.peek();
     return (
-      <div class={`row naming ${now.state}`} data-key={of} data-level={level} role="none" style={bar ? { width: `${wide.current}px` } : indent(level)}>
+      <div class={`row naming ${now.state}`} data-key={of} data-level={level} role="none" style={bar ? { minWidth: `${wide.current}px` } : indent(level)}>
         <Icon name={now.icon} />
         <Rename
           label={kind === "tab" ? "Tab name" : "Session name"}
@@ -341,7 +341,11 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       if (other) reorder(key, other.dataset.key!, event.key === on);
     } else if (event.key === on) go(all[here + 1]);
     else if (event.key === back) go(all[here - 1]);
-    else if (event.key === "Home") go(all[0]);
+    else if (event.key === "Home") {
+      // The host stays in sight as it is, wherever the list is scrolled to.
+      nav.current!.querySelector(".rows, .strip")!.scrollTop = 0;
+      go(all[0]);
+    }
     else if (event.key === "End") go(all.at(-1));
     else if (!bar && event.key === "ArrowRight") {
       const expanded = row.getAttribute("aria-expanded");

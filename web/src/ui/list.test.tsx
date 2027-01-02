@@ -706,3 +706,11 @@ for (const [what, answer] of [["another client ends it", "Cancel"], ["its progra
     expect(at()).toBe(tabStops()[0]);
   });
 }
+
+it("scrolls a scrolled list to its top on Home", () => {
+  page(nine, { names: named });
+  focus("s1");
+  $(".rows").scrollTop = 200;
+  press("Home");
+  expect([at(), $(".rows").scrollTop]).toEqual(["host", 0]);
+});

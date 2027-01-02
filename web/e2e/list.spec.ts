@@ -215,7 +215,7 @@ test("shows renaming, and shells that read the same, on a side and on a bar", as
   await logIn(page, faults, await host.web());
   for (const side of ["left", "top"] as const) {
     await choose(page, { side });
-    await expect(rows(page).locator(".folder")).toHaveText([...FOLDERS, "home"]);
+    await expect(rows(page).locator(".folder")).toHaveText([...FOLDERS, "~"]);
     await sound(page, side);
     const shot = async (what: string) => {
       for (const scheme of ["dark", "light"] as const) {
@@ -224,15 +224,45 @@ test("shows renaming, and shells that read the same, on a side and on a bar", as
       }
     };
     await shot(`same-${side}`);
-    const next = await rows(page).nth(1).boundingBox();
+    const first = (await rows(page).first().locator(".name").boundingBox())!;
     await page.keyboard.press("Shift+Alt+S");
     await page.keyboard.press("F2");
     await expect(page.locator(".sidebar input.rename")).toBeFocused();
-    // Nothing beside it moves.
-    expect(await rows(page).first().boundingBox()).toEqual(next);
+    /** Of the field: the room after the icon, where its text begins, and whether it holds 12 characters. */
+    const field = await page.locator(".sidebar input.rename").evaluate((input) => {
+      const style = getComputedStyle(input);
+      const box = input.getBoundingClientRect();
+      const ch = input.parentElement!.appendChild(document.createElement("span"));
+      ch.style.cssText = `position:absolute;width:12ch;font:${style.font}`;
+      const wide = ch.getBoundingClientRect().width;
+      ch.remove();
+      return {
+        room: box.x - input.previousElementSibling!.getBoundingClientRect().right,
+        text: box.x + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft),
+        holds: box.width >= wide,
+      };
+    });
+    expect(field.room).toBeGreaterThanOrEqual(2);
+    // Where the name's was.
+    expect(Math.abs(field.text - first.x)).toBeLessThan(1);
+    expect(field.holds).toBe(true);
     await shot(side === "left" ? "rename" : `rename-${side}`);
     await page.keyboard.press("Escape");
   }
+  // On the bar, nothing beside an entry wide enough for the field moves as it
+  // is renamed, nor beside any whose folder changes.
+  const after = await rows(page).nth(3).boundingBox();
+  await rows(page).nth(2).focus();
+  await page.keyboard.press("F2");
+  await expect(page.locator(".sidebar input.rename")).toBeFocused();
+  expect(await rows(page).nth(2).boundingBox()).toEqual(after);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  const next = await rows(page).nth(1).boundingBox();
+  await page.locator(".pane.focused textarea").focus();
+  await page.keyboard.type("cd ../a-folder*\n");
+  await expect(rows(page).first().locator(".folder")).toHaveText(FOLDERS[2]!);
+  expect(await rows(page).nth(1).boundingBox()).toEqual(next);
 });
 
 /** Safari moves a row by taking it out, which loses it the keyboard. */
@@ -363,9 +393,11 @@ test("takes a press that is down when a double-click's time ends", async ({ page
   await row(1).click();
   const box = (await row(3).boundingBox())!;
   await page.mouse.move(box.x + 40, box.y + box.height / 2);
-  await page.waitForTimeout(400);
-  await page.mouse.down();
+  // Down before the 500 ms of that click are up and let go after, with room for
+  // a slow machine on either side.
   await page.waitForTimeout(200);
+  await page.mouse.down();
+  await page.waitForTimeout(500);
   await page.mouse.up();
   await expect(row(3)).toHaveAttribute("aria-current", "true");
 });
