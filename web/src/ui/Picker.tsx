@@ -174,7 +174,7 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
       class="picker"
       ref={ref}
       aria-label={title}
-      onClose={close}
+      onClose={() => ref.current && close()}
       // A press on the backdrop, which is no part of what is in it, closes it
       // at its click: gone any sooner, the release would reach what is below.
       onPointerDown={(event) => {

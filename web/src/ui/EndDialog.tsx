@@ -40,7 +40,7 @@ function Question({ workspace, session, name, several, why }: {
     close();
   };
   return (
-    <dialog class="card" ref={ref} onClose={close} aria-labelledby="end-question">
+    <dialog class="card" ref={ref} onClose={() => ref.current && close()} aria-labelledby="end-question">
       <p id="end-question">
         {`End ${name}? ${why || `The ${several ? "programs" : "program"} in it will be closed.`}`}
       </p>

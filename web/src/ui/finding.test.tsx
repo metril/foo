@@ -521,3 +521,26 @@ it("lets a list brought up go although a press in it is never reported as releas
   expect($(".sidebar")).toBeNull();
   out.remove();
 });
+
+it("is not shut by the close of the dialog before it, which the browser sends late", async () => {
+  page(three, names);
+  const open = (kind: "picker" | "sessions" | "keys" | "end") =>
+    act(() => {
+      ui.dialog.value =
+        kind === "keys" ? { kind } : kind === "end" ? { kind, session: 1, name: "web", several: false, why: "" } : { kind: "picker", sessions: kind === "sessions" };
+    });
+  const lateClose = (dialog: Element) => act(() => void dialog.dispatchEvent(new Event("close")));
+  for (const other of ["picker", "sessions", "keys", "end"] as const) {
+    for (const [first, next] of [["picker", other], [other, "picker"]] as const) {
+      open(first);
+      const old = $("dialog");
+      act(() => void (ui.dialog.value = undefined));
+      open(next);
+      lateClose(old);
+      expect([first, next, ui.dialog.value?.kind]).toEqual([first, next, next === "sessions" ? "picker" : next]);
+      // The browser's own close of the one that is there still closes it.
+      lateClose($("dialog"));
+      expect(ui.dialog.value).toBeUndefined();
+    }
+  }
+});

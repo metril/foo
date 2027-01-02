@@ -224,7 +224,7 @@ export function Keys({ workspace }: { workspace: Workspace }) {
     <dialog
       class="card keys"
       ref={ref}
-      onClose={close}
+      onClose={() => ref.current && close()}
       aria-labelledby="keys-title"
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
