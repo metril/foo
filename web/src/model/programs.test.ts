@@ -17,10 +17,11 @@ it("knows the programs that wait for a person", () => {
 });
 
 it("reads a program's name one way", () => {
-  const names = ["Python3.12", "node-MainThread", "tmux: client", "ansible-playboo", "bash-5.2", "lua5.4", "sqlite3", "ipython3", "R", ""];
+  const names = ["Python3.12", "node-MainThread", "tmux: client", "ansible-playboo", "bash-5.2", "lua5.4", "sqlite3", "R", "2.1.34", ""];
   expect(names.map(programName)).toEqual(
-    ["python", "node", "tmux", "ansible-playbook", "bash", "lua", "sqlite3", "ipython3", "r", ""],
+    ["Python", "node", "tmux", "ansible-playbook", "bash", "lua", "sqlite3", "R", "2.1.34", ""],
   );
+  expect([isInteractive("R"), isAgent("Claude"), programIcon("Vim", "")]).toEqual([true, true, "editor"]);
   expect(isInteractive("ipython3")).toBe(true);
   expect(programIcon("ansible-playboo", "")).toBe("deploy");
 });

@@ -10,6 +10,8 @@ const pane = (init: Init = {}) => create(PaneInfoSchema, { pane: 1, name: "shell
 const status = (s: object, init: Init = {}) => pane({ ...init, status: s } as Init);
 
 const SEEN = 100_000;
+/** What was looked at: whatever differs from it is news, earlier or later. */
+const LOOK = { attention: SEEN, agent: SEEN, ended: SEEN, command: 0 };
 const agent = (state: Agent_State, atMs: number, text = "") => ({ state, atMs: BigInt(atMs), text });
 const open = { startedMs: 5_000n };
 const ended = (endedMs: number, ran: number, exit = 0) => ({ startedMs: BigInt(endedMs - ran), endedMs: BigInt(endedMs), exit });
@@ -21,6 +23,8 @@ describe("paneView", () => {
     ["nothing known", {}, "idle", ""],
     ["a password", { asksSecret: true }, "needs", "asks"],
     ["a password and a bell: no time", { asksSecret: true, status: { attention: bell(SEEN + 1, "t") } }, "needs", "asks"],
+    ["a bell earlier than the one looked at", { status: { attention: bell(SEEN - 1) } }, "needs", "asks", SEEN - 1],
+    ["another command ended at the same time", { status: { command: { ...ended(SEEN, 10_100), number: 2 } } }, "done", "finished", SEEN],
     ["an agent waiting", { status: { agent: agent(WAITING, SEEN + 1, "ok?") } }, "needs", "asks", SEEN + 1, "ok?"],
     ["an agent waiting, looked at", { status: { program: "claude", command: open, agent: agent(WAITING, SEEN) } }, "idle", ""],
     ["a notification", { status: { attention: bell(SEEN + 1, "a: b") } }, "needs", "asks", SEEN + 1, "a: b"],
@@ -44,12 +48,12 @@ describe("paneView", () => {
     ["an agent done, its command open", { status: { program: "node", command: open, agent: agent(DONE, SEEN + 1) } }, "done", "finished", SEEN + 1],
     ["an agent waiting and looked at, its command open", { status: { program: "node", command: open, agent: agent(WAITING, SEEN) } }, "idle", ""],
   ])("%s", (_, init, state, words, since, text) => {
-    const view = paneView(pane(init), SEEN, "ann");
+    const view = paneView(pane(init), LOOK, "ann");
     expect([view.state, view.words, view.since, view.text]).toEqual([state, words, since, text]);
   });
 
   it("names a pane", () => {
-    const name = (s: object, title = "") => paneView(status(s, { title }), 0, "ann").name;
+    const name = (s: object, title = "") => paneView(status(s, { title }), undefined, "ann").name;
     expect(name({ agentName: "review", titleByProgram: true, program: "claude" }, "t")).toBe("review");
     expect(name({ titleByProgram: true, program: "make" }, "building")).toBe("building");
     expect(name({ program: "claude" }, "fixing")).toBe("fixing");
@@ -60,19 +64,19 @@ describe("paneView", () => {
   });
 
   it("shows and judges a program by one name", () => {
-    const view = (program: string, title = "") => paneView(status({ program, command: open }, { title }), 0, "ann");
+    const view = (program: string, title = "") => paneView(status({ program, command: open }, { title }), undefined, "ann");
     expect(view("node-MainThread")).toMatchObject({ program: "node", name: "node", icon: "script" });
     expect(view("claude-MainThread", "fixing")).toMatchObject({ program: "claude", name: "fixing", state: "idle" });
-    expect(view("Vim")).toMatchObject({ program: "vim", state: "idle", icon: "editor" });
+    expect(view("Vim")).toMatchObject({ program: "Vim", name: "Vim", state: "idle", icon: "editor" });
   });
 
   it("says the program, folder and icon", () => {
-    const view = paneView(status({ program: "vim" }, { title: "claude" }), 0, "ann");
+    const view = paneView(status({ program: "vim" }, { title: "claude" }), undefined, "ann");
     expect([view.program, view.folder, view.icon]).toEqual(["vim", "~/api", "editor"]);
   });
 
   it("is as in step 1 without a status", () => {
-    const view = paneView(pane({ title: "notes.md - VIM" }), 0, "ann");
+    const view = paneView(pane({ title: "notes.md - VIM" }), undefined, "ann");
     expect([view.name, view.program, view.icon, view.state]).toEqual(["notes.md - VIM", "", "editor", "idle"]);
   });
 });
@@ -93,18 +97,24 @@ describe("sessionView", () => {
     return (id: number) => map.get(id);
   };
   const program = (id: number, program: string, more = {}): Init => ({ pane: id, status: { program, ...more } });
-  const never = () => 0;
+  const never = () => undefined;
 
   it("shows the most urgent pane, in the session's words", () => {
     const map = panes(program(1, "vim"), program(2, "cargo", { command: open }), program(3, "zsh", { attention: bell(1) }));
     expect(sessionView(session(), map, never, "ann")).toMatchObject({ pane: 3, state: "needs", words: "needs you", name: "zsh" });
-    expect(sessionView(session(), map, () => 1, "ann")).toMatchObject({ pane: 2, words: "working" });
+    expect(sessionView(session(), map, () => ({ attention: 1 }), "ann")).toMatchObject({ pane: 2, words: "working" });
   });
 
   it("else the focused one, else the first", () => {
     const map = panes(program(1, "vim"), program(2, "zsh"), program(3, "less"));
     expect(sessionView(session("api"), map, never, "ann")).toMatchObject({ pane: 1, words: "", name: "api" });
     expect(sessionView(session(), map, never, "ann", 3)).toMatchObject({ pane: 3, name: "less" });
+  });
+
+  it("puts a password prompt above what else needs a person", () => {
+    const map = new Map([pane(program(1, "zsh", { attention: bell(1) })), pane({ pane: 2, asksSecret: true }), pane({ pane: 3, asksSecret: true })].map((p) => [p.pane, p]));
+    const shown = (focused?: number) => sessionView(session(), (id) => map.get(id), never, "ann", focused)!.pane;
+    expect([shown(), shown(1), shown(3)]).toEqual([2, 2, 3]);
   });
 
   it("shows a tab by its typed name, else its pane's", () => {

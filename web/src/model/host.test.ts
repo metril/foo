@@ -107,6 +107,8 @@ describe("version 3", () => {
   it("gives each pane a signal of its own", () => {
     const model = host();
     const early = model.pane(2);
+    effect(() => void early.value);
+    effect(() => void model.pane(1).value);
     expect(early.value).toBeUndefined();
     listed(model, [1]);
     tell(model, 2, { case: "created", value: info(2) });
@@ -122,7 +124,7 @@ describe("version 3", () => {
     const model = host();
     const ids60 = Array.from({ length: 60 }, (_, i) => i + 1);
     listed(model, ids60);
-    const seen = new Seen({ key: signal(""), panes: model.panes, listedAt: model.listedAt });
+    const seen = new Seen({ key: signal(""), panes: model.panes });
     let computed_ = 0;
     const drawn = vi.fn();
     const stops = model.sessions.value.map((s) => {
@@ -136,7 +138,7 @@ describe("version 3", () => {
       return [computed_, drawn.mock.calls.length];
     };
     expect(count(() => tell(model, 7, { case: "status", value: { attention: { atMs: 5n } } }))).toEqual([1, 1]);
-    expect(count(() => seen.look(7, 5))).toEqual([1, 1]);
+    expect(count(() => seen.look(7))).toEqual([1, 1]);
     // Nothing that shows has changed.
     expect(count(() => tell(model, 7, { case: "asksSecret", value: false }))).toEqual([0, 0]);
     expect(count(() => tell(model, 7, { case: "status", value: { fullScreen: true } }))).toEqual([1, 0]);
@@ -148,7 +150,7 @@ describe("version 3", () => {
     listed(model, []);
     tell(model, 1, { case: "created", value: { ...info(1), name: "vim" } });
     model.listed(reply({ panes: [...model.panes.value.values(), { ...info(2), name: "build" }] }), "abc", 3);
-    expect([1, 2].map((id) => paneView(model.pane(id).value!, 0, "ann").name)).toEqual(["shell", "shell"]);
+    expect([1, 2].map((id) => paneView(model.pane(id).value!, undefined, "ann").name)).toEqual(["shell", "shell"]);
   });
 
   it("waits for the list before it takes events", () => {
@@ -169,10 +171,11 @@ describe("version 3", () => {
     const model = host();
     listed(model, [1, 2]);
     const one = model.pane(1);
+    effect(() => void one.value);
     tell(model, 0, { case: "order", value: { sessions: [2, 1] } });
     model.clear();
     expect([model.sessions.value, model.panes.value.size, one.value]).toEqual([[], 0, undefined]);
-    expect([model.layouts.value, model.key.value, model.listedAt.value]).toEqual([false, "", undefined]);
+    expect([model.layouts.value, model.key.value]).toEqual([false, ""]);
     tell(model, 3, { case: "created", value: info(3) });
     expect(model.panes.value.size).toBe(0);
     listed(model, [1, 2]);
@@ -192,25 +195,30 @@ describe("version 3", () => {
     expect(model.panes.value.get(2)).toBe(panes.get(2));
   });
 
-  it("takes nothing listed to be later than the host's clock", () => {
+  it("says where a pane is as its session does", () => {
     const model = host();
-    const status = { attention: { atMs: 5_000n }, command: { startedMs: 4_000n, endedMs: 20_000n } };
-    const list = (nowMs: bigint) => model.listed(reply({ panes: [{ ...info(1), status }], nowMs }), "abc", 3);
-    const held = () => model.panes.value.get(1)!.status!;
-    const times = () => [held().attention!.atMs, held().command!.startedMs, held().command!.endedMs];
-    list(1_000n);
-    // The command ran as long as it did.
-    expect(times()).toEqual([1_000n, -15_000n, 1_000n]);
-    expect(model.listedAt.value).toEqual({ now: 1_000 });
-    // Listed again, and told again: it does not come back as news.
-    list(2_000n);
-    expect(times()).toEqual([1_000n, -15_000n, 1_000n]);
-    tell(model, 1, { case: "status", value: { ...status, program: "vim" } });
-    expect(times()).toEqual([1_000n, -15_000n, 1_000n]);
-    expect(model.clock()).toBeLessThan(5_000);
-    // Back once more.
-    list(500n);
-    expect(held().attention!.atMs).toBe(500n);
+    listed(model, [1, 2]);
+    const where = () => [...model.panes.value.values()].map((p) => [p.pane, p.session, p.tab]);
+    tell(model, 0, { case: "session", value: { session: 9, tabs: [{ tab: 8, root: leaf(1) }, { tab: 7, root: leaf(3) }] } });
+    expect(where()[0]).toEqual([1, 9, 8]);
+    expect(model.pane(1).value!.session).toBe(9);
+    // Created after its session was told, by what may be an older word.
+    tell(model, 3, { case: "created", value: { ...info(3), session: 3, tab: 3 } });
+    expect(where()[2]).toEqual([3, 9, 7]);
+  });
+
+  it("drops the signals of panes a List leaves out, unless something reads them", () => {
+    const model = host();
+    listed(model, [1, 2]);
+    const [read, unread] = [model.pane(1), model.pane(2)];
+    const drawn: (number | undefined)[] = [];
+    const stop = effect(() => void drawn.push(read.value?.pane));
+    listed(model, []);
+    expect(model.pane(1)).toBe(read);
+    expect(model.pane(2)).not.toBe(unread);
+    listed(model, [1]);
+    expect(drawn).toEqual([1, undefined, 1]);
+    stop();
   });
 
   it("tells the host's time whatever the local clock says", () => {
@@ -221,11 +229,9 @@ describe("version 3", () => {
     listed(model, [1], undefined, 1_000_000n);
     local += 2_000;
     expect(model.clock()).toBe(1_002_000);
-    // The list was longer on its way than this: the host is at least here.
-    tell(model, 1, { case: "status", value: { attention: { atMs: 1_002_100n } } });
-    expect(model.clock()).toBe(1_002_100);
-    tell(model, 1, { case: "status", value: { command: { startedMs: 1n } } });
-    expect(model.clock()).toBe(1_002_100);
+    // What a status says of the time does not move the clock.
+    tell(model, 1, { case: "status", value: { attention: { atMs: 9_000_000n } } });
+    expect(model.clock()).toBe(1_002_000);
   });
 });
 

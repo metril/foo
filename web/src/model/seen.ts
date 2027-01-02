@@ -1,29 +1,48 @@
-// When each pane was last looked at, in the host's time. Saved under the host's
-// key, and shared between the windows of this browser by its storage event.
-import { batch, effect, type ReadonlySignal, type Signal, signal, untracked } from "@preact/signals";
+// What was looked at in each pane: the very times the host gave, never when the
+// look was, so that no clock matters. Saved under the host's key, and shared
+// between the windows of this browser by its storage event.
+import { batch, effect, untracked } from "@preact/signals";
+import type { PaneStatus } from "../gen/foo_pb.ts";
 import type { HostModel } from "./host.ts";
+import { PerPane } from "./perPane.ts";
 
 const PREFIX = "foo.seen.";
 /** As many as a host has panes. */
 const MOST = 256;
 
-type Times = ReadonlyMap<number, number>;
-
-function read(key: string): Times {
-  try {
-    const saved = JSON.parse(localStorage.getItem(PREFIX + key) ?? "{}") as Record<string, unknown>;
-    return new Map(Object.entries(saved ?? {}).flatMap(([pane, ms]) => (typeof ms === "number" ? [[Number(pane), ms]] : [])));
-  } catch {
-    // Spoilt, or storage refuses.
-    return new Map();
-  }
+/** Of a pane's status, what has been seen. What differs from it is news. */
+export interface Look {
+  attention?: number;
+  agent?: number;
+  ended?: number;
+  /** The number of the command that ended then. */
+  command?: number;
 }
 
-/** The later of the two times of each pane. */
-function merged(a: Times, b: Times): Map<number, number> {
-  const all = new Map(a);
-  for (const [pane, ms] of b) all.set(pane, Math.max(ms, all.get(pane) ?? 0));
-  return all;
+const FIELDS = ["attention", "agent", "ended", "command"] as const;
+
+function lookOf({ attention, agent, command }: PaneStatus): Look {
+  const ended = command?.endedMs;
+  return {
+    ...(attention && { attention: Number(attention.atMs) }),
+    ...(agent && { agent: Number(agent.atMs) }),
+    ...(ended !== undefined && { ended: Number(ended), command: command!.number }),
+  };
+}
+
+const same = (a: Look | undefined, b: Look) => FIELDS.every((field) => a?.[field] === b[field]);
+
+type Looks = Map<number, Look>;
+
+function parse(saved: string | null): Looks {
+  try {
+    const entries = Object.entries((JSON.parse(saved ?? "{}") ?? {}) as Record<string, unknown>);
+    // The old format held a time for each pane.
+    return new Map(entries.flatMap(([pane, look]) => (look && typeof look === "object" ? [[Number(pane), look as Look]] : [])));
+  } catch {
+    // Spoilt.
+    return new Map();
+  }
 }
 
 /** What was saved of this host's other instances is of no more use. */
@@ -39,78 +58,83 @@ function forgetOthers(key: string): void {
 }
 
 export class Seen {
-  private times: Times = new Map();
-  /** One for each pane asked about, so that a look redraws no other. */
-  private readonly each = new Map<number, Signal<number>>();
-  private loaded = "";
-
+  private looks: Looks = new Map();
+  private readonly each = new PerPane((pane) => this.looks.get(pane));
+  /** Storage has refused, so memory alone is used. */
+  private blocked = false;
   private readonly key: HostModel["key"];
   private readonly panes: HostModel["panes"];
 
-  constructor({ key, panes, listedAt }: Pick<HostModel, "key" | "panes" | "listedAt">) {
+  constructor({ key, panes }: Pick<HostModel, "key" | "panes">) {
     this.key = key;
     this.panes = panes;
     effect(() => {
       const now = key.value;
-      const limit = listedAt.value?.now;
-      untracked(() => this.load(now, limit));
+      untracked(() => {
+        this.set((now && this.stored(now)) || new Map());
+        if (now) forgetOthers(now);
+      });
+    });
+    effect(() => {
+      const known = panes.value;
+      this.each.prune((pane) => known.has(pane));
     });
     addEventListener("storage", (event) => {
       const now = key.peek();
-      if (now && event.key === PREFIX + now) this.set(merged(this.times, read(now)));
+      const stored = now && event.key === PREFIX + now ? this.stored(now) : undefined;
+      if (stored) this.set(stored);
     });
   }
 
-  /** What is saved and held for `key`, with no look later than `limit`. */
-  private load(key: string, limit = Infinity): void {
-    let times: Times = new Map();
-    if (key) {
-      times = key === this.loaded ? merged(read(key), this.times) : read(key);
-      if (key !== this.loaded) forgetOthers(key);
-    }
-    this.loaded = key;
-    const late = [...times.values()].some((ms) => ms > limit);
-    if (late) times = new Map([...times].map(([pane, ms]) => [pane, Math.min(ms, limit)]));
-    this.set(times);
-    if (late) this.save(times);
+  at(pane: number): Look | undefined {
+    return this.each.get(pane).value;
   }
 
-  at(pane: number): number {
-    return this.one(pane).value;
-  }
-
-  private one(pane: number): ReadonlySignal<number> {
-    let one = this.each.get(pane);
-    if (!one) this.each.set(pane, (one = signal(this.times.get(pane) ?? 0)));
-    return one;
-  }
-
-  private set(times: Times): void {
-    this.times = times;
-    batch(() => {
-      for (const [pane, one] of this.each) one.value = times.get(pane) ?? 0;
-    });
-  }
-
-  look(pane: number, ms: number): void {
-    if (ms <= (this.times.get(pane) ?? 0)) return;
-    const key = this.key.peek();
+  /** What the pane's status holds now has been seen. */
+  look(pane: number): void {
     const known = this.panes.peek();
-    let times = merged(key ? read(key) : new Map(), this.times).set(pane, ms);
-    // Before the panes are listed, none is known to be gone.
-    if (known.size) times = new Map([...times].filter(([id]) => id === pane || known.has(id)));
-    if (times.size > MOST) times = new Map([...times].sort((a, b) => b[1] - a[1]).slice(0, MOST));
-    this.set(times);
-    this.save(times);
+    const status = known.get(pane)?.status;
+    if (!status) return;
+    const key = this.key.peek();
+    // Of the other panes, what storage holds now: this window may be behind.
+    const looks = new Map((key && this.stored(key)) || this.looks);
+    const look = lookOf(status);
+    if (same(looks.get(pane), look)) return this.set(looks);
+    looks.set(pane, look);
+    // Numbers only grow: one above all that are listed may be a pane not yet heard of.
+    const newest = Math.max(...known.keys());
+    for (const id of looks.keys()) if (id < newest && !known.has(id)) looks.delete(id);
+    // The oldest go first.
+    for (const id of [...looks.keys()].sort((a, b) => a - b)) {
+      if (looks.size <= MOST) break;
+      if (id !== pane) looks.delete(id);
+    }
+    this.set(looks);
+    if (!key || this.blocked) return;
+    try {
+      localStorage.setItem(PREFIX + key, JSON.stringify(Object.fromEntries(looks)));
+    } catch {
+      this.blocked = true;
+    }
   }
 
-  private save(times: Times): void {
-    const key = this.key.peek();
-    if (!key) return;
+  /** Undefined when storage refuses. */
+  private stored(key: string): Looks | undefined {
+    if (this.blocked) return;
     try {
-      localStorage.setItem(PREFIX + key, JSON.stringify(Object.fromEntries(times)));
+      return parse(localStorage.getItem(PREFIX + key));
     } catch {
-      // Only remembering it is lost.
+      this.blocked = true;
     }
+  }
+
+  private set(looks: Looks): void {
+    // A look that says the same stays, so that nothing is drawn again for it.
+    for (const [pane, look] of looks) {
+      const held = this.looks.get(pane);
+      if (held && same(held, look)) looks.set(pane, held);
+    }
+    this.looks = looks;
+    batch(() => this.each.update());
   }
 }

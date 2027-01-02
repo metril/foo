@@ -5,6 +5,7 @@ import { computed, type ReadonlySignal, signal } from "@preact/signals";
 import { Agent_State, type Node, type PaneInfo, type Session, type Tab } from "../gen/foo_pb.ts";
 import type { IconName } from "../ui/icons.tsx";
 import { isAgent, isInteractive, programIcon, programName } from "./programs.ts";
+import type { Look } from "./seen.ts";
 
 export type State = "needs" | "working" | "done" | "idle";
 
@@ -27,6 +28,7 @@ export interface PaneView {
 /** A command has to run longer than this for its end to be news. */
 const LONG_MS = 10_000;
 const URGENCY: Record<State, number> = { needs: 3, working: 2, done: 1, idle: 0 };
+const PASSWORD = URGENCY.needs + 1;
 const SESSION_WORDS: Record<State, string> = { needs: "needs you", working: "working", done: "done", idle: "" };
 /** What the server calls a pane that was given no name. */
 const UNNAMED = "shell";
@@ -48,12 +50,12 @@ export function folder(cwd: string, user: string): string {
 
 type Doing = Pick<PaneView, "state" | "words" | "since" | "text">;
 
-/** `seen` is when the pane was last looked at. */
-function doing({ asksSecret, status }: PaneInfo, seen: number, program: string): Doing {
+/** News is what differs from what was looked at, be its time earlier or later. */
+function doing({ asksSecret, status }: PaneInfo, look: Look | undefined, program: string): Doing {
   const { agent, attention, command } = status ?? {};
-  const news = (at: bigint) => Number(at) > seen;
-  const asking = agent?.state === Agent_State.WAITING && news(agent.atMs) ? agent : undefined;
-  const rang = attention && news(attention.atMs) ? attention : undefined;
+  const reported = agent !== undefined && Number(agent.atMs) !== look?.agent;
+  const asking = reported && agent.state === Agent_State.WAITING ? agent : undefined;
+  const rang = attention && Number(attention.atMs) !== look?.attention ? attention : undefined;
   if (asksSecret) return { state: "needs", words: "asks" };
   if (asking || rang) {
     const since = Number((asking ?? rang)!.atMs);
@@ -65,14 +67,17 @@ function doing({ asksSecret, status }: PaneInfo, seen: number, program: string):
     const { atMs, text } = agent;
     const said = { since: Number(atMs), text: text || undefined };
     if (agent.state === Agent_State.WORKING) return { state: "working", words: "running", ...said };
-    if (agent.state === Agent_State.DONE && news(atMs)) return { state: "done", words: "finished", ...said };
+    if (agent.state === Agent_State.DONE && reported) return { state: "done", words: "finished", ...said };
   } else if (command) {
     const { startedMs, endedMs, exit } = command;
     if (endedMs === undefined) {
       if (!status!.fullScreen && !isInteractive(program)) {
         return { state: "working", words: "running", since: Number(startedMs) };
       }
-    } else if (news(endedMs) && Number(endedMs - startedMs) > LONG_MS) {
+    } else if (
+      (Number(endedMs) !== look?.ended || command.number !== look.command) &&
+      Number(endedMs - startedMs) > LONG_MS
+    ) {
       return { state: "done", words: exit ? `failed (${exit})` : "finished", since: Number(endedMs) };
     }
   }
@@ -89,10 +94,10 @@ function paneName(info: PaneInfo, program: string): string {
   return program || UNNAMED;
 }
 
-export function paneView(info: PaneInfo, seenMs: number, user: string): PaneView {
+export function paneView(info: PaneInfo, look: Look | undefined, user: string): PaneView {
   const program = programName(info.status?.program ?? "");
   return {
-    ...doing(info, seenMs, program),
+    ...doing(info, look, program),
     icon: program ? programIcon(program, "") : programIcon(info.name, info.title),
     name: paneName(info, program),
     program,
@@ -116,17 +121,22 @@ type Shown = (PaneView & { pane: number }) | undefined;
 function mostUrgent(
   ids: readonly number[],
   pane: (id: number) => PaneInfo | undefined,
-  seen: (pane: number) => number,
+  seen: (pane: number) => Look | undefined,
   user: string,
   focused?: number,
 ): Shown {
   let shown: Shown;
+  let highest = -1;
   for (const id of ids) {
     const info = pane(id);
     if (!info) continue;
     const view = paneView(info, seen(id), user);
-    const more = shown ? URGENCY[view.state] - URGENCY[shown.state] : 1;
-    if (more > 0 || (more === 0 && id === focused)) shown = { ...view, pane: id };
+    // A password prompt is above all else that needs a person.
+    const urgency = info.asksSecret ? PASSWORD : URGENCY[view.state];
+    if (urgency > highest || (urgency === highest && id === focused)) {
+      highest = urgency;
+      shown = { ...view, pane: id };
+    }
   }
   return shown && { ...shown, words: SESSION_WORDS[shown.state] };
 }
@@ -135,7 +145,7 @@ function mostUrgent(
 export function sessionView(
   session: Session,
   pane: (id: number) => PaneInfo | undefined,
-  seen: (pane: number) => number,
+  seen: (pane: number) => Look | undefined,
   user: string,
   focused?: number,
 ): Shown {
@@ -148,7 +158,7 @@ export function sessionView(
 export function tabView(
   tab: Tab,
   pane: (id: number) => PaneInfo | undefined,
-  seen: (pane: number) => number,
+  seen: (pane: number) => Look | undefined,
   user: string,
   focused?: number,
 ): Shown {
@@ -158,7 +168,8 @@ export function tabView(
 
 /**
  * A view as a signal: the old object stays while every field is the same, so
- * that nothing is drawn again for it.
+ * that nothing is drawn again for it. `compute` holds what it was made with: a
+ * row needs a new one when its Session object changes.
  */
 export function steady<T extends object | undefined>(compute: () => T): ReadonlySignal<T> {
   let held: T;

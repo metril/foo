@@ -41,28 +41,30 @@ const INTERACTIVE = new Set(
 const COMM = 15;
 
 /**
- * A program's name as it is shown and looked up: "Python3.12" is python, Node
- * calls itself "node-MainThread" and tmux "tmux: client", and a long name is cut.
+ * A program's name as it is shown, in its own spelling: Node calls itself
+ * "node-MainThread", tmux "tmux: client", Python may add its version, and a long
+ * name is cut. One that is nothing but a version stays as it is.
  */
 export function programName(program: string): string {
   const name = program
-    .toLowerCase()
     .split(":")[0]!
-    .replace(/-mainthread$/, "")
+    .replace(/-mainthread$/i, "")
     .replace(/-?\d+(\.\d+)+$/, "");
-  return (name.length === COMM && [...KINDS.keys()].find((known) => known.startsWith(name))) || name;
+  if (!name) return program;
+  const full = name.length === COMM && [...KINDS.keys()].find((known) => known.startsWith(name.toLowerCase()));
+  return full ? name + full.slice(COMM) : name;
 }
 
 export function programIcon(name: string, title: string): IconName {
   const words = title.split(" ");
   // Programs put their name first, or last as vim does.
   for (const word of [name, words[0]!, words.at(-1)!]) {
-    const kind = KINDS.get(programName(word.slice(word.lastIndexOf("/") + 1)));
+    const kind = KINDS.get(programName(word.slice(word.lastIndexOf("/") + 1)).toLowerCase());
     if (kind) return kind;
   }
   return "shell";
 }
 
 // Both take a name as `programName` gives it.
-export const isAgent = (program: string) => AGENTS.has(program);
-export const isInteractive = (program: string) => INTERACTIVE.has(program);
+export const isAgent = (program: string) => AGENTS.has(program.toLowerCase());
+export const isInteractive = (program: string) => INTERACTIVE.has(program.toLowerCase());
