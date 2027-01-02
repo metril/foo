@@ -24,16 +24,20 @@ function terminal() {
 
 it("gives every character as many cells as the server does", () => {
   const { widths } = terminal();
-  const within = (ranges: [number, number][], c: number) => ranges.some(([from, to]) => c >= from && c <= to);
+  // Looked up by number: searching the ranges for each of a million took seconds.
+  const expected = new Uint8Array(0x110000).fill(1);
+  for (const [from, to] of vectors.zero) expected.fill(0, from, to + 1);
+  for (const [from, to] of vectors.wide) expected.fill(2, from, to + 1);
   const wrong: string[] = [];
   for (let c = 32; c <= 0x10ffff; c++) {
     if ((c >= 127 && c < 160) || (c >= 0xd800 && c < 0xe000)) continue;
-    const server = within(vectors.wide, c) ? 2 : within(vectors.zero, c) ? 0 : 1;
+    const server = expected[c];
     const page = widths.provider.wcwidth(c);
     if (page !== server && wrong.length < 20) wrong.push(`${c.toString(16)}: ${page}, not ${server}`);
   }
   expect(wrong).toEqual([]);
-});
+  // A million calls, beside every other test file.
+}, 30_000);
 
 // VS15 narrows a character already drawn, which xterm.js cannot take back.
 const NARROWED = "9989,65038";

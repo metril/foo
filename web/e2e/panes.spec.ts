@@ -48,11 +48,20 @@ test("splits, moves about, resizes, moves and closes by keyboard, and a second p
   // Nothing of the keys reached a program.
   await expect(page.locator(".slot:not([hidden]) .xterm-rows").first()).not.toContainText("%");
 
+  // Arrows repeat without the prefix, for a short while only: the second is
+  // pressed with no wait in between, and the panes that had the keyboard are
+  // noted as they go.
+  await page.evaluate(() => {
+    const had: number[] = ((window as unknown as { had: number[] }).had = []);
+    addEventListener("focusin", (event) => {
+      const pane = (event.target as Element).closest<HTMLElement>(".pane");
+      if (pane && had.at(-1) !== Number(pane.dataset.pane)) had.push(Number(pane.dataset.pane));
+    });
+  });
   await tmux(page, "ArrowUp");
-  await focusedIs(page, right);
-  // Arrows repeat without the prefix.
   await page.keyboard.press("ArrowLeft");
   await focusedIs(page, first);
+  expect(await page.evaluate(() => (window as unknown as { had: number[] }).had)).toEqual([right, first]);
   await tmux(page, "o");
   await focusedIs(page, right);
   await tmux(page, ";");
