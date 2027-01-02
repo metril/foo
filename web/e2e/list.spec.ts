@@ -393,11 +393,10 @@ test("takes a press that is down when a double-click's time ends", async ({ page
   await row(1).click();
   const box = (await row(3).boundingBox())!;
   await page.mouse.move(box.x + 40, box.y + box.height / 2);
-  // Down before the 500 ms of that click are up and let go after, with room for
-  // a slow machine on either side.
-  await page.waitForTimeout(200);
+  // Down at once, well before the 500 ms of that click are up, and let go well
+  // after them: a busy machine moves neither across.
   await page.mouse.down();
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(800);
   await page.mouse.up();
   await expect(row(3)).toHaveAttribute("aria-current", "true");
 });
