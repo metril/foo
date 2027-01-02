@@ -8,6 +8,7 @@ use foo_proto::pb;
 use pb::target::To;
 use prost::Message;
 
+use crate::front::has_stopped;
 use crate::layout::{Bad, Change, Layout};
 use crate::server::{Server, event, write_private};
 
@@ -255,7 +256,11 @@ impl Server {
         use pb::close_reply::Result as Closed;
         let missing = || ("no_such_pane", format!("pane {pane}"));
         let found = self.pane(pane).ok_or_else(missing)?;
-        let idle = found.look().is_some_and(|f| f.shell) && !found.command_open();
+        let idle = found.look().is_some_and(|f| f.shell)
+            && !found.command_open()
+            && !found.just_entered()
+            // Ending the shell would end a suspended editor with it.
+            && !has_stopped(found.program_pid);
         if idle {
             found.terminate();
             return Ok(pb::CloseReply {

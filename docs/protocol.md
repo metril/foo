@@ -180,8 +180,11 @@ reported, if still a folder, else the home directory.
   known shell, given no `-c`, nothing but short options and `--login`,
   `--posix`, `--interactive`, `--norc`, `--noprofile`, `--no-rcs` or
   `--no-config`, and is in the foreground;
-  background jobs do not count; no command mark is open) is ended:
-  `CloseReply` says `ENDED`. Anything else is `KEPT`, in a new session right
+  no command mark is open; no process of its session is stopped, as by
+  Ctrl-Z; no Return was sent to it in the last second, as the shell may not
+  have started the command) is ended: `CloseReply` says `ENDED`. Jobs running
+  in the background do not count: `&` jobs end with their shell. Anything else
+  is `KEPT`, in a new session right
   after its old one, or where it is if it was that session's only pane.
   `CloseReply.session` is where it is. `Kill` ends any pane.
 

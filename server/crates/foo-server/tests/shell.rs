@@ -219,6 +219,8 @@ impl Term {
 
     fn close(&mut self) -> pb::close_reply::Result {
         let pane = self.pane;
+        // Longer than a Return keeps a shell from counting as idle.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
         match self.c.request(Request::Close(pb::Close { pane })) {
             Reply::CloseReply(r) => r.result(),
             other => panic!("{other:?}"),

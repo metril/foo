@@ -27,6 +27,8 @@ use crate::status::Fact;
 use crate::text;
 use crate::watch::{SETTLE, Watch};
 
+/// A shell sent a Return less than this ago may not have started the command.
+const JUST_ENTERED: Duration = Duration::from_secs(1);
 /// Input queued for a program that is not reading it.
 const INPUT_LIMIT: usize = 4 << 20;
 /// Resizes remembered for replays.
@@ -60,6 +62,8 @@ pub struct Pane {
     /// A title was set while a command was open, by a write whose state has
     /// yet to arrive.
     titled: Cell<bool>,
+    /// When a client last sent a Return.
+    entered: Cell<Option<Instant>>,
 }
 
 impl Hold {
@@ -251,6 +255,7 @@ impl Pane {
             logged: Cell::new(0),
             watch: Watch::default(),
             titled: Cell::new(false),
+            entered: Cell::new(None),
         });
         let (read, write) = start.stream.into_split();
         let screen_task = spawn_local(Rc::clone(&pane).follow_screen(outputs));
@@ -295,6 +300,19 @@ impl Pane {
     // Input and size.
 
     /// Queue input for the program. False if it is too far behind.
+    /// Take note of a Return among what a client sent to be typed.
+    pub fn note_return(&self, bytes: &[u8]) {
+        if bytes.iter().any(|b| b"\r\n".contains(b)) {
+            self.entered.set(Some(Instant::now()));
+        }
+    }
+
+    pub fn just_entered(&self) -> bool {
+        self.entered
+            .get()
+            .is_some_and(|at| at.elapsed() < JUST_ENTERED)
+    }
+
     pub fn input(&self, bytes: Bytes) -> bool {
         let mut io = self.io.borrow_mut();
         if io.input_bytes + bytes.len() > INPUT_LIMIT {

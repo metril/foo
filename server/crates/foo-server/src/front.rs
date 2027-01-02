@@ -27,6 +27,29 @@ pub fn front(program_pid: u32) -> Option<Front> {
     Some(Front { shell, program })
 }
 
+/// Whether any process of the session that `program_pid` leads is stopped, as
+/// by Ctrl-Z. Reads all of /proc.
+pub fn has_stopped(program_pid: u32) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    processes.flatten().any(|entry| {
+        let pid = entry.file_name();
+        pid.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+            && std::fs::read(entry.path().join("stat"))
+                .is_ok_and(|stat| stopped_in(&String::from_utf8_lossy(&stat), program_pid))
+    })
+}
+
+/// Whether `stat` is of a stopped process in `session`.
+fn stopped_in(stat: &str, session: u32) -> bool {
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = rest.split_ascii_whitespace();
+    fields.next() == Some("T") && fields.nth(2).is_some_and(|s| s.parse() == Ok(session))
+}
+
 /// The foreground group and the name in `pid (name) state ppid pgrp session
 /// tty tpgid ...`, where the name may hold spaces and parentheses.
 fn parse(stat: &str) -> Option<(i64, String)> {

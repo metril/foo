@@ -629,6 +629,7 @@ impl Client {
             return;
         };
         target.release();
+        target.note_return(&bytes);
         let accepted = target.input(bytes);
         let mut out = self.out.borrow_mut();
         let Some(attach) = out.panes.get_mut(&pane) else {
@@ -653,6 +654,8 @@ impl Client {
         let result = match self.activate(pane) {
             Some(target) => {
                 target.release();
+                // It is sent with a Return.
+                target.note_return(b"\r");
                 target.secret(&secret.value, self, id)
             }
             None => Err("not_attached"),

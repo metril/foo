@@ -110,6 +110,11 @@ copy it. Browsers also restrict the clipboard there.
   Foo server that was restarted from a shell: show the tab again, or press +,
   which also makes a session.
 
+## Closing a pane
+Closing ends an idle shell, and its `&` jobs end with it. A pane running
+anything, one with a stopped (Ctrl-Z) program, or one sent a Return within the
+last second is kept, in a session of its own.
+
 ## Shell integration
 A login shell started by Foo marks its prompts and commands (OSC 133) and
 reports its folder (OSC 7): bash 5.1 or later, zsh and fish 3 or later. The

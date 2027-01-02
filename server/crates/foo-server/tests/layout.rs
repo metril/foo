@@ -42,6 +42,11 @@ fn heard(c: &mut Client) -> Vec<pb::Session> {
     sessions
 }
 
+/// Longer than a Return keeps a shell from counting as idle.
+fn settle() {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
 fn cwd(c: &mut Client, pane: u32) -> String {
     c.list().into_iter().find(|p| p.pane == pane).unwrap().cwd
 }
@@ -256,6 +261,7 @@ fn closing_an_idle_shell_ends_it() {
     c.attach(shell);
     c.input(shell, b"sleep 1000 & echo B\"\"G\n");
     c.see(shell, "BG");
+    settle();
     assert_eq!(close(&mut c, shell).0, Closed::Ended);
     c.exit(shell);
 }
@@ -454,4 +460,33 @@ fn a_client_that_is_not_reading_ends_with_the_final_layout() {
     // One for each renamed session, the new pane, its session as made and as
     // renamed, and one order.
     assert_eq!(slow.events().count() - heard_before, 6);
+}
+
+#[test]
+fn closing_a_shell_with_a_stopped_program_keeps_it() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let shell = c.create_at(&["/bin/sh"], beside(first, false));
+    c.attach(shell);
+    // As Ctrl-Z in an editor leaves it.
+    c.input(shell, b"sleep 1000 & kill -STOP $!; echo B\"\"G\n");
+    c.see(shell, "BG");
+    settle();
+    assert_eq!(close(&mut c, shell).0, Closed::Kept);
+}
+
+#[test]
+fn a_return_just_sent_keeps_the_shell() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let shell = c.create_at(&["/bin/sh"], beside(first, false));
+    c.attach(shell);
+    // The shell may not have started what it was given.
+    c.input(shell, b"\r");
+    assert_eq!(close(&mut c, shell).0, Closed::Kept);
+    settle();
+    assert_eq!(close(&mut c, shell).0, Closed::Ended);
+    c.exit(shell);
 }
