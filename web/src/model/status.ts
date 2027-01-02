@@ -1,7 +1,7 @@
 // What a pane and a session are called and what they are doing, worked out from
 // what the host reported. The text comes from programs, and is only ever shown
 // as text. All times are the host's.
-import { signal } from "@preact/signals";
+import { computed, type ReadonlySignal, signal } from "@preact/signals";
 import { Agent_State, type Node, type PaneInfo, type Session } from "../gen/foo_pb.ts";
 import type { IconName } from "../ui/icons.tsx";
 import { isAgent, isInteractive, programIcon } from "./programs.ts";
@@ -109,20 +109,34 @@ export function panesOf(node: Node | undefined): number[] {
  */
 export function sessionView(
   session: Session,
-  panes: ReadonlyMap<number, PaneInfo>,
+  pane: (id: number) => PaneInfo | undefined,
   seen: (pane: number) => number,
   user: string,
   focused?: number,
 ): (PaneView & { pane: number }) | undefined {
   let shown: (PaneView & { pane: number }) | undefined;
-  for (const pane of session.tabs.flatMap((tab) => panesOf(tab.root))) {
-    const info = panes.get(pane);
+  for (const id of session.tabs.flatMap((tab) => panesOf(tab.root))) {
+    const info = pane(id);
     if (!info) continue;
-    const view = paneView(info, seen(pane), user);
+    const view = paneView(info, seen(id), user);
     const more = shown ? URGENCY[view.state] - URGENCY[shown.state] : 1;
-    if (more > 0 || (more === 0 && pane === focused)) shown = { ...view, pane };
+    if (more > 0 || (more === 0 && id === focused)) shown = { ...view, pane: id };
   }
   return shown && { ...shown, words: SESSION_WORDS[shown.state], name: session.name || shown.name };
+}
+
+/**
+ * A view as a signal: the old object stays while every field is the same, so
+ * that nothing is drawn again for it.
+ */
+export function steady<T extends object | undefined>(compute: () => T): ReadonlySignal<T> {
+  let held: T;
+  return computed(() => {
+    const next = compute();
+    const keys = next && (Object.keys(next) as (keyof typeof next)[]);
+    const same = held && keys && keys.length === Object.keys(held).length && keys.every((key) => held![key] === next![key]);
+    return same ? held : (held = next);
+  });
 }
 
 const MINUTE = 60_000;

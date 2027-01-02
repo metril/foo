@@ -1,6 +1,6 @@
 // When each pane was last looked at, in the host's time. Saved under the host's
 // key, and shared between the windows of this browser by its storage event.
-import { effect, signal, untracked } from "@preact/signals";
+import { batch, effect, type ReadonlySignal, type Signal, signal, untracked } from "@preact/signals";
 import type { HostModel } from "./host.ts";
 
 const PREFIX = "foo.seen.";
@@ -39,7 +39,9 @@ function forgetOthers(key: string): void {
 }
 
 export class Seen {
-  private readonly times = signal<Times>(new Map());
+  private times: Times = new Map();
+  /** One for each pane asked about, so that a look redraws no other. */
+  private readonly each = new Map<number, Signal<number>>();
   private loaded = "";
 
   private readonly key: HostModel["key"];
@@ -55,7 +57,7 @@ export class Seen {
     });
     addEventListener("storage", (event) => {
       const now = key.peek();
-      if (now && event.key === PREFIX + now) this.times.value = merged(this.times.peek(), read(now));
+      if (now && event.key === PREFIX + now) this.set(merged(this.times, read(now)));
     });
   }
 
@@ -63,29 +65,42 @@ export class Seen {
   private load(key: string, limit = Infinity): void {
     let times: Times = new Map();
     if (key) {
-      times = key === this.loaded ? merged(read(key), this.times.peek()) : read(key);
+      times = key === this.loaded ? merged(read(key), this.times) : read(key);
       if (key !== this.loaded) forgetOthers(key);
     }
     this.loaded = key;
     const late = [...times.values()].some((ms) => ms > limit);
     if (late) times = new Map([...times].map(([pane, ms]) => [pane, Math.min(ms, limit)]));
-    this.times.value = times;
+    this.set(times);
     if (late) this.save(times);
   }
 
   at(pane: number): number {
-    return this.times.value.get(pane) ?? 0;
+    return this.one(pane).value;
+  }
+
+  private one(pane: number): ReadonlySignal<number> {
+    let one = this.each.get(pane);
+    if (!one) this.each.set(pane, (one = signal(this.times.get(pane) ?? 0)));
+    return one;
+  }
+
+  private set(times: Times): void {
+    this.times = times;
+    batch(() => {
+      for (const [pane, one] of this.each) one.value = times.get(pane) ?? 0;
+    });
   }
 
   look(pane: number, ms: number): void {
-    if (ms <= (this.times.peek().get(pane) ?? 0)) return;
+    if (ms <= (this.times.get(pane) ?? 0)) return;
     const key = this.key.peek();
     const known = this.panes.peek();
-    let times = merged(key ? read(key) : new Map(), this.times.peek()).set(pane, ms);
+    let times = merged(key ? read(key) : new Map(), this.times).set(pane, ms);
     // Before the panes are listed, none is known to be gone.
     if (known.size) times = new Map([...times].filter(([id]) => id === pane || known.has(id)));
     if (times.size > MOST) times = new Map([...times].sort((a, b) => b[1] - a[1]).slice(0, MOST));
-    this.times.value = times;
+    this.set(times);
     this.save(times);
   }
 

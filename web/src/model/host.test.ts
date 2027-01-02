@@ -1,9 +1,11 @@
+// @vitest-environment happy-dom
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
-import { computed, effect } from "@preact/signals";
+import { computed, effect, signal } from "@preact/signals";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventSchema, ListReplySchema, type Session } from "../gen/foo_pb.ts";
 import { HostModel } from "./host.ts";
-import { panesOf } from "./status.ts";
+import { Seen } from "./seen.ts";
+import { panesOf, sessionView, steady } from "./status.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -100,6 +102,45 @@ describe("version 3", () => {
     tell(model, 1, { case: "title", value: "t" });
     expect(model.panes.value).toBe(now);
     stop();
+  });
+
+  it("gives each pane a signal of its own", () => {
+    const model = host();
+    const early = model.pane(2);
+    expect(early.value).toBeUndefined();
+    listed(model, [1]);
+    tell(model, 2, { case: "created", value: info(2) });
+    expect(early.value).toBe(model.panes.value.get(2));
+    expect(model.pane(1).value).toBe(model.panes.value.get(1));
+    tell(model, 2, { case: "exited", value: 0 });
+    expect(early.value).toBeUndefined();
+    listed(model, [2]);
+    expect([early.value?.pane, model.pane(1).value]).toEqual([2, undefined]);
+  });
+
+  it("recomputes one session of 60 for one event or look", () => {
+    const model = host();
+    const ids60 = Array.from({ length: 60 }, (_, i) => i + 1);
+    listed(model, ids60);
+    const seen = new Seen({ key: signal(""), panes: model.panes, listedAt: model.listedAt });
+    let computed_ = 0;
+    const drawn = vi.fn();
+    const stops = model.sessions.value.map((s) => {
+      const view = steady(() => (computed_++, sessionView(s, (id) => model.pane(id).value, (id) => seen.at(id), "ann")));
+      return effect(() => void drawn(view.value));
+    });
+    const count = (what: () => void) => {
+      computed_ = 0;
+      drawn.mockClear();
+      what();
+      return [computed_, drawn.mock.calls.length];
+    };
+    expect(count(() => tell(model, 7, { case: "status", value: { attention: { atMs: 5n } } }))).toEqual([1, 1]);
+    expect(count(() => seen.look(7, 5))).toEqual([1, 1]);
+    // Nothing that shows has changed.
+    expect(count(() => tell(model, 7, { case: "asksSecret", value: false }))).toEqual([0, 0]);
+    expect(count(() => tell(model, 7, { case: "status", value: { fullScreen: true } }))).toEqual([1, 0]);
+    stops.forEach((stop) => stop());
   });
 
   it("keeps what is the same when listed again after a reconnect", () => {

@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
-import { effect } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent_State, PaneInfoSchema, SessionSchema } from "../gen/foo_pb.ts";
-import { age, Ages, folder, paneView, sessionName, sessionView } from "./status.ts";
+import { age, Ages, folder, paneView, sessionName, sessionView, steady } from "./status.ts";
 
 type Init = MessageInitShape<typeof PaneInfoSchema>;
 const pane = (init: Init = {}) => create(PaneInfoSchema, { pane: 1, name: "shell", cwd: "/home/ann/api", ...init });
@@ -80,7 +80,10 @@ describe("sessionView", () => {
         { tab: 2, root: leaf(3) },
       ],
     });
-  const panes = (...list: Init[]) => new Map(list.map((p) => [p.pane!, pane(p)]));
+  const panes = (...list: Init[]) => {
+    const map = new Map(list.map((p) => [p.pane!, pane(p)]));
+    return (id: number) => map.get(id);
+  };
   const program = (id: number, program: string, more = {}): Init => ({ pane: id, status: { program, ...more } });
   const never = () => 0;
 
@@ -98,8 +101,19 @@ describe("sessionView", () => {
 
   it("skips panes it does not know, and shows nothing of none", () => {
     expect(sessionView(session(), panes(program(3, "less")), never, "ann")!.pane).toBe(3);
-    expect(sessionView(session("api"), new Map(), never, "ann")).toBeUndefined();
+    expect(sessionView(session("api"), panes(), never, "ann")).toBeUndefined();
   });
+});
+
+it("keeps the old view while its fields are the same", () => {
+  const from = signal({ a: 1, b: "x" });
+  const view = steady(() => ({ ...from.value }));
+  const first = view.value;
+  from.value = { a: 1, b: "x" };
+  expect(view.value).toBe(first);
+  from.value = { a: 2, b: "x" };
+  expect(view.value).toEqual({ a: 2, b: "x" });
+  expect(steady(() => undefined).value).toBeUndefined();
 });
 
 it("names a session of step 1 by its given name, else its program's title", () => {

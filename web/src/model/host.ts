@@ -29,6 +29,8 @@ export class HostModel {
   private readonly allPanes = signal<ReadonlyMap<number, PaneInfo>>(new Map());
   private readonly hasLayouts = signal(false);
   private readonly hostKey = signal("");
+  /** One for each pane asked about, so that what reads one is not told of others. */
+  private readonly each = new Map<number, Signal<PaneInfo | undefined>>();
   private readonly lastList = signal<{ now: number } | undefined>(undefined);
   /** In order. */
   readonly sessions: ReadonlySignal<readonly Session[]> = this.allSessions;
@@ -51,6 +53,13 @@ export class HostModel {
 
   constructor(private readonly hostId: () => string) {}
 
+  /** One pane, there or not yet. `panes` is for listing them. */
+  pane(id: number): ReadonlySignal<PaneInfo | undefined> {
+    let one = this.each.get(id);
+    if (!one) this.each.set(id, (one = signal(this.allPanes.peek().get(id))));
+    return one;
+  }
+
   listed(reply: ListReply, instance: string, version: number): void {
     const layouts = version >= LAYOUTS;
     if (reply.nowMs) this.ahead = Number(reply.nowMs) - performance.now();
@@ -66,7 +75,7 @@ export class HostModel {
           return [p.pane, kept(PaneInfoSchema, panes.get(p.pane), info)];
         }),
       );
-      if (next.size !== panes.size || [...next].some(([id, p]) => panes.get(id) !== p)) this.allPanes.value = next;
+      if (next.size !== panes.size || [...next].some(([id, p]) => panes.get(id) !== p)) this.setPanes(next);
 
       const sessions = new Map(this.allSessions.peek().map((s) => [s.session, s]));
       const told = layouts ? reply.sessions : reply.panes.map((p) => madeUp(p.pane));
@@ -87,7 +96,7 @@ export class HostModel {
       case "exited": {
         const panes = new Map(this.allPanes.peek());
         batch(() => {
-          if (panes.delete(pane)) this.allPanes.value = panes;
+          if (panes.delete(pane)) this.setPanes(panes, pane);
           if (!this.hasLayouts.peek()) this.closed(pane);
         });
         return;
@@ -153,10 +162,19 @@ export class HostModel {
     }
   }
 
+  /** In a batch. Only `changed` differs, if that is told. */
+  private setPanes(panes: ReadonlyMap<number, PaneInfo>, changed?: number): void {
+    this.allPanes.value = panes;
+    for (const id of changed === undefined ? this.each.keys() : [changed]) {
+      const one = this.each.get(id);
+      if (one) one.value = panes.get(id);
+    }
+  }
+
   private put(info: PaneInfo): void {
     const panes = this.allPanes.peek();
     const next = kept(PaneInfoSchema, panes.get(info.pane), info);
-    if (next !== panes.get(info.pane)) this.allPanes.value = new Map(panes).set(info.pane, next);
+    if (next !== panes.get(info.pane)) batch(() => this.setPanes(new Map(panes).set(info.pane, next), info.pane));
   }
 
   private change(pane: number, part: Partial<PaneInfo>): void {
