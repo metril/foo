@@ -59,6 +59,8 @@ export class Arrangement {
   /** The panes that have a terminal: on screen, or left it lately. By number, so that none moves. */
   readonly mounted: ReadonlySignal<readonly number[]> = this.kept;
   private readonly whole = signal(0);
+  /** What the shown sessions hold, were none zoomed. */
+  private full: readonly Shown[] = [];
   /** The pane that has the whole area of its tab, in this page only; 0 for none. */
   readonly zoomed: ReadonlySignal<number> = this.whole;
   /** Panes and tabs that had the focus, the latest first. */
@@ -211,6 +213,7 @@ export class Arrangement {
     this.tabsUsed = [];
     this.ended.clear();
     this.whole.value = 0;
+    this.full = [];
     this.next = undefined;
     this.left = false;
     this.pending = this.active = 0;
@@ -227,7 +230,6 @@ export class Arrangement {
   update(): void {
     // Before the list there is nothing to hold what was saved against.
     if (this.model.sessions.peek().length || this.model.panes.peek().size) this.load();
-    const before = this.drawn.peek();
     const sessions = this.model.sessions.peek().filter((s) => this.usable(s));
     const has = (session: number) => sessions.some((s) => s.session === session);
 
@@ -242,7 +244,7 @@ export class Arrangement {
     // Which replaces the one with the focus, to keep the focus in its half.
     let now: Slot | undefined;
     const replace = (slot: Slot) => {
-      if (this.entry(slot, before)) return slot;
+      if (this.entry(slot, this.full)) return slot;
       // Its tab is gone: the one where that was, else another session.
       const same = has(slot.session) ? this.slot(slot.session, Math.max(0, slot.at)) : undefined;
       if (same) return same;
@@ -279,7 +281,10 @@ export class Arrangement {
     for (const { session, tabs } of this.model.sessions.peek()) {
       for (const { tab, root } of tabs) {
         if (!panesOf(root).includes(was)) continue;
-        if (slot?.session !== session || slot.tab !== tab) this.place({ session, tab, pane: was });
+        if (slot?.session !== session || slot.tab !== tab) {
+          this.whole.value = 0;
+          this.place({ session, tab, pane: was });
+        }
         return;
       }
     }
@@ -383,7 +388,8 @@ export class Arrangement {
   private draw(changed = false): void {
     const before = this.drawn.peek();
     const was = this.pane.peek();
-    const full = this.slots.flatMap((slot) => this.entry(slot, before) ?? []);
+    const old = this.full;
+    const full = (this.full = this.slots.flatMap((slot) => this.entry(slot, old) ?? []));
     if (!full.some((entry) => panesOf(entry.root).includes(this.whole.peek()))) this.whole.value = 0;
     const entries = full.map((entry) => this.zoomedIn(entry, before));
     this.active = Math.max(0, Math.min(this.active, entries.length - 1));
@@ -404,7 +410,7 @@ export class Arrangement {
         const stream = this.streams.of(was);
         const ended = this.ended.has(was) || !this.known(was);
         passed = ended && (!stream || this.ended.has(was) || stream.hasKeyboard());
-        focused = this.successor(before, entry, was) ?? (remembered && panes.includes(remembered) ? remembered : panes[0]!);
+        focused = this.successor(old, full[this.active]!, was) ?? (remembered && panes.includes(remembered) ? remembered : panes[0]!);
       } else {
         focused = remembered && panes.includes(remembered) ? remembered : panes[0]!;
         // Only the first pane of all is given it unasked.
@@ -479,6 +485,7 @@ export class Arrangement {
       this.slots = [];
     }
     this.recent = [];
+    this.full = [];
     this.drawn.value = [];
     this.pane.value = 0;
     // What was saved is taken as far as it still is there.

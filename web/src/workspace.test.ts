@@ -832,3 +832,24 @@ it("zooms one pane for this page, and moving to another ends it", async () => {
   ws.arrangement.zoom();
   expect(drawn()).toEqual([[1, 2]]);
 });
+
+it("gives a zoomed pane's place to the one that had it in the whole tab, not in the zoom", async () => {
+  // Pane 2 of three in a row: the zoom drawn alone, its centre would be the middle one's.
+  const { ws, event, settle, shown } = await host(session(1, [1, 2, 3]));
+  ws.arrangement.zoom();
+  await settle();
+  event(1, { case: "exited", value: 0 });
+  await settle();
+  expect([shown(), ws.arrangement.zoomed.value]).toEqual([2, 0]);
+});
+
+it("ends the zoom of a pane that is followed to another tab", async () => {
+  const { ws, made, event, settle, shown } = await host(session(1, [1, 2]));
+  ws.arrangement.zoom();
+  await settle();
+  made.get(1)!.view.keyboard = true;
+  event(0, { case: "session", value: session(1, [2], [7, 1]) });
+  event(7, { case: "created", value: panes(7)[0] });
+  await settle();
+  expect([shown(), ws.arrangement.zoomed.value]).toEqual([1, 0]);
+});
