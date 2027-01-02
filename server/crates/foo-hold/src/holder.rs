@@ -130,6 +130,44 @@ fn open_pty(size: WinSize) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((master, slave))
 }
 
+/// What the terminal or multiplexer around the server says of itself, none of
+/// which is true in a pane. One started in a pane says it again.
+const OUTER: &[&str] = &[
+    // The size, and the description, of another terminal.
+    "COLUMNS",
+    "LINES",
+    "TERMCAP",
+    // Make programs talk to that multiplexer, as `foo agent` does by doing
+    // nothing.
+    "TMUX",
+    "TMUX_PANE",
+    "STY",
+    "ZELLIJ",
+    "ZELLIJ_PANE_ID",
+    "ZELLIJ_SESSION_NAME",
+    // Name that terminal, so programs send escapes that only it knows.
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "VTE_VERSION",
+    // Its window, which is not where the pane is drawn.
+    "WINDOWID",
+    // Its window, process and remote control, which tools would drive.
+    "KITTY_WINDOW_ID",
+    "KITTY_PID",
+    "KITTY_LISTEN_ON",
+    "KITTY_PUBLIC_KEY",
+    "WEZTERM_PANE",
+    "WEZTERM_UNIX_SOCKET",
+    // Its installation, by which programs and shells take themselves to be
+    // inside it.
+    "KITTY_INSTALLATION_DIR",
+    "WEZTERM_EXECUTABLE",
+    "WEZTERM_EXECUTABLE_DIR",
+    "GHOSTTY_RESOURCES_DIR",
+    "GHOSTTY_BIN_DIR",
+    "GHOSTTY_SHELL_FEATURES",
+];
+
 /// Starts the pane's program in its own session with `slave` as its terminal.
 fn start_program(spec: &HoldSpec, slave: &OwnedFd) -> io::Result<Child> {
     let (program, mut command) = match spec.argv.split_first() {
@@ -158,10 +196,10 @@ fn start_program(spec: &HoldSpec, slave: &OwnedFd) -> io::Result<Child> {
         }
         command.current_dir(cwd);
     }
+    for name in OUTER {
+        command.env_remove(name);
+    }
     command
-        .env_remove("COLUMNS")
-        .env_remove("LINES")
-        .env_remove("TERMCAP")
         .env("TERM", &spec.term)
         .env("FOO_PANE", &spec.pane)
         .envs(spec.env.iter().map(|(k, v)| (k, v)))

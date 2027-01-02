@@ -764,3 +764,51 @@ fn ls_shows_names_and_status() {
     rename(What::Session(2), "solo");
     assert_eq!(fx.json(&["kill", "solo"]), json!({"killed": 2}));
 }
+
+#[test]
+fn a_pane_knows_nothing_of_the_terminal_the_server_was_started_in() {
+    let fx = Fixture::new();
+    let outer = [
+        "TMUX",
+        "TMUX_PANE",
+        "STY",
+        "ZELLIJ",
+        "ZELLIJ_PANE_ID",
+        "ZELLIJ_SESSION_NAME",
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "VTE_VERSION",
+        "WINDOWID",
+        "KITTY_WINDOW_ID",
+        "KITTY_PID",
+        "KITTY_LISTEN_ON",
+        "KITTY_PUBLIC_KEY",
+        "KITTY_INSTALLATION_DIR",
+        "WEZTERM_PANE",
+        "WEZTERM_UNIX_SOCKET",
+        "WEZTERM_EXECUTABLE",
+        "WEZTERM_EXECUTABLE_DIR",
+        "GHOSTTY_RESOURCES_DIR",
+        "GHOSTTY_BIN_DIR",
+        "GHOSTTY_SHELL_FEATURES",
+    ];
+    // The agent's report is what an outer TMUX would swallow.
+    let script = format!("{BIN} agent waiting hi; env > env.new; mv env.new env; exec sleep 1000");
+    let mut new = fx.command(&["new", "--", "sh", "-c", &script]);
+    for name in outer {
+        new.env(name, "outer");
+    }
+    new.env("FOO_PANE", "99")
+        .env("KITTY_CONFIG_DIRECTORY", "mine");
+    let out = new.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let env = wait_for("the pane's environment", || {
+        fs::read_to_string(fx.dir.join("env")).ok()
+    });
+    for name in outer {
+        assert!(!env.contains(&format!("\n{name}=")), "{name}: {env}");
+    }
+    assert!(env.contains("\nFOO_PANE=1\n"), "{env}");
+    assert!(env.contains("\nKITTY_CONFIG_DIRECTORY=mine\n"), "{env}");
+    assert_eq!(reported(&fx), (json!("waiting"), json!("hi")));
+}
