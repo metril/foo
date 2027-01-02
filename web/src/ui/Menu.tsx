@@ -73,7 +73,7 @@ export function Menu({ x, y, items, close }: Omit<Open, "from"> & { close(): voi
     event.preventDefault();
   };
   return (
-    <div class="menu" role="menu" ref={ref} style={{ left: `${x}px`, top: `${y}px` }} onKeyDown={key}>
+    <div class="menu" role="menu" aria-label={inner ?? "Menu"} ref={ref} style={{ left: `${x}px`, top: `${y}px` }} onKeyDown={key}>
       {(within ?? items).map((item) => (
         <button
           key={item.label}

@@ -109,6 +109,11 @@
   outline: none;
 }
 
+/* With the keyboard on it, it is all there is to see by. */
+.sizer:focus-visible {
+  background: var(--accent);
+}
+
 .host {
   display: flex;
   align-items: center;
@@ -560,6 +565,13 @@ button.row:focus-visible {
   background: var(--term);
 }
 
+/* On a light ground the host's colour is too pale for an edge: 3.1:1. */
+@media (prefers-color-scheme: light) {
+  .pane.focused {
+    border-color: color-mix(in srgb, var(--host) 70%, var(--text));
+  }
+}
+
 .pane header {
   flex: none;
   gap: 8px;
@@ -910,6 +922,10 @@ button.row.drop {
   border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 55%, transparent);
   outline: none;
+}
+
+.gap:focus-visible {
+  background: var(--accent);
 }
 
 .tabs .number {
@@ -1395,6 +1411,9 @@ dialog.picker {
 .hit[aria-selected="true"] {
   background: var(--primary);
   color: var(--on-primary);
+  /* The ground alone is faint on a dark card. */
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .hit[aria-selected="true"] :is(.sub, .state, kbd) {
@@ -1524,5 +1543,81 @@ div.status button {
 @container (width < 150px) {
   .pane header button.undock {
     display: none;
+  }
+}
+
+/* Less motion: what is shown or hidden changes at once. A delay stays. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0s !important;
+    animation: none !important;
+  }
+}
+
+/* The system's own colours drop grounds and shadows, and give every border one
+   colour: what is marked by those is marked by the system's highlight. */
+@media (forced-colors: active) {
+  .pane.focused {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+
+  /* A program's colours say things, and its selection is a ground. */
+  .term {
+    forced-color-adjust: none;
+    background: var(--term);
+  }
+
+  .copy-cursor {
+    forced-color-adjust: none;
+    outline: 2px solid Highlight;
+  }
+
+  button.row[aria-current],
+  .tabs button[aria-current],
+  button.act[aria-current],
+  .hit[aria-selected="true"],
+  .menu button:is(:hover, :focus-visible),
+  button.icon[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  :is(button.row, button.act)[aria-current] *,
+  .hit[aria-selected="true"] *,
+  .menu button:is(:hover, :focus-visible) *,
+  button.icon[aria-pressed="true"] *,
+  .tabs button[aria-current] * {
+    color: HighlightText;
+  }
+
+  /* A ring on a highlighted ground is of the text's colour. */
+  :is(button.row, button.act, .tabs button)[aria-current]:focus-visible,
+  .menu button:focus-visible {
+    outline-color: HighlightText;
+  }
+
+  .sizer:focus-visible,
+  .gap:focus-visible,
+  .row[class*="line-"]::before,
+  .eye .dot {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .sizer:focus-visible,
+  .gap:focus-visible {
+    outline: 2px solid Highlight;
+  }
+
+  .pane[data-drop]::after {
+    border: 2px solid Highlight;
+  }
+
+  input.copy-search[data-missed] {
+    border-style: dashed;
   }
 }

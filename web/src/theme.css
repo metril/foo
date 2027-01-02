@@ -183,6 +183,12 @@ button:disabled {
   cursor: default;
 }
 
+/* A browser's own grey is under 4.5:1 on a field. */
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 input:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--accent);
