@@ -1,6 +1,7 @@
 // The panes of the sessions shown, as one flat list placed by rectangles, so
 // that no change of layout ever remounts a terminal; the gaps between them; and
 // above them the tabs.
+import { effect, untracked } from "@preact/signals";
 import { useMemo, useRef } from "preact/hooks";
 import { LEAF, ui } from "../commands.ts";
 import type { Node, Session, Tab } from "../gen/foo_pb.ts";
@@ -102,20 +103,45 @@ function GapLine({ workspace, gap, full, at, of, area }: {
     const from = weights();
     const size = pixels();
     const origin = down ? event.clientY : event.clientX;
+    /** What this drag has had the split be: anything else is another's doing. */
+    const had = [from, workspace.weightsHeld(split) ?? from];
+    let unwatch: (() => void) | undefined;
     const drag = (e: PointerEvent) => {
       // Let go where nothing said so.
       if (!e.buttons) stop();
-      else if (size) move(from, ((down ? e.clientY : e.clientX) - origin) / size);
+      else if (size) {
+        move(from, ((down ? e.clientY : e.clientX) - origin) / size);
+        had.push(weights());
+      }
     };
-    const stop = () => {
+    const end = () => {
       removeEventListener("pointermove", drag);
       removeEventListener("pointerup", stop);
       removeEventListener("pointercancel", stop);
+      unwatch?.();
+      ui.resizing.value = undefined;
+    };
+    const stop = () => {
+      end();
       workspace.flush();
     };
     addEventListener("pointermove", drag);
     addEventListener("pointerup", stop);
     addEventListener("pointercancel", stop);
+    ui.resizing.value = () => {
+      end();
+      workspace.resize(split, from);
+      workspace.flush();
+    };
+    unwatch = effect(() => {
+      void workspace.model.sessions.value;
+      untracked(() => {
+        const now = workspace.weightsHeld(split);
+        if (now && had.some((w) => w.length === now.length && w.every((weight, i) => weight === now[i]))) return;
+        end();
+        workspace.unweigh(split);
+      });
+    });
   };
   const equal = () => {
     const now = weights();

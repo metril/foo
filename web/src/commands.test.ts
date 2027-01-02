@@ -1,9 +1,25 @@
 // @vitest-environment happy-dom
-import { expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { afterPrefix, type CommandId, commands, keysOf, shortcut, shown } from "./commands.ts";
 
 const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
 const ids = Object.keys(commands) as CommandId[];
+/** Whether the page runs as an installed app. */
+const installed = (is: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: is && query.includes("standalone") }));
+beforeEach(() => void installed(true));
+
+it("leaves the browser its own window and tab keys until the page is an installed app", () => {
+  installed(false);
+  for (const code of ["KeyN", "KeyT", "KeyW"]) {
+    expect(shortcut(key({ code, ctrlKey: true, shiftKey: true }), false)).toBeUndefined();
+    expect(shortcut(key({ code, metaKey: true }), true)).toBeUndefined();
+  }
+  expect([keysOf("closePane", false), keysOf("newTab", true)]).toEqual([["Ctrl+B x", "Shift+Alt+W"], ["⌃B c", "⌥⇧T"]]);
+  // The others are the page's in a tab too.
+  expect(shortcut(key({ code: "KeyD", ctrlKey: true, shiftKey: true }), false)).toBe("splitRight");
+  installed(true);
+  expect(keysOf("closePane", false)).toEqual(["Ctrl+B x", "Shift+Alt+W", "Ctrl+Shift+W"]);
+});
 
 /** The designs' keys, as `event.code` and modifiers, on a Mac and elsewhere. */
 const DIRECT: [CommandId, KeyboardEventInit, KeyboardEventInit][] = [

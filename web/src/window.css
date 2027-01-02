@@ -244,6 +244,13 @@ button.row:focus-visible {
   font-weight: 600;
 }
 
+/* On a light ground the host's colour needs more of the text's: 4.9:1. */
+@media (prefers-color-scheme: light) {
+  .chip {
+    color: color-mix(in srgb, var(--host) 50%, var(--text));
+  }
+}
+
 .chip svg {
   width: 13px;
   height: 13px;
@@ -390,7 +397,8 @@ dialog::backdrop {
 }
 
 .pane .folder {
-  flex: 0 100 auto;
+  /* All of it gives way before the name does. */
+  flex: 0 100000 auto;
   min-width: 0;
 }
 

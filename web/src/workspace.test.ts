@@ -270,12 +270,12 @@ it("says why a session could not be started or ended", async () => {
   const created = ws.create();
   refuse(server.all("create")[0]!.id, "too many panes");
   await created;
-  expect(link.error.value).toBe("Couldn't start a session: too many panes");
+  expect(link.error.value).toBe("Couldn't start a session.");
   const ended = ws.end(1);
   expect(link.error.value).toBe("");
   refuse(server.all("kill")[0]!.id, "no such pane");
   await ended;
-  expect(link.error.value).toBe("Couldn't end the session: no such pane");
+  expect(link.error.value).toBe("Couldn't end the session.");
   // A request cut off by the connection is no news.
   link.error.value = "";
   const cut = ws.create();

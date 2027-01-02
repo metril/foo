@@ -1,6 +1,6 @@
 // The page once logged in: the sessions, and the shown ones' panes.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { bind, commands, type CommandId, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
+import { bind, type Command, commands, type CommandId, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
 import { install } from "../keys.ts";
 import type { Link } from "../link/link.ts";
 import { sessionView, steady } from "../model/status.ts";
@@ -58,7 +58,7 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
         <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
       <PaneMenu />
-      {ui.dialog.value?.kind === "keys" && <Keys />}
+      {ui.dialog.value?.kind === "keys" && <Keys workspace={workspace} />}
     </div>
   );
 }
@@ -98,7 +98,7 @@ function PaneMenu() {
 const GROUPS: Group[] = ["Panes", "Move", "Resize", "Tabs", "Sessions", "Other"];
 
 /** What can be pressed, made from the commands, with this platform's keys. */
-function Keys() {
+function Keys({ workspace }: { workspace: Workspace }) {
   const ref = useRef<HTMLDialogElement>(null);
   const close = () => void (ui.dialog.value = undefined);
   useLayoutEffect(() => {
@@ -111,12 +111,16 @@ function Keys() {
     };
   }, []);
   const prefix = mac ? "⌃B" : "Ctrl+B";
+  // A host that keeps no layout has only its sessions to go between.
+  const arranges = !!workspace.model.layouts.value;
+  const works = (c: Command) => arranges || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession");
   const rows = (group: Group) => {
     const listed = Object.values(commands)
-      .filter((c) => c.group === group && c.keys.length && !c.id.startsWith("tab"))
-      .map((c): [string, string[]] => [c.label, keysOf(c.id)]);
+      .filter((c) => c.group === group && (c.keys.length || c.id === "movePane") && !c.id.startsWith("tab") && works(c))
+      // It has no key: it is in the pane's menu.
+      .map((c): [string, string[]] => [c.label, c.id === "movePane" ? [`${keysOf("menu")[0]}, Arrange`] : keysOf(c.id)]);
     // Ten rows would say no more than one.
-    if (group === "Tabs") listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);
+    if (group === "Tabs" && arranges) listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);
     if (group === "Other") listed.push([`Send ${prefix} to the program`, [`${prefix} ${prefix}`]]);
     return listed;
   };
@@ -134,7 +138,7 @@ function Keys() {
     >
       <h1 id="keys-title">Keyboard shortcuts</h1>
       <div class="groups">
-        {GROUPS.map((group) => (
+        {GROUPS.filter((group) => rows(group).length).map((group) => (
           <section key={group}>
             <h2>{group}</h2>
             <dl>

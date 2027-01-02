@@ -126,8 +126,9 @@ export function install(workspace: Workspace): () => void {
     }
     if (!MODIFIERS.has(event.key)) tail = false;
 
-    if (ui.drag.peek() && event.key === "Escape") {
+    if (event.key === "Escape" && (ui.drag.peek() || ui.resizing.peek())) {
       eat(event);
+      ui.resizing.peek()?.();
       return void (ui.drag.value = undefined);
     }
     if (owner) {
@@ -150,6 +151,8 @@ export function install(workspace: Workspace): () => void {
       }
       if (prefix) {
         end();
+        // What is typed at a password field is not the program's.
+        if ((event.target as Element).matches?.("input[type=password]")) return;
         return ui.panes.get(arrangement.focused.peek())?.send(Uint8Array.of(2));
       }
       return resolve(afterPrefix(event, mac), event.timeStamp);

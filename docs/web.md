@@ -105,6 +105,8 @@ copy it. Browsers also restrict the clipboard there.
   sends one to the program. Closing ends an idle shell only; anything else goes
   on running.
 - ⇧⌥N new session, ⇧⌥S to the session list and back, ⇧⌥P the password field.
+  Installed as an app, Ctrl+Shift+N, T and W (⌘ on a Mac) also make a session,
+  make a tab and close a pane; in a browser tab they are the browser's.
   In the list, right-click or Shift+F10 ends a session.
 - Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
 - Without WebGL 2, text after a flag emoji is drawn one cell to the left.

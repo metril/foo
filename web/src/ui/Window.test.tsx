@@ -704,7 +704,10 @@ it("says in words what the host would not do, and leaves the layout", async () =
   const { workspace, answer, link } = await arranged([[1, 2]]);
   after("x");
   await answer("close", { case: "error", value: { code: "busy", message: "the server is busy" } });
-  expect(link.error.value).toBe("Couldn't close the pane: the server is busy");
+  expect(link.error.value).toBe("Couldn't close the pane.");
+  after("x");
+  await answer("close", { case: "error", value: { code: "no_such_pane", message: "pane 1" } });
+  expect(link.error.value).toBe("That pane has closed.");
   expect(workspace.arrangement.shown.value.map((s) => panesOf(s.root))).toEqual([[1, 2]]);
 });
 
@@ -786,6 +789,32 @@ it("keeps the pointer through a drag, and ends one whose button was let go unhea
   pointer("pointerup", 80);
   expect([captured, server.all("place")]).toEqual([[gap, header], []]);
   HTMLElement.prototype.setPointerCapture = capture;
+});
+
+it("cancels a gap drag with Escape, which reaches nothing else", async () => {
+  const { server } = await arranged([[1, 2]]);
+  sized();
+  pointer("pointerdown", 500, 100, $(".gap"));
+  pointer("pointermove", 700);
+  await frame();
+  expect(press("Escape", { code: "Escape" })).toBe(true);
+  pointer("pointermove", 800);
+  await frame();
+  expect(weights(server)).toEqual([[7000, 3000], [5000, 5000]]);
+});
+
+it("ends a gap drag when another client changes that split", async () => {
+  const { server, event } = await arranged([[1, 2]]);
+  sized();
+  pointer("pointerdown", 500, 100, $(".gap"));
+  pointer("pointermove", 600);
+  await frame();
+  const split = { weight: 1, kind: { case: "split", value: { split: 9, children: [leaf(1, 2000), leaf(2, 8000)] } } };
+  event(0, { case: "session", value: { session: 1, tabs: [{ tab: 1, root: split }] } });
+  pointer("pointermove", 800);
+  await frame();
+  expect(weights(server)).toEqual([[6000, 4000]]);
+  expect([...document.querySelectorAll<HTMLElement>(".slot:not([hidden])")].map((s) => s.style.width)).toEqual(["20%", "80%"]);
 });
 
 it("resizes by the arrows on a focused gap, and evens it by a double click", async () => {
@@ -986,6 +1015,34 @@ it("asks nothing before ending an idle session from its row", async () => {
   press("F10", { shiftKey: true }, rows()[0]!);
   act(() => document.querySelector<HTMLElement>("[role=menuitem]")!.click());
   expect([$("dialog"), server.all("endSession").map((r) => r.force), server.all("kill")]).toEqual([null, [false], []]);
+});
+
+it("lists the pane menu's Move, and below version 3 only what works there", async () => {
+  await arranged([[1, 2]]);
+  after("?");
+  expect($("dialog").textContent).toContain("Move pane…Ctrl+B >, Arrange");
+  act(() => render(null, document.body));
+  const old = fake(pane(1));
+  old.draw();
+  act(() => commands.keys.run());
+  expect([/Split|Resize|Close pane|Move pane/.test($("dialog").textContent!), $("dialog").textContent!.includes("New session")]).toEqual([false, true]);
+});
+
+it("pastes into a password field that has the keyboard, and never into its program", async () => {
+  const { server, views } = await arranged([[1]]);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: vi.fn().mockResolvedValue("hunter2\n") } });
+  act(() => server.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  await act(async () => commands.password.run());
+  await vi.waitFor(() => expect(password()).not.toBeNull());
+  password().focus();
+  press("b", { ctrlKey: true, code: "KeyB" }, password());
+  press("]", {}, password());
+  await vi.waitFor(() => expect(password().value).toBe("hunter2"));
+  // Nor is the prefix twice the program's while the keyboard is in the field.
+  press("b", { ctrlKey: true, code: "KeyB" }, password());
+  press("b", { ctrlKey: true, code: "KeyB" }, password());
+  expect([views[0]!.log.filter((line) => line.startsWith("paste")), inputs(server)]).toEqual([[], []]);
+  vi.unstubAllGlobals();
 });
 
 it("says once in the header that the browser will not paste", async () => {

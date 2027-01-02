@@ -22,6 +22,8 @@ export interface Shortcut {
   meta?: boolean;
   /** Only on a Mac, or only elsewhere. */
   mac?: boolean;
+  /** Only when installed: in a tab the browser keeps it for its own window and tabs. */
+  app?: boolean;
 }
 
 export type Way = "left" | "right" | "up" | "down";
@@ -67,6 +69,8 @@ export interface Ui {
   moving: Signal<Moving | undefined>;
   /** A pane being dragged by its header, and what it is over. */
   drag: Signal<{ pane: number; over?: Over } | undefined>;
+  /** A gap being dragged: what puts it back. */
+  resizing: Signal<(() => void) | undefined>;
   menu: Signal<{ pane: number; x: number; y: number } | undefined>;
   dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean; running: string } | undefined>;
   renaming: Signal<{ session: number } | { tab: number } | undefined>;
@@ -80,6 +84,7 @@ const state = (): Ui => ({
   prefix: signal(false),
   moving: signal(),
   drag: signal(),
+  resizing: signal(),
   menu: signal(),
   dialog: signal(),
   renaming: signal(),
@@ -167,6 +172,7 @@ const chord = (code: string, pc = code, shift = false): Shortcut[] => [
   { code, meta: true, shift, mac: true },
   { code: pc, ctrl: true, shift: true, mac: false },
 ];
+const installed = (keys: Shortcut[]) => keys.map((k) => ({ ...k, app: true }));
 const everywhere = (code: string): Shortcut => ({ code, shift: true, alt: true });
 
 function pane(label: string, group: Group, keys: Shortcut[], enabled: (id: number) => unknown, run: (id: number) => void): Def {
@@ -248,7 +254,7 @@ const split = (label: string, down: boolean, keys: Shortcut[]) =>
 
 const DEFS: Record<CommandId, Def> = {
   newSession: {
-    label: "New session", group: "Sessions", keys: [everywhere("KeyN"), ...chord("KeyN")],
+    label: "New session", group: "Sessions", keys: [everywhere("KeyN"), ...installed(chord("KeyN"))],
     enabled: () => true, run: () => void workspace.create(),
   },
   endSession: {
@@ -279,7 +285,7 @@ const DEFS: Record<CommandId, Def> = {
   },
 
   newTab: {
-    label: "New tab", group: "Tabs", keys: [after("c"), everywhere("KeyT"), ...chord("KeyT")],
+    label: "New tab", group: "Tabs", keys: [after("c"), everywhere("KeyT"), ...installed(chord("KeyT"))],
     // With no session in the window, it makes one.
     enabled: () => (current() ? layouts() : online()),
     run: () => void (current() ? workspace.newTab(current()!.session, focused()) : workspace.create()),
@@ -306,7 +312,7 @@ const DEFS: Record<CommandId, Def> = {
     workspace.arrangement.focus(id);
     workspace.arrangement.zoom();
   }),
-  closePane: pane("Close pane", "Panes", [after("x"), everywhere("KeyW"), ...chord("KeyW")], (id) => layouts() && here(id), (id) => void workspace.close(id)),
+  closePane: pane("Close pane", "Panes", [after("x"), everywhere("KeyW"), ...installed(chord("KeyW"))], (id) => layouts() && here(id), (id) => void workspace.close(id)),
   movePane: pane("Move pane…", "Panes", [], (id) => layouts() && (here(id)?.panes.length ?? 0) > 1, (id) => {
     const { arrangement } = workspace;
     arrangement.focus(id);
@@ -364,11 +370,20 @@ export const commands = Object.fromEntries(
   Object.entries(DEFS).map(([id, def]) => [id, { id: id as CommandId, ...def }]),
 ) as Record<CommandId, Command>;
 
-/** The clipboard's text goes to the pane, if the browser gives it. */
+/**
+ * The clipboard's text goes to the pane, if the browser gives it. With the
+ * keyboard in a password field it goes there, or nowhere: never to the program.
+ */
 async function paste(pane: number): Promise<void> {
+  const at = document.activeElement;
+  const field = at instanceof HTMLInputElement && at.type === "password" ? at : undefined;
   try {
     const text = await navigator.clipboard.readText();
-    ui.panes.get(pane)?.paste(text);
+    if (!field) ui.panes.get(pane)?.paste(text);
+    else if (document.activeElement === field && field.closest(`[data-pane="${pane}"]`)) {
+      // As a paste into a one-line field: without its line breaks.
+      field.setRangeText(text.replace(/[\r\n]/g, ""), field.selectionStart ?? 0, field.selectionEnd ?? 0, "end");
+    }
   } catch {
     // Refused, or not there without https.
     ui.said.value = { pane, text: "The browser refused to paste." };
@@ -378,7 +393,10 @@ async function paste(pane: number): Promise<void> {
 // The keys.
 
 const all = Object.values(commands);
-const ours = (key: Shortcut, isMac: boolean) => key.mac === undefined || key.mac === isMac;
+/** A window of its own, with none of the browser's tabs around it. */
+const OWN_WINDOW = ["standalone", "minimal-ui", "window-controls-overlay"].map((mode) => `(display-mode: ${mode})`).join(", ");
+const ours = (key: Shortcut, isMac: boolean) =>
+  (key.mac === undefined || key.mac === isMac) && (!key.app || !!globalThis.matchMedia?.(OWN_WINDOW).matches);
 
 /** The command of a chord. */
 export function shortcut(event: KeyboardEvent, isMac: boolean): CommandId | undefined {

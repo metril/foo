@@ -32,6 +32,15 @@ const NOTICES: Record<string, string> = {
   screen_disabled: "This screen may not survive a reload.",
 };
 
+/** What is said of a request the host refused, by its code. */
+const REFUSED: Record<string, string> = {
+  no_such_pane: "That pane has closed.",
+  no_such_session: "That session has ended.",
+  no_such_tab: "That tab has closed.",
+  no_such_split: "Those panes have changed.",
+  bad_layout: "The panes can't be arranged that way.",
+};
+
 /** Where a pane goes. */
 type To = NonNullable<MessageInitShape<typeof TargetSchema>["to"]>;
 
@@ -379,7 +388,8 @@ export class Workspace {
     return this.weights.peek().get(split) ?? this.weightsHeld(split);
   }
 
-  private weightsHeld(split: number): readonly number[] | undefined {
+  /** The weights the host has for a split. */
+  weightsHeld(split: number): readonly number[] | undefined {
     const find = (node: Node | undefined): Node[] | undefined => {
       if (node?.kind.case !== "split") return;
       const { children } = node.kind.value;
@@ -402,6 +412,14 @@ export class Workspace {
     this.weights.value = new Map(this.weights.peek()).set(split, weights);
     this.due.add(split);
     this.frame ||= requestAnimationFrame(() => this.flush());
+  }
+
+  /** Drops what a split was being given: the host's is drawn. */
+  unweigh(split: number): void {
+    this.due.delete(split);
+    const next = new Map(this.weights.peek());
+    next.delete(split);
+    this.weights.value = next;
   }
 
   /** Sends what is due now: the last of a drag always goes out. */
@@ -446,7 +464,8 @@ export class Workspace {
     } catch (error) {
       // Cut off with its connection, which the page already shows.
       if (this.link && error instanceof FooError && error.code !== "closed") {
-        const said = (this.link.error.value = `${failure}: ${error.message}`);
+        // Never the host's own text.
+        const said = (this.link.error.value = REFUSED[error.code] ?? `${failure}.`);
         clearTimeout(this.forget);
         this.forget = setTimeout(() => this.link?.error.peek() === said && this.unsaid(), SAID_MS);
       }
