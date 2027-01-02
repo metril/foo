@@ -16,6 +16,8 @@ export function Filter({ found }: { found?: ReadonlySet<string> }) {
           class="icon round"
           aria-label={commands.filter.label}
           title={`${commands.filter.label} (${shown("filter")})`}
+          // The keyboard stays where it is, to be gone back to.
+          onPointerDown={(event) => event.preventDefault()}
           onClick={() => commands.filter.run()}
         >
           <Icon name="filter" />
