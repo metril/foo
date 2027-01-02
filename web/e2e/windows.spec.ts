@@ -340,3 +340,29 @@ test("finds a closed window where the browser has no locks", async ({ page, cont
   await expect(panes(page)).toHaveCount(2);
 });
 
+
+test("never draws in the main page what is split off in a pane's window, nor resizes the neighbour", async ({ page, host, faults }) => {
+  const [first, second] = await split(host, page, faults);
+  const own = await opened(page, () => undock(pane(page, second)).click());
+  await expect(panes(page)).toHaveCount(1);
+  await pane(page, first).locator("h2").click();
+  await keyboard(page, first);
+  const term = new Term(page);
+  await term.enter("trap 'echo re$((1))sized' WINCH; echo set-$((1+1))");
+  await term.shows(/set-2/);
+  await page.evaluate(() => {
+    const seen = ((window as unknown as { seen: Set<string> }).seen = new Set<string>());
+    const look = () => document.querySelectorAll<HTMLElement>(".pane[data-pane]").forEach((p) => seen.add(p.dataset.pane!));
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true });
+    look();
+  });
+
+  for (const [count, key] of [[2, "%"], [3, '"']] as const) {
+    await tmux(own, key);
+    await expect(own.locator(".slot:not([hidden]) .term.live")).toHaveCount(count);
+  }
+  await term.enter("echo end-$((2+1))");
+  await term.shows(/end-3/);
+  expect(await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen])).toEqual([String(first)]);
+  expect(await term.text()).not.toContain("re1sized");
+});

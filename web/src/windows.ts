@@ -314,6 +314,8 @@ export class Windows {
         const tab = entry && this.panes.tabOf(entry.panes[0] ?? 0);
         if (tab === undefined) return;
         entry!.base = new Set(this.panes.ofTab(tab));
+        // What is split off is then its own from the first the host tells of it.
+        this.changed.value = this.changed.peek() + 1;
         return;
       }
       case "bye":

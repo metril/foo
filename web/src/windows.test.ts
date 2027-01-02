@@ -98,13 +98,14 @@ function browser() {
 
 const KEY = "h.1";
 const panes = new Map([[1, 10], [2, 10], [3, 30]]);
+const listed = signal(0);
 function main(world: ReturnType<typeof browser>, session?: Map<string, string>) {
   const at = world.page(session);
   const scope = signal(KEY);
   const windows = new Windows(at.env, at.bus, {
     scope,
     has: (what: Out) => ("pane" in what ? panes.has(what.pane) : [...panes.values()].includes(what.tab)),
-    ofTab: (tab) => [...panes].filter(([, t]) => t === tab).map(([p]) => p),
+    ofTab: (tab) => (listed.value, [...panes]).filter(([, t]) => t === tab).map(([p]) => p),
     tabOf: (pane) => panes.get(pane),
   });
   return { ...at, at, windows, scope, hidden: () => [...windows.hidden.value] };
@@ -238,9 +239,9 @@ it("hides what a window splits off, from before the host tells of it", async () 
   await settle();
   c.own.splitting();
   await settle();
+  // Nothing but the host's own telling draws the page again.
   panes.set(4, 30);
-  a.scope.value = "";
-  a.scope.value = KEY;
+  listed.value++;
   expect(a.hidden()).toEqual([3, 4]);
   c.own.add(4);
   await settle();
