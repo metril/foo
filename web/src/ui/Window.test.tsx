@@ -897,6 +897,65 @@ it("goes to the New session button when the last pane closes, where Ctrl+B c mak
   expect(server.all("create").map((c) => c.target)).toEqual([undefined]);
 });
 
+/** An `arranged` page, and what is typed at its terminals and sent to its panes. */
+async function typedInto(...sessions: number[][][]) {
+  const made = await arranged(...sessions);
+  const { server, events, views, answer, event } = made;
+  const type = (view: number, text: string) => act(() => events[view]!.input(new TextEncoder().encode(text)));
+  const sent = () => server.sent.flatMap((m) => ("input" in m ? [[m.pane, m.input]] : []));
+  /** The host has made pane 2 beside pane 1, and its terminal is attached. */
+  const splits = async () => {
+    event(2, { case: "created", value: pane(2, idle as never) });
+    event(0, { case: "session", value: { session: 1, tabs: [{ tab: 1, root: row(1, 2) }] } });
+    await answer("create", { case: "createReply", value: { pane: 2 } });
+    await vi.waitFor(() => expect(views).toHaveLength(2));
+    await vi.waitFor(() => expect(server.all("attach").map((a) => a.pane)).toContain(2));
+    act(() => server.say({ case: "attached", value: { pane: 2, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  };
+  return { ...made, type, sent, splits };
+}
+
+it("holds what is typed after a split for the new pane, in order", async () => {
+  const { type, sent, splits } = await typedInto([[1]]);
+  after("%");
+  type(0, "l");
+  expect(sent()).toEqual([]);
+  await splits();
+  type(1, "s");
+  expect(sent()).toEqual([[2, "l"], [2, "s"]]);
+});
+
+it("gives held typing back to the old pane if the split is refused", async () => {
+  const { type, sent, answer } = await typedInto([[1]]);
+  after("%");
+  type(0, "ls");
+  await answer("create", { case: "error", value: { code: "spawn_failed", message: "no" } });
+  expect(sent()).toEqual([[1, "ls"]]);
+  type(0, "x");
+  expect(sent().at(-1)).toEqual([1, "x"]);
+});
+
+it("holds for the neighbour what is typed after a close", async () => {
+  const { type, sent, answer, event, server } = await typedInto([[1, 2]]);
+  act(() => server.say({ case: "attached", value: { pane: 2, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  after("x");
+  type(0, "ls");
+  await answer("close", { case: "closeReply", value: { result: 1 } });
+  expect(sent()).toEqual([]);
+  event(1, { case: "exited", value: 0 });
+  expect(sent()).toEqual([[2, "ls"]]);
+});
+
+it("drops held typing with the connection, and beyond 64 KiB, and says so", async () => {
+  const { type, sent, link } = await typedInto([[1]]);
+  after("%");
+  type(0, "a".repeat(65536));
+  type(0, "b");
+  expect(mode()).toBe("Too much typed at once: some was dropped.");
+  act(() => void (link.client.value = undefined));
+  expect([sent(), mode()]).toEqual([[], "What you typed was not sent."]);
+});
+
 it("asks nothing before ending an idle session from its row", async () => {
   const { server } = await arranged([[1]]);
   press("F10", { shiftKey: true }, rows()[0]!);

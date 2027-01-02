@@ -3,6 +3,7 @@
 import { create, equals, type MessageInitShape } from "@bufbuild/protobuf";
 import { batch, effect, signal, untracked } from "@preact/signals";
 import { Arrangement } from "./arrangement.ts";
+import { ui } from "./commands.ts";
 import {
   CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
   PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, SwapSchema, type TargetSchema,
@@ -19,6 +20,8 @@ import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 const AWAY_MS = 10_000;
 /** How long what the server refused stays said. */
 const SAID_MS = 8_000;
+/** The most typing held for a pane that is not there yet. */
+const HELD_BYTES = 64 * 1024;
 /**
  * What the server says unasked that the person should know. A `screen_reset`
  * needs nothing: the screen goes on by itself.
@@ -31,6 +34,22 @@ const NOTICES: Record<string, string> = {
 
 /** Where a pane goes. */
 type To = NonNullable<MessageInitShape<typeof TargetSchema>["to"]>;
+
+/** Typed while a request that moves the keyboard is unanswered. */
+interface Held {
+  /** The pane that had the keyboard. */
+  from: number;
+  /** Whose input is held. */
+  panes: Set<number>;
+  /** The latest request, which decides where it goes. */
+  request: number;
+  /** A close was answered: the pane the keyboard goes on to gets it. */
+  closed?: boolean;
+  /** The pane it goes to, once known. */
+  to?: number;
+  chunks: Uint8Array[];
+  size: number;
+}
 
 const besides = ({ beside, down, before }: Move) => ({ case: "beside" as const, value: { pane: beside, down, before } });
 
@@ -50,11 +69,16 @@ export class Workspace {
   private readonly sent = new Map<number, readonly number[]>();
   private frame = 0;
   private forget?: ReturnType<typeof setTimeout>;
+  private held?: Held;
+  private requests = 0;
   /** What the link's client is to call. */
   readonly events: ClientEvents = {
     list: (reply) => this.listed(reply),
     event: (event) => this.event(event),
-    attached: (attached, id) => this.streams.of(attached.pane)?.attached(attached, id),
+    attached: (attached, id) => {
+      this.streams.of(attached.pane)?.attached(attached, id);
+      this.handOver();
+    },
     output: (pane, bytes) => this.streams.of(pane)?.output(bytes),
     snapshot: (pane, bytes) => this.streams.of(pane)?.snapshot(bytes),
     // Permissions come later: until then, no program gets anything.
@@ -135,6 +159,7 @@ export class Workspace {
         untracked(() => {
           if (shown && shown !== focused && Object.values(NOTICES).includes(link.error.peek())) this.unsaid();
           shown = focused;
+          this.passOn();
         });
       }),
       // The server would not start.
@@ -166,9 +191,11 @@ export class Workspace {
     }
     const { cols, rows } = this.streams.of(this.arrangement.focused.peek())?.size() ?? { cols: 0, rows: 0 };
     const value = create(CreateSchema, { cols, rows });
+    const held = this.hold(this.arrangement.focused.peek());
     const reply = await this.asked("Couldn't start a session", client.request({ case: "create", value }));
     // A session made so takes its pane's number.
     if (reply?.case === "createReply") this.arrangement.show({ session: reply.value.pane, pane: reply.value.pane });
+    this.give(held, reply?.case === "createReply" ? reply.value.pane : undefined);
   }
 
   /**
@@ -216,8 +243,10 @@ export class Workspace {
     if (!client) return;
     const { cols, rows } = this.streams.of(like)?.size() ?? { cols: 0, rows: 0 };
     const value = create(CreateSchema, { cols, rows, cwd, target: { to } });
+    const held = this.hold(this.arrangement.focused.peek());
     const reply = await this.asked("Couldn't open a shell", client.request({ case: "create", value }));
     if (reply?.case === "createReply") this.reveal(reply.value.pane);
+    this.give(held, reply?.case === "createReply" ? reply.value.pane : undefined);
   }
 
   /** Shows the pane where it now is, with the keyboard. */
@@ -231,6 +260,7 @@ export class Workspace {
   async close(pane: number): Promise<void> {
     const client = this.client;
     if (!client) return;
+    const held = pane === this.arrangement.focused.peek() ? this.hold(pane) : undefined;
     // Before it goes: the view is not to follow it, and the keyboard goes on.
     this.arrangement.ending(pane);
     const request = client.request({ case: "close", value: create(CloseSchema, { pane }) }).catch((error: unknown) => {
@@ -238,9 +268,67 @@ export class Workspace {
       throw error;
     });
     const reply = await this.asked("Couldn't close the pane", request);
-    if (reply?.case !== "closeReply" || reply.value.result !== CloseReply_Result.KEPT) return;
-    this.arrangement.spared(pane);
-    this.takeOut(reply.value.session);
+    if (reply?.case !== "closeReply") return this.give(held, undefined);
+    if (reply.value.result === CloseReply_Result.KEPT) {
+      this.arrangement.spared(pane);
+      this.takeOut(reply.value.session);
+    }
+    if (held === undefined || this.held?.request !== held) return;
+    this.held.closed = true;
+    this.passOn();
+  }
+
+  /** True if the input is kept for the pane the keyboard is going to. */
+  holds(pane: number, bytes: Uint8Array): boolean {
+    const held = this.held;
+    if (!held?.panes.has(pane)) return false;
+    if (held.size + bytes.length > HELD_BYTES) {
+      ui.said.value = { pane: held.from, text: "Too much typed at once: some was dropped." };
+    } else {
+      held.size += bytes.length;
+      held.chunks.push(bytes);
+    }
+    return true;
+  }
+
+  /** Before a request that will move the keyboard off `pane`: its number, for `give`. */
+  private hold(pane: number): number | undefined {
+    // A password typed here is not for the next pane.
+    if (!pane || this.model.panes.peek().get(pane)?.asksSecret) return;
+    const request = ++this.requests;
+    const held = (this.held ??= { from: pane, panes: new Set(), request, chunks: [], size: 0 });
+    held.panes.add(pane);
+    held.request = request;
+    held.closed = held.to = undefined;
+    return request;
+  }
+
+  /** The request was answered: what is held goes to `to`, or back where it was typed. */
+  private give(request: number | undefined, to: number | undefined): void {
+    const held = this.held;
+    if (!held || held.request !== request) return;
+    held.to = to ?? held.from;
+    held.panes.add(held.to);
+    // Gone meanwhile: there is nothing to give it back to.
+    if (to === undefined && !this.streams.of(held.to)) this.held = undefined;
+    else this.handOver();
+  }
+
+  /** After a close: once the keyboard has left the pane, what was typed follows. */
+  private passOn(): void {
+    const held = this.held;
+    const focused = this.arrangement.focused.peek();
+    if (!held?.closed || focused === held.from) return;
+    held.closed = false;
+    if (focused) this.give(held.request, focused);
+    else this.held = undefined;
+  }
+
+  private handOver(): void {
+    const held = this.held;
+    if (!held?.to || !this.streams.of(held.to)?.ready) return;
+    this.held = undefined;
+    for (const bytes of held.chunks) ui.panes.get(held.to)?.send(bytes);
   }
 
   /** Out of the window, not ended; the only one shown gives way to the one used before. */
@@ -375,6 +463,8 @@ export class Workspace {
     this.online.value = !!client;
     // Nothing on its way is answered now.
     this.sent.clear();
+    if (!client && this.held?.size) ui.said.value = { pane: this.held.from, text: "What you typed was not sent." };
+    if (!client) this.held = undefined;
     if (!client) this.weights.value = new Map();
     // What was refused on a connection that is gone no longer matters.
     if (!client && had) this.unsaid();
@@ -416,6 +506,7 @@ export class Workspace {
   private event(event: Event): void {
     const { pane, kind } = event;
     // Before the layout follows: a password field then keeps its pane's place.
+    if (kind.case === "exited" && this.held?.to === pane) this.held = undefined;
     if (kind.case === "exited") this.streams.of(pane)?.ended();
     else if (kind.case === "resized") this.streams.of(pane)?.resized(kind.value.cols, kind.value.rows);
     batch(() => {

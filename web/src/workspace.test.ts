@@ -689,7 +689,7 @@ it("keeps what is typed as the page comes into use", async () => {
   vi.mocked(document.hasFocus).mockReturnValue(true);
   press();
   all.made.get(1)!.stream.input(new TextEncoder().encode("ls"));
-  await vi.waitFor(() => expect(all.server.sent.at(-1)).toEqual({ input: "ls" }));
+  await vi.waitFor(() => expect(all.server.sent.at(-1)).toMatchObject({ input: "ls" }));
   expect(all.server.all("attach")).toHaveLength(2);
 });
 

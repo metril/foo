@@ -65,9 +65,9 @@ export class FakeView implements TerminalView {
 
 export function connection(on: ClientEvents) {
   /** What the page sent: requests, and input as its text. */
-  const sent: (ClientMessage | { input: string })[] = [];
-  const reader = new FrameReader((type, _, payload) =>
-    sent.push(type === INPUT ? { input: text.decode(payload) } : fromBinary(ClientMessageSchema, payload)),
+  const sent: (ClientMessage | { input: string; pane: number })[] = [];
+  const reader = new FrameReader((type, pane, payload) =>
+    sent.push(type === INPUT ? { input: text.decode(payload), pane } : fromBinary(ClientMessageSchema, payload)),
   );
   const client = new FooClient((bytes) => reader.push(bytes.slice()), on);
   /** Attach requests answered, so that a later `attached` is the server's own. */

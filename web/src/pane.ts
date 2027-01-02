@@ -83,6 +83,11 @@ export class PaneStream {
     this.view.focus();
   }
 
+  /** Attached or asked for, so that input is taken. */
+  get ready(): boolean {
+    return this.client !== undefined;
+  }
+
   paste(text: string): void {
     this.view.paste(text);
   }

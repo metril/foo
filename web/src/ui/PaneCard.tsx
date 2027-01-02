@@ -42,6 +42,8 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
   const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
   /** Typed, pasted, or sent by a command. */
   const input = (bytes: Uint8Array) => {
+    // The keyboard is on its way to another pane.
+    if (workspace.holds(pane, bytes)) return;
     live.prompt?.typed(bytes);
     live.stream?.input(bytes);
   };
