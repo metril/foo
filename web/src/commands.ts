@@ -184,6 +184,14 @@ export function endSession(id: number): void {
 
 const toFocused = () => workspace.arrangement.focus(workspace.arrangement.focused.peek());
 
+/** Back to `to` as a dialog closes; if it is gone, to the focused pane. */
+export function giveBack(to: HTMLElement | null | undefined): void {
+  to?.focus();
+  if (to && to !== document.body && document.activeElement === to) return;
+  peek.value = false;
+  toFocused();
+}
+
 // The table.
 
 type Def = Omit<Command, "id">;

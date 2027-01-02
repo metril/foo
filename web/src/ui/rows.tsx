@@ -425,7 +425,8 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     onFocusOut: () =>
       // Once the keyboard is where it is going, or back after a row moved.
       queueMicrotask(() => {
-        if (!nav.current || nav.current.contains(document.activeElement)) return;
+        // A dialog opened from the list gives the keyboard back to it.
+        if (!nav.current || nav.current.contains(document.activeElement) || ui.dialog.peek()) return;
         setAt(undefined);
         peek.value = false;
       }),

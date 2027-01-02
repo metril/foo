@@ -1,6 +1,6 @@
 // The question before a session with something running in it is ended.
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { ui } from "../commands.ts";
+import { giveBack, ui } from "../commands.ts";
 import type { Workspace } from "../workspace.ts";
 
 export function EndDialog({ workspace }: { workspace: Workspace }) {
@@ -27,7 +27,7 @@ function Question({ workspace, session, name, several, why }: {
     return () => {
       // While it is still modal, nothing outside it can take the focus.
       dialog.close();
-      (next.current ?? had)?.focus();
+      giveBack(next.current ?? had);
     };
   }, []);
   // From the list, the keyboard goes on to a neighbour of the row that goes.

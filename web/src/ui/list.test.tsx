@@ -355,3 +355,36 @@ it("carries the keyboard over between a side and a bar, to the same row or else 
   await settle();
   expect(at()).toBe("s1");
 });
+
+/** A hidden list that the keyboard is in. */
+async function peeked(sessions: Sessions) {
+  const made = page(sessions);
+  act(() => commands.toggleList.run());
+  act(() => commands.toList.run());
+  await settle();
+  return made;
+}
+
+it("keeps a hidden list shown while a dialog opened from it is up", async () => {
+  await peeked([[[1]], [[2]]]);
+  act(() => commands.keys.run());
+  act(() => $("dialog button").focus());
+  await settle();
+  expect($(".sidebar")).toBeTruthy();
+  act(() => void (ui.dialog.value = undefined));
+  await settle();
+  expect(at()).toBe("s1");
+});
+
+it("goes to the pane from a dialog when the row it was opened from is gone", async () => {
+  const { workspace, event } = await peeked([[[1]], [[2]]]);
+  focus("s2");
+  act(() => void (ui.dialog.value = { kind: "end", session: 2, name: "shell", several: false, why: "" }));
+  act(() => $("dialog button").focus());
+  await settle();
+  event(0, { case: "sessionClosed", value: 2 });
+  const toTerminal = vi.spyOn(workspace.arrangement, "focus");
+  click([...document.querySelectorAll("dialog button")].find((b) => b.textContent === "Cancel")!);
+  await settle();
+  expect([toTerminal.mock.calls.at(-1), $(".sidebar")]).toEqual([[1], null]);
+});

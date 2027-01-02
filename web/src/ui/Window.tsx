@@ -1,6 +1,6 @@
 // The page once logged in: the sessions, and the shown ones' panes.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { bind, type Command, commands, type CommandId, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
+import { bind, type Command, commands, type CommandId, giveBack, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
 import { install } from "../keys.ts";
 import type { Link } from "../link/link.ts";
 import { loadPrefs, peek, prefs } from "../list.ts";
@@ -126,7 +126,7 @@ function Keys({ workspace }: { workspace: Workspace }) {
     dialog.showModal();
     return () => {
       dialog.close();
-      from?.focus();
+      giveBack(from);
     };
   }, []);
   const prefix = mac ? "⌃B" : "Ctrl+B";
