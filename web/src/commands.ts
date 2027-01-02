@@ -280,7 +280,9 @@ const DEFS: Record<CommandId, Def> = {
 
   newTab: {
     label: "New tab", group: "Tabs", keys: [after("c"), everywhere("KeyT"), ...chord("KeyT")],
-    enabled: () => layouts() && !!current(), run: () => void workspace.newTab(current()!.session, focused()),
+    // With no session in the window, it makes one.
+    enabled: () => (current() ? layouts() : online()),
+    run: () => void (current() ? workspace.newTab(current()!.session, focused()) : workspace.create()),
   },
   closeTab: {
     label: "Close tab", group: "Tabs", keys: [after("&")],

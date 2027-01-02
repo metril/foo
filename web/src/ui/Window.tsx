@@ -39,7 +39,7 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   const none = !arrangement.shown.value.length;
   useLayoutEffect(() => {
     const at = document.activeElement;
-    if (none && (!at || at === document.body || at.closest("[hidden]"))) document.querySelector<HTMLElement>(".row")?.focus();
+    if (none && (!at || at === document.body || at.closest("[hidden]"))) (document.querySelector<HTMLElement>(".row") ?? document.querySelector<HTMLElement>(".host button"))?.focus();
   }, [none]);
 
   // What was said of a pane goes with the focus.

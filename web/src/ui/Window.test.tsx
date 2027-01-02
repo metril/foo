@@ -888,6 +888,15 @@ it("keeps the keyboard in sight when the only session leaves the window", async 
   expect(document.activeElement).toBe(rows()[0]);
 });
 
+it("goes to the New session button when the last pane closes, where Ctrl+B c makes a session", async () => {
+  const { server, event } = await arranged([[1]]);
+  event(0, { case: "sessionClosed", value: 1 });
+  event(1, { case: "exited", value: 0 });
+  expect([rows().length, document.activeElement?.getAttribute("aria-label")]).toEqual([0, "New session"]);
+  after("c");
+  expect(server.all("create").map((c) => c.target)).toEqual([undefined]);
+});
+
 it("asks nothing before ending an idle session from its row", async () => {
   const { server } = await arranged([[1]]);
   press("F10", { shiftKey: true }, rows()[0]!);
