@@ -77,7 +77,7 @@ describe("moving", () => {
     expect(t.here()).toBe("f");
   });
 
-  it("keeps the column through a shorter line, and the end after $", async () => {
+  it("keeps the column through a shorter line", async () => {
     const t = await made("abcdef\r\nx\r\nghijkl");
     t.copy.enter();
     t.press("g", "0", "l", "l", "j");
@@ -86,6 +86,32 @@ describe("moving", () => {
     expect(t.here()).toBe("ijkl");
     t.press("g", "0", "$", "j", "j");
     expect(t.here()).toBe("l");
+  });
+
+  it("keeps $'s column, not the end, as it goes up and down", async () => {
+    const t = await made("abc\r\nx\r\nghijkl");
+    t.copy.enter();
+    t.press("g", "$", "j", "j");
+    expect(t.here()).toBe("ijkl");
+  });
+
+  it("goes with g to the first column, and with G to the end", async () => {
+    const t = await made("first line\r\nmiddle\r\nthe last line", { rows: 3 });
+    t.copy.enter();
+    t.press("k", "0", "l", "l", "g", " ", "G");
+    expect(t.here()).toBe("e");
+    expect(await t.yank()).toBe("first line\nmiddle\nthe last line");
+  });
+
+  it("moves the cursor by what a page near the top could not scroll", async () => {
+    for (const [key, line] of [["PageUp", "line 0"], [ctrl("u"), "line 3"]] as const) {
+      const t = await made(lines(50), { rows: 10 });
+      t.copy.enter();
+      t.press("g", "J", "J", "J", "j", "j", "j", "j", "j");
+      expect(t.here()).toBe("line 8");
+      t.press(key);
+      expect([t.copy.place.value?.at, t.here()]).toEqual([40, line]);
+    }
   });
 
   it("by word, as tmux separates them", async () => {
@@ -233,6 +259,175 @@ describe("copying", () => {
     t.copy.enter();
     t.term.select(6, 0, 4);
     expect(await t.yank()).toBe("beta");
+  });
+});
+
+describe("more of tmux's keys", () => {
+  it("by words that only blanks end, with W B E", async () => {
+    const t = await made("a.b (c)  d-e\r\nf");
+    t.copy.enter();
+    t.press("g", "W");
+    expect(t.here()).toBe("(c)  d-e");
+    t.press("W", "W");
+    expect(t.here()).toBe("f");
+    t.press("B", "B");
+    expect(t.here()).toBe("(c)  d-e");
+    t.press("B", "E");
+    expect(t.here()).toBe("b (c)  d-e");
+  });
+
+  it("to the top, middle and bottom of the screen with H M L", async () => {
+    const t = await made(lines(30), { rows: 9 });
+    t.copy.enter();
+    t.press("H");
+    expect(t.here()).toBe("line 21");
+    t.press("M");
+    expect(t.here()).toBe("line 25");
+    t.press("L");
+    expect(t.here()).toBe("line 29");
+  });
+
+  it("scrolls by a line with J and K, the cursor keeping its row", async () => {
+    const t = await made(lines(30), { rows: 9 });
+    t.copy.enter();
+    t.press("M", "0", "K", "K");
+    expect([t.here(), t.screen()[0], t.copy.place.value?.at]).toEqual(["line 23", "line 19", 2]);
+    t.press("J");
+    expect([t.here(), t.screen()[0]]).toEqual(["line 24", "line 20"]);
+  });
+
+  it("by paragraph with { and }", async () => {
+    const t = await made("a\r\nb\r\n\r\n\r\nc\r\nd\r\n\r\ne", { rows: 12 });
+    t.copy.enter();
+    t.press("{");
+    expect([t.here(), t.copy.said.value]).toEqual(["", ""]);
+    const at = () => Math.round(parseFloat(t.term.element!.querySelector<HTMLElement>(".copy-cursor")!.style.top) / (100 / 12));
+    expect(at()).toBe(6);
+    t.press("{");
+    expect(at()).toBe(3);
+    t.press("{");
+    expect(at()).toBe(0);
+    t.press("}");
+    expect(at()).toBe(2);
+    t.press("}");
+    expect(at()).toBe(6);
+  });
+
+  it("goes to the selection's other end with o", async () => {
+    const t = await made("alpha beta gamma");
+    t.copy.enter();
+    t.press("0", "w", "v", "e", "o");
+    expect(t.here()).toBe("beta gamma");
+    t.press("b");
+    expect(await t.yank()).toBe("alpha beta");
+  });
+
+  it("copies to the line's end with D, and leaves", async () => {
+    const t = await made("a line that is long enough to wrap\r\nlast", { rows: 6 });
+    t.copy.enter();
+    t.press("g", "w", "D");
+    await new Promise((done) => setTimeout(done));
+    expect([t.clipped, t.copy.on]).toEqual([["line that is long enough to wrap"], false]);
+  });
+});
+
+describe("an erased screen", () => {
+  /** 30 lines, of which the last ten are on screen, and the cursor 3 rows up from the bottom. */
+  const at = async (rows = 10) => {
+    const t = await made(lines(30), { rows });
+    t.copy.enter();
+    t.press("k", "k", "k", "0", "l", "l");
+    return t;
+  };
+  for (const [name, erase] of [
+    ["to the end", "\x1b[3A\r\x1b[J"],
+    ["from the start", "\x1b[1J"],
+    ["whole", "\x1b[H\x1b[2J"],
+  ]) {
+    it(`${name} leaves the cursor on its row`, async () => {
+      const t = await at();
+      const place = { ...t.copy.place.value! };
+      await t.write(erase!);
+      expect(t.copy.place.value).toEqual(place);
+      expect(t.term.element!.querySelector<HTMLElement>(".copy-cursor")!.style.top).toBe("60%");
+    });
+
+    it(`${name} never stretches the selection to the oldest line`, async () => {
+      const t = await at();
+      t.press("v", "j");
+      await t.write(erase!);
+      expect(t.copy.place.value).toEqual({ at: 0, of: 20 });
+      expect(t.term.getSelectionPosition()?.start.y).toBe(26);
+    });
+  }
+
+  it("with its history loses only what was there", async () => {
+    const t = await at();
+    await t.write("\x1b[3J");
+    expect(t.here()).toBe("ne 26");
+  });
+
+  it("and a wrapped line whose first row is dropped keep the cursor on its row", async () => {
+    const long = `${"a".repeat(20)}${"b".repeat(20)}${"c".repeat(20)}`;
+    const t = await made(`${long}\r\n${lines(6)}`, { scrollback: 5 });
+    t.copy.enter();
+    t.press("g", "j", "j");
+    await t.write("\r\nmore\r\nmore");
+    expect(t.here().startsWith("c")).toBe(true);
+  });
+});
+
+describe("after a snapshot in place of the backlog", () => {
+  const restore = async (t: Awaited<ReturnType<typeof made>>, text: string) => {
+    t.copy.lost();
+    t.term.reset();
+    await t.write(text);
+    t.copy.restored();
+  };
+  const numbers = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `line ${from + i}`).join("\r\n");
+
+  it("stays on the same lines, the selection too", async () => {
+    const t = await made(numbers(0, 40));
+    t.copy.enter();
+    t.press("g");
+    for (let i = 0; i < 10; i++) t.press("j");
+    t.press("l", "l", "v", "j");
+    await restore(t, numbers(5, 90));
+    expect(t.here()).toBe("ne 11");
+    expect(await t.yank()).toBe("ne 10\nlin");
+  });
+
+  it("drops the selection whose start is gone", async () => {
+    const t = await made(numbers(0, 40));
+    t.copy.enter();
+    t.press("g", "v");
+    for (let i = 0; i < 20; i++) t.press("j");
+    await restore(t, numbers(10, 90));
+    expect([t.here(), t.term.getSelection()]).toEqual(["line 20", ""]);
+  });
+
+  it("goes to the oldest line when its own are gone, or cannot be told apart", async () => {
+    for (const [old, now] of [
+      [numbers(0, 40), numbers(100, 190)],
+      [Array(40).fill("y").join("\r\n"), `first\r\n${Array(40).fill("y").join("\r\n")}`],
+    ] as const) {
+      const t = await made(old);
+      t.copy.enter();
+      t.press("k", "k", "k", "k", "k", "k", "k", "k");
+      await restore(t, now);
+      expect(t.copy.place.value?.at).toBe(t.copy.place.value?.of);
+    }
+  });
+
+  it("takes of two the one that stood as far from the end", async () => {
+    const block = (name: string) => `${name}\r\none\r\ntwo\r\nthree\r\nfour\r\nfive`;
+    const text = `${block("A")}\r\n${numbers(0, 10)}\r\n${block("B")}\r\n${numbers(10, 20)}`;
+    const t = await made(text);
+    t.copy.enter();
+    t.copy.find("three", false);
+    await restore(t, `${text}\r\nmore`);
+    t.press("k", "k", "k", "0");
+    expect(t.here()).toBe("B");
   });
 });
 

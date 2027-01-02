@@ -1,4 +1,5 @@
 // Copy mode by keyboard and mouse, with the clipboard read back by pasting.
+import { existsSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expect, type Faults, type Host, logIn, popup, shell, Term, test, Wire } from "./fixture.ts";
 
@@ -412,6 +413,9 @@ for (const scheme of ["dark", "light"] as const) {
     await page.keyboard.type("alpha x");
     await shot("search");
     await press(page, "Enter", "v", "j", "$");
+    // WebKit paints the selection a frame or two after it is made.
+    await expect(page.locator(".pane.focused .xterm-selection div").first()).toBeAttached();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     await shot("selection");
     await press(page, "?");
     await page.keyboard.type("nothing like it");
@@ -446,4 +450,63 @@ test("a pane that is offline can still be read", async ({ page, host, faults }) 
   await press(page, "g", "j", "0");
   expect(await here(page)).toBe("2");
   await expect(indicator(page)).toHaveCount(1);
+});
+
+test("an erase of the screen leaves the reader where it was", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  await term.enter("clear; seq 100; echo OPEN; until [ -e go ]; do sleep .1; done; printf '\\033[H\\033[2J'; cat > typed");
+  await term.shows(/^OPEN$/m);
+  await tmux(page, "[");
+  await press(page, "k", "k", "k", "0", "v", "k");
+  const place = (await indicator(page).textContent())!;
+  const cursor = await focused(page).locator(".copy-cursor").boundingBox();
+  host.write("go", "");
+  await expect.poll(() => term.text()).not.toMatch(/OPEN/);
+  await expect(indicator(page)).toHaveText(place);
+  expect(await focused(page).locator(".copy-cursor").boundingBox()).toEqual(cursor);
+});
+
+test("a word motion over 120 KB of unbroken text is quick", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  await term.enter("clear; head -c 120000 /dev/zero | tr '\\0' a; echo; echo OPEN");
+  await term.shows(/^OPEN$/m);
+  await tmux(page, "[");
+  await press(page, "k", "k");
+  const took: Record<string, number> = {};
+  // The best of three of each, as other tests share the machine.
+  for (const key of ["b", "w", "b", "e", "b", "w", "b", "e", "b", "w", "b", "e"]) {
+    const ms = await page.evaluate((key) => {
+      const textarea = document.querySelector(".pane.focused textarea")!;
+      const start = performance.now();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key, code: `Key${key.toUpperCase()}`, bubbles: true, cancelable: true }));
+      textarea.dispatchEvent(new KeyboardEvent("keyup", { key, code: `Key${key.toUpperCase()}`, bubbles: true }));
+      return performance.now() - start;
+    }, key);
+    took[key] = Math.min(took[key] ?? Infinity, Math.round(ms));
+  }
+  console.log(`word motions over 120 KB, ms: ${JSON.stringify(took)}`);
+  // Under 50 alone; without the rows' cache, over 200.
+  for (const ms of Object.values(took)) expect(ms).toBeLessThan(150);
+});
+
+test("a snapshot in place of the backlog leaves the reader on its own line", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  // More than a replay is for, in bytes that make no rows.
+  await term.enter("clear; seq 100; echo OPEN; until [ -e go ]; do sleep .1; done; head -c 1500000 /dev/zero; seq 500 600; touch done; cat > typed");
+  await term.shows(/^OPEN$/m);
+  await tmux(page, "[");
+  await press(page, "g");
+  for (let i = 0; i < 40; i++) await press(page, "j");
+  // Once the rows are drawn.
+  await expect.poll(() => here(page)).toBe("41");
+  const place = (await indicator(page).textContent())!;
+  faults.endsWeb = true;
+  await host.crash("web");
+  await expect(page.locator(".sidebar.lost")).toBeVisible();
+  host.write("go", "");
+  await expect.poll(() => existsSync(host.file("done"))).toBe(true);
+  await host.web();
+  await expect(page.locator(".sidebar:not(.lost)")).toBeVisible();
+  await expect(indicator(page)).not.toHaveText(place);
+  await expect.poll(() => here(page)).toBe("41");
 });

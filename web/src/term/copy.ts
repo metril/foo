@@ -11,6 +11,14 @@ const NOTCH = 3;
 /** A search lets the page have its turn after this long. */
 const SLICE_MS = 12;
 
+/** A row's characters: the columns they start in, and by column what each is and how wide. */
+interface Row {
+  columns: number[];
+  chars: string[];
+  widths: number[];
+  /** See `end`. */
+  end?: number;
+}
 interface Pos {
   x: number;
   y: number;
@@ -20,7 +28,32 @@ interface Pos {
  * a wrapped line, and the characters into it. On the alternate screen, which
  * has no history, the place on it.
  */
-type Place = Pos | { mark: IMarker; at: number };
+type Place = Pos | Held;
+interface Held {
+  mark: IMarker;
+  at: number;
+  /**
+   * Where it was last seen, for when an erase takes the mark: the row, the
+   * column and the width then, and a mark on the newest line of the history,
+   * which no erase takes and which moves as old lines are dropped.
+   */
+  row: number;
+  x: number;
+  cols: number;
+  ref?: IMarker;
+  refRow: number;
+}
+/** Lines as they were before a reset, to be found in what comes after. */
+interface Passage {
+  lines: string[];
+  /** Which of them is the place's, and the characters into it. */
+  index: number;
+  at: number;
+  /** How many lines from the end it was. */
+  back: number;
+}
+/** Lines on each side of a place that tell its line from others like it. */
+const NEIGHBOURS = 2;
 
 interface State {
   /** Unset once its text is gone with the screen: the oldest line. */
@@ -63,6 +96,10 @@ export class CopyMode {
   private parsed = false;
   /** The rest of a long search. */
   private rest?: ReturnType<typeof setTimeout>;
+  /** Each row's characters, until the buffer changes: a word or a long line asks many times. */
+  private readonly rows = new Map<number, Row>();
+  /** What was read before a reset. */
+  private sought?: { cursor: Passage; anchor?: Passage };
   /** Output has yet to be drawn. */
   private undrawn = false;
   private readonly cursor = document.createElement("div");
@@ -76,6 +113,7 @@ export class CopyMode {
     this.cursor.className = "copy-cursor";
     const listeners = [
       term.onWriteParsed(() => {
+        this.rows.clear();
         if (!this.state) return;
         this.parsed = this.undrawn = true;
         queueMicrotask(() => (this.parsed = false));
@@ -143,6 +181,7 @@ export class CopyMode {
 
   enter(): void {
     if (this.state) return;
+    this.rows.clear();
     const { cursorX, cursorY, baseY, viewportY, type } = this.term.buffer.active;
     // Scrolled back by the mouse, what is on screen stays there.
     const y = Math.max(viewportY, Math.min(baseY + cursorY, viewportY + this.term.rows - 1));
@@ -162,7 +201,7 @@ export class CopyMode {
     if (this.search.peek() && document.activeElement?.matches(".copy-search")) this.term.focus();
     this.release(this.state.cursor);
     this.drop();
-    this.state = undefined;
+    this.sought = this.state = undefined;
     this.cursor.remove();
     this.term.clearSelection();
     this.scrollTo(this.term.buffer.active.baseY);
@@ -173,14 +212,34 @@ export class CopyMode {
     });
   }
 
-  /** The screen was reset, and what was read is gone with it. */
+  /** The screen is to be reset: what was read is noted, to be looked for in what comes. */
   lost(): void {
     const state = this.state;
     if (!state) return;
+    this.rows.clear();
+    if (!this.sought && state.cursor && !state.alternate) {
+      this.sought = { cursor: this.passage(state.cursor), anchor: state.anchor && this.passage(state.anchor) };
+    }
     this.release(state.cursor);
     this.drop();
     state.cursor = undefined;
-    state.y = 0;
+  }
+
+  /** What replaces the screen is there. Where the lines are not found: the oldest line. */
+  restored(): void {
+    const state = this.state;
+    if (!state) return;
+    this.rows.clear();
+    const { sought } = this;
+    this.sought = undefined;
+    const found = sought && !state.alternate ? this.lookFor(sought) : [];
+    const [cursor, anchor] = found;
+    this.release(state.cursor);
+    this.drop();
+    if (!cursor) state.y = 0;
+    else if (anchor) state.anchor = this.hold(anchor);
+    state.cursor = this.hold(cursor ?? { x: 0, y: 0 });
+    this.sync();
   }
 
   dispose(): void {
@@ -203,6 +262,7 @@ export class CopyMode {
     const state = this.state;
     if (!state) return;
     this.halt();
+    this.rows.clear();
     const { ctrlKey, altKey, shiftKey, code, repeat } = event;
     // AltGr, which some systems give as Ctrl and Alt, makes characters.
     const altGr = ctrlKey && altKey && event.key.length === 1;
@@ -231,11 +291,28 @@ export class CopyMode {
       case "C-n":
         return this.vertical(1);
       case "w":
-        return this.along(this.word(this.at()));
+      case "W":
+        return this.along(this.word(this.at(), key === "W"));
       case "b":
-        return this.along(this.back(this.at()));
+      case "B":
+        return this.along(this.back(this.at(), key === "B"));
       case "e":
-        return this.along(this.wordEnd(this.at()));
+      case "E":
+        return this.along(this.wordEnd(this.at(), key === "E"));
+      case "H":
+        return this.onScreen(0);
+      case "M":
+        return this.onScreen(Math.floor((this.term.rows - 1) / 2));
+      case "L":
+        return this.onScreen(this.term.rows - 1);
+      case "J":
+        return this.line(1);
+      case "K":
+        return this.line(-1);
+      case "{":
+        return this.paragraph(-1);
+      case "}":
+        return this.paragraph(1);
       case "0":
       case "Home":
       case "C-a":
@@ -244,12 +321,8 @@ export class CopyMode {
         return this.along(this.blankless(this.first(this.at().y)));
       case "$":
       case "End":
-      case "C-e": {
-        const y = this.lastRow(this.at().y);
-        this.along({ x: this.end(y), y });
-        state.goal = Infinity;
-        return;
-      }
+      case "C-e":
+        return this.toEnd(this.lastRow(this.at().y));
       case "PageUp":
       case "M-v":
         return this.page(-1);
@@ -262,9 +335,9 @@ export class CopyMode {
       case "C-d":
         return this.page(1, true);
       case "g":
-        return this.along(this.column(0));
+        return this.along({ x: 0, y: 0 });
       case "G":
-        return this.along(this.column(this.term.buffer.active.length - 1));
+        return this.toEnd(this.term.buffer.active.length - 1);
       case "n":
         return this.again(false);
       case "N":
@@ -279,6 +352,12 @@ export class CopyMode {
         return this.select(false);
       case "V":
         return this.select(true);
+      case "o":
+        return this.otherEnd();
+      case "D":
+        this.select(false);
+        this.toEnd(this.lastRow(this.at().y));
+        return this.copy(true, refused);
       case "Enter":
       case "y":
       case "C-w":
@@ -299,6 +378,42 @@ export class CopyMode {
       case "C-c":
         return this.leave();
     }
+  }
+
+  private toEnd(y: number): void {
+    this.along({ x: this.end(y), y });
+  }
+
+  private onScreen(row: number): void {
+    const { viewportY, length } = this.term.buffer.active;
+    this.along({ x: 0, y: Math.min(viewportY + row, length - 1) });
+  }
+
+  /** The view a line up or down, the cursor keeping its row on screen. */
+  private line(by: 1 | -1): void {
+    const { viewportY, baseY } = this.term.buffer.active;
+    const top = clamp(viewportY + by, 0, baseY);
+    if (top !== viewportY) this.move(this.column(this.at().y + by), top);
+  }
+
+  /** To the empty line before or after the text here, or next to it. */
+  private paragraph(by: 1 | -1): void {
+    const last = by < 0 ? 0 : this.term.buffer.active.length - 1;
+    const empty = (y: number) => !this.wrapped(y + 1) && !this.end(y) && !this.char({ x: 0, y }).trim();
+    let { y } = this.at();
+    while (y !== last && empty(y)) y += by;
+    while (y !== last && !empty(y)) y += by;
+    this.along({ x: 0, y });
+  }
+
+  private otherEnd(): void {
+    const state = this.state!;
+    if (!state.anchor) return;
+    const to = this.resolve(state.anchor);
+    const from = this.at();
+    this.drop();
+    state.anchor = this.hold(from);
+    this.along(to);
   }
 
   /**
@@ -365,13 +480,10 @@ export class CopyMode {
       again ||= y === start;
       if (read % 256 || performance.now() - began < SLICE_MS) continue;
       // Output meanwhile may drop lines: both places go with their text.
-      const marks = [y, start].map((row) => {
-        const { baseY, cursorY } = this.term.buffer.active;
-        return this.term.registerMarker(row - baseY - cursorY);
-      });
+      const held = [y, start].map((row) => this.hold({ x: 0, y: row }));
       yield;
-      [y, start] = marks.map((mark) => Math.max(mark.line, 0)) as [number, number];
-      marks.forEach((mark) => mark.dispose());
+      [y, start] = held.map((place) => this.first(this.resolve(place).y)) as [number, number];
+      held.forEach((place) => this.release(place));
       // The program changed screens: nothing of this is there to find.
       if (this.term.buffer.active.type !== type) return false;
       began = performance.now();
@@ -386,20 +498,113 @@ export class CopyMode {
 
   private resolve(place: Place | undefined): Pos {
     if (!place) return { x: 0, y: 0 };
-    if ("mark" in place) return place.mark.line < 0 ? { x: 0, y: 0 } : this.posAt(place.mark.line, place.at);
     const { length } = this.term.buffer.active;
-    return this.lead({ x: Math.min(place.x, this.term.cols - 1), y: Math.min(place.y, length - 1) });
+    if (!("mark" in place)) return this.lead({ x: Math.min(place.x, this.term.cols - 1), y: Math.min(place.y, length - 1) });
+    if (place.mark.line >= 0) {
+      const p = this.posAt(place.mark.line, place.at);
+      // A line that got shorter at the same width lost rows to an erase.
+      if (!p.short || place.cols !== this.term.cols) return p;
+    }
+    // Erased, and the row is still there, or dropped from the history.
+    const y = place.row - this.dropped(place);
+    const p = y < 0 ? { x: 0, y: 0 } : this.lead({ x: Math.min(place.x, this.term.cols - 1), y: Math.min(y, length - 1) });
+    place.mark.dispose();
+    place.mark = this.mark(this.first(p.y));
+    place.at = this.offset(p);
+    this.note(place, p);
+    return p;
+  }
+
+  /** How many lines the history has dropped since the place was noted. */
+  private dropped({ ref, refRow, row }: Held): number {
+    // A mark that is gone was itself dropped, and all above it.
+    if (ref) return ref.line < 0 ? refRow + 1 : refRow - ref.line;
+    // With no history then, only one that has filled up since has dropped any.
+    const { length } = this.term.buffer.active;
+    return length < this.term.rows + (this.term.options.scrollback ?? 0) ? 0 : row + 1;
+  }
+
+  private mark(y: number): IMarker {
+    const { baseY, cursorY } = this.term.buffer.active;
+    return this.term.registerMarker(y - baseY - cursorY);
+  }
+
+  private note(place: Held, p: Pos): void {
+    const { baseY } = this.term.buffer.active;
+    place.row = p.y;
+    place.x = p.x;
+    place.cols = this.term.cols;
+    if (place.ref && place.ref.line === baseY - 1) place.refRow = baseY - 1;
+    else {
+      place.ref?.dispose();
+      place.ref = baseY ? this.mark(baseY - 1) : undefined;
+      place.refRow = baseY - 1;
+    }
   }
 
   private hold(p: Pos): Place {
-    const { type, baseY, cursorY } = this.term.buffer.active;
-    if (type === "alternate") return p;
-    const first = this.first(p.y);
-    return { mark: this.term.registerMarker(first - baseY - cursorY), at: this.offset(p) };
+    if (this.term.buffer.active.type === "alternate") return p;
+    const place: Held = { mark: this.mark(this.first(p.y)), at: this.offset(p), row: 0, x: 0, cols: 0, refRow: 0 };
+    this.note(place, p);
+    return place;
   }
 
   private release(place: Place | undefined): void {
-    if (place && "mark" in place) place.mark.dispose();
+    if (!place || !("mark" in place)) return;
+    place.mark.dispose();
+    place.ref?.dispose();
+  }
+
+  /** Notes where the place is now. */
+  private seen(place: Place | undefined): void {
+    if (place && "mark" in place) this.note(place, this.resolve(place));
+  }
+
+  // Finding what was read again.
+
+  /** The first row of each line. */
+  private starts(): number[] {
+    const starts: number[] = [];
+    for (let y = 0; y < this.term.buffer.active.length; y++) if (!this.wrapped(y)) starts.push(y);
+    return starts;
+  }
+
+  private passage(place: Place): Passage {
+    const p = this.resolve(place);
+    const starts = this.starts();
+    const { baseY, cursorY } = this.term.buffer.active;
+    const here = Math.max(0, starts.indexOf(this.first(p.y)));
+    // Not the line the program is on, which may have gone on since, nor those below.
+    const writing = starts.indexOf(this.first(baseY + cursorY));
+    const from = Math.max(0, here - NEIGHBOURS);
+    const to = Math.max(here + 1, Math.min(here + NEIGHBOURS + 1, writing));
+    return {
+      lines: starts.slice(from, to).map((y) => this.textOf(y).trimEnd()),
+      index: here - from,
+      at: this.offset(p),
+      back: starts.length - here,
+    };
+  }
+
+  /** Where the cursor's line and the selection's are now, if that can be told. */
+  private lookFor({ cursor, anchor }: { cursor: Passage; anchor?: Passage }): (Pos | undefined)[] {
+    const starts = this.starts();
+    const texts = starts.map((y) => this.textOf(y).trimEnd());
+    return [cursor, anchor].map((sought) => {
+      if (!sought) return;
+      const { lines, index, at, back } = sought;
+      let found: number | undefined;
+      let count = 0;
+      const off = (i: number) => Math.abs(texts.length - i - back);
+      for (let i = index; i - index + lines.length <= texts.length; i++) {
+        if (!lines.every((line, k) => texts[i - index + k] === line)) continue;
+        count++;
+        if (found === undefined || off(i) < off(found)) found = i;
+      }
+      // Several among lines all alike: any would be a guess.
+      if (found === undefined || (count > 1 && new Set(lines).size === 1)) return;
+      return this.posAt(starts[found]!, at);
+    });
   }
 
   private drop(): void {
@@ -452,7 +657,9 @@ export class CopyMode {
       const y = Math.min(this.term.buffer.active.viewportY + state.y, this.term.buffer.active.length - 1);
       state.cursor = this.hold(this.lead({ x: Math.min(state.x, this.term.cols - 1), y }));
     }
-    if (!state.cursor || ("mark" in state.cursor && state.cursor.mark.line < 0)) state.cursor = this.hold({ x: 0, y: 0 });
+    state.cursor ??= this.hold({ x: 0, y: 0 });
+    this.seen(state.cursor);
+    this.seen(state.anchor);
     const top = this.scroll();
     const { baseY } = this.term.buffer.active;
     this.place.value = { at: baseY - top, of: baseY };
@@ -576,12 +783,26 @@ export class CopyMode {
 
   /** The columns of the row's characters. */
   private columns(y: number): number[] {
+    return this.row(y).columns;
+  }
+
+  /** Read once, as making a cell object for every look is what is slow. */
+  private row(y: number): Row {
+    let row = this.rows.get(y);
+    if (row) return row;
     const line = this.term.buffer.active.getLine(y);
     const most = this.term.cols - (this.padded(y) ? 1 : 0);
-    const columns: number[] = [];
+    row = { columns: [], chars: [], widths: [] };
     const cell = this.term.buffer.active.getNullCell();
-    for (let x = 0; x < most; x++) if (line?.getCell(x, cell)?.getWidth()) columns.push(x);
-    return columns;
+    for (let x = 0; x < most; x++) {
+      const width = line?.getCell(x, cell)?.getWidth();
+      if (!width) continue;
+      row.columns.push(x);
+      row.chars[x] = cell.getChars() || " ";
+      row.widths[x] = width;
+    }
+    this.rows.set(y, row);
+    return row;
   }
 
   private offset({ x, y }: Pos): number {
@@ -590,10 +811,13 @@ export class CopyMode {
     return at + this.columns(y).filter((column) => column < x).length;
   }
 
-  private posAt(y: number, at: number): Pos {
+  /** `short`: the line ends before that many characters. */
+  private posAt(y: number, at: number): Pos & { short?: boolean } {
     for (;;) {
       const columns = this.columns(y);
-      if (at < columns.length || !this.wrapped(y + 1)) return { x: columns[Math.min(at, columns.length - 1)] ?? 0, y };
+      if (at < columns.length || !this.wrapped(y + 1)) {
+        return { x: columns[Math.min(at, columns.length - 1)] ?? 0, y, short: at >= columns.length };
+      }
       at -= columns.length;
       y++;
     }
@@ -606,19 +830,21 @@ export class CopyMode {
 
   /** The column of the row's last character that a person sees, or of its last if the line goes on. */
   private end(y: number): number {
-    const columns = this.columns(y);
-    if (!this.wrapped(y + 1)) {
-      while (columns.length && !this.char({ x: columns.at(-1)!, y }).trim()) columns.pop();
+    const row = this.row(y);
+    if (row.end === undefined) {
+      let i = row.columns.length - 1;
+      if (!this.wrapped(y + 1)) while (i >= 0 && !this.char({ x: row.columns[i]!, y }).trim()) i--;
+      row.end = row.columns[i] ?? 0;
     }
-    return columns.at(-1) ?? 0;
+    return row.end;
   }
 
   private char({ x, y }: Pos): string {
-    return this.cell(x, y)?.getChars() || " ";
+    return this.row(y).chars[x] ?? " ";
   }
 
   private next(p: Pos): Pos {
-    const x = p.x + (this.cell(p.x, p.y)?.getWidth() || 1);
+    const x = p.x + (this.row(p.y).widths[p.x] ?? 1);
     if (x <= this.end(p.y)) return { x, y: p.y };
     return p.y + 1 < this.term.buffer.active.length ? { x: 0, y: p.y + 1 } : p;
   }
@@ -628,24 +854,26 @@ export class CopyMode {
     return p.y > 0 ? { x: this.end(p.y - 1), y: p.y - 1 } : p;
   }
 
-  /** 0 for a blank, 1 for one of the separators, 2 for the rest of a word. */
-  private kind(p: Pos): number {
+  /** 0 for a blank, 1 for one of the separators, 2 for the rest of a word; `big`: only blanks end one. */
+  private kind(p: Pos, big: boolean): number {
     const char = this.char(p);
-    return !char.trim() ? 0 : SEPARATORS.includes(char) ? 1 : 2;
+    return !char.trim() ? 0 : !big && SEPARATORS.includes(char) ? 1 : 2;
   }
 
-  /** The place after `p` of the same word. */
-  private within(p: Pos, step: "next" | "prev"): Pos | undefined {
-    const to = this[step](p);
-    if (to.x === p.x && to.y === p.y) return;
-    // A word ends with its line, but not where the line only wraps.
-    if (to.y !== p.y && !this.wrapped(Math.max(p.y, to.y))) return;
-    return this.kind(to) === this.kind(p) ? to : undefined;
+  /** On to the last place from `p` of the same word. */
+  private through(p: Pos, step: "next" | "prev", big: boolean): Pos {
+    const kind = this.kind(p, big);
+    for (;;) {
+      const to = this[step](p);
+      // A word ends with its line, but not where the line only wraps.
+      if ((to.x === p.x && to.y === p.y) || (to.y !== p.y && !this.wrapped(Math.max(p.y, to.y))) || this.kind(to, big) !== kind) return p;
+      p = to;
+    }
   }
 
   /** On by `step`, over what is blank. */
   private past(p: Pos, step: "next" | "prev"): Pos {
-    while (!this.kind(p)) {
+    while (!this.kind(p, true)) {
       const to = this[step](p);
       if (to.x === p.x && to.y === p.y) break;
       p = to;
@@ -653,26 +881,24 @@ export class CopyMode {
     return p;
   }
 
-  private word(p: Pos): Pos {
-    if (this.kind(p)) for (let to; (to = this.within(p, "next")); ) p = to;
+  private word(p: Pos, big: boolean): Pos {
+    if (this.kind(p, big)) p = this.through(p, "next", big);
     return this.past(this.next(p), "next");
   }
 
-  private wordEnd(p: Pos): Pos {
+  private wordEnd(p: Pos, big: boolean): Pos {
     p = this.past(this.next(p), "next");
-    for (let to; this.kind(p) && (to = this.within(p, "next")); ) p = to;
-    return p;
+    return this.kind(p, big) ? this.through(p, "next", big) : p;
   }
 
-  private back(p: Pos): Pos {
+  private back(p: Pos, big: boolean): Pos {
     p = this.past(this.prev(p), "prev");
-    for (let to; this.kind(p) && (to = this.within(p, "prev")); ) p = to;
-    return p;
+    return this.kind(p, big) ? this.through(p, "prev", big) : p;
   }
 
   private blankless(y: number): Pos {
     let p = { x: 0, y };
-    while (!this.kind(p) && p.x < this.end(p.y)) p = this.next(p);
+    while (!this.kind(p, true) && p.x < this.end(p.y)) p = this.next(p);
     return p;
   }
 
@@ -706,6 +932,7 @@ export class CopyMode {
 
   /** After a new size, which also ends xterm.js's selection. */
   resized(): void {
+    this.rows.clear();
     this.sync();
   }
 }

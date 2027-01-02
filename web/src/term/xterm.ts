@@ -200,7 +200,7 @@ export const createView: CreateView = (el, on) => {
     write,
     restore: (bytes) => {
       reset();
-      return write(bytes);
+      return write(bytes).then(() => copy.restored());
     },
     reset,
     focus: () => term.focus(),
