@@ -491,6 +491,15 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       }),
   };
 
+  // A row that went while the keyboard was elsewhere, as under a dialog, holds
+  // the Tab stop no longer, and no row is held unfolded for a keyboard that a
+  // closed dialog gave to something else.
+  const dialog = ui.dialog.value;
+  useEffect(() => {
+    if (!dialog && !nav.current?.contains(document.activeElement)) setAt(undefined);
+  }, [dialog]);
+  useLayoutEffect(() => setAt((key) => (key && !nav.current!.querySelector(`[data-key="${key}"]`) ? undefined : key)));
+
   const current = arrangement.current()?.session;
   /** Brings the current one into sight, and again once the keyboard has left. */
   useEffect(() => {

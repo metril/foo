@@ -677,3 +677,22 @@ it("moves no row under a press that is down as the double-click's time ends", ()
   }
   vi.useRealTimers();
 });
+
+for (const [what, answer] of [["another client ends it", "Cancel"], ["its program exits", "End"]] as const) {
+  it(`leaves the list one Tab stop when the focused row goes under its dialog as ${what}`, async () => {
+    const { event } = page([[[1]], [[2]], [[3]]]);
+    focus("s3");
+    if (answer === "End") act(() => void (ui.dialog.value = { kind: "end", session: 3, name: "bash", several: false, why: "" }));
+    else act(() => commands.keys.run());
+    act(() => $("dialog button").focus());
+    await settle();
+    if (answer === "End") event(3, { case: "exited", value: 0 });
+    event(0, { case: "sessionClosed", value: 3 });
+    if (answer === "End") click([...document.querySelectorAll("dialog button")].find((b) => b.textContent === "End")!);
+    else act(() => void (ui.dialog.value = undefined));
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(tabStops()).toHaveLength(1);
+    act(() => commands.toList.run());
+    expect(at()).toBe(tabStops()[0]);
+  });
+}
