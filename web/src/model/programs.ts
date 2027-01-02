@@ -18,11 +18,14 @@ const KINDS = new Map(
 
 const AGENTS = new Set(ICONS.agent!.split(" "));
 
+/** Shells, as the server knows them. */
+const SHELLS = "sh bash zsh fish dash ksh mksh ash csh tcsh nu xonsh pwsh";
+const IS_SHELL = new Set(SHELLS.split(" "));
+
 /** In front, one of these has nothing to do until a person does: "idle", not "working". */
 const INTERACTIVE = new Set(
   [
-    // Shells, as the server knows them.
-    "sh bash zsh fish dash ksh mksh ash csh tcsh nu xonsh pwsh",
+    SHELLS,
     // Prompts of languages and databases. Not python, node and the like, which
     // mostly run scripts.
     "ipython ipython3 irb pry ghci r erl iex",
@@ -65,6 +68,7 @@ export function programIcon(name: string, title: string): IconName {
   return "shell";
 }
 
+export const isShell = (program: string) => IS_SHELL.has(programName(program).toLowerCase());
 // Both take a name as `programName` gives it.
 export const isAgent = (program: string) => AGENTS.has(program.toLowerCase());
 export const isInteractive = (program: string) => INTERACTIVE.has(program.toLowerCase());

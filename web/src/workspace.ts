@@ -63,6 +63,8 @@ interface Held {
   to?: number;
   chunks: Uint8Array[];
   size: number;
+  /** It passed the limit: none of it is sent. */
+  over?: boolean;
 }
 
 const besides = ({ beside, down, before }: Move) => ({ case: "beside" as const, value: { pane: beside, down, before } });
@@ -318,8 +320,10 @@ export class Workspace {
     const held = this.held;
     // Closing, a pane may have the keyboard for a moment on its way.
     if (!held || !(held.panes.has(pane) || this.closing.has(pane))) return false;
-    if (held.size + bytes.length > HELD_BYTES) {
-      ui.said.value = { pane: held.from, text: "Too much typed at once: some was dropped." };
+    // Part of what was typed could do what the whole would not: all or nothing.
+    if (held.over || held.size + bytes.length > HELD_BYTES) {
+      held.over = true;
+      held.chunks = [];
     } else {
       held.size += bytes.length;
       held.chunks.push(bytes);
@@ -379,6 +383,7 @@ export class Workspace {
     }
     if (!this.streams.of(held.to)?.ready) return;
     this.held = undefined;
+    if (held.over) ui.said.value = { pane: held.to, text: "Too much to hold: nothing you typed or pasted was sent." };
     for (const bytes of held.chunks) ui.panes.get(held.to)?.send(bytes);
   }
 
@@ -524,7 +529,7 @@ export class Workspace {
     this.online.value = !!client;
     // Nothing on its way is answered now.
     this.sent.clear();
-    if (!client && this.held?.size) ui.said.value = { pane: this.held.from, text: "What you typed was not sent." };
+    if (!client && (this.held?.size || this.held?.over)) ui.said.value = { pane: this.held.from, text: "What you typed was not sent." };
     if (!client) {
       this.held = undefined;
       this.closing.clear();

@@ -58,7 +58,7 @@ export function install(workspace: Workspace): () => void {
    * The keys that are down: where each was pressed, and whether its repeats are
    * to type nothing. Held, a key goes on only where it was pressed.
    */
-  const down = new Map<string, { at: EventTarget | null; pane: number; spent?: boolean }>();
+  const down = new Map<string, { at: EventTarget | null; pane: number; spent?: boolean; again?: CommandId }>();
   const codeOf = (event: KeyboardEvent) => event.code || event.key;
 
   const eat = (event: Event) => {
@@ -75,9 +75,11 @@ export function install(workspace: Workspace): () => void {
     ui.said.value = undefined;
     commands[id].run();
   };
-  const resolve = (id: CommandId | undefined, at: number) => {
+  const resolve = (id: CommandId | undefined, at: number, code?: string) => {
     end();
     run(id);
+    const key = code ? down.get(code) : undefined;
+    if (key && id && commands[id].group === "Resize") key.again = id;
     // `Ctrl+B ←` and its like go on repeating.
     if (id && ["Move", "Resize"].includes(commands[id].group) && commands[id].keys.some((k) => k.key?.startsWith("Arrow"))) {
       until = at + REPEAT_MS;
@@ -112,7 +114,11 @@ export function install(workspace: Workspace): () => void {
     const pane = arrangement.focused.peek();
     const key = down.get(code);
     if (!event.repeat || !key) down.set(code, { at: event.target, pane });
-    else if (key.spent || key.at !== event.target || key.pane !== pane) {
+    else if (key.again && !owner && key.at === event.target && key.pane === pane) {
+      // An arrow that resizes, for as long as it stays down.
+      eat(event);
+      return resolve(key.again, event.timeStamp);
+    } else if (key.spent || key.at !== event.target || key.pane !== pane) {
       // Arrows that resize or move repeat in their time.
       if (!(event.key.startsWith("Arrow") && event.timeStamp < until)) return eat(event);
     }
@@ -155,7 +161,7 @@ export function install(workspace: Workspace): () => void {
         if ((event.target as Element).matches?.("input[type=password]")) return;
         return ui.panes.get(arrangement.focused.peek())?.send(Uint8Array.of(2));
       }
-      return resolve(afterPrefix(event, mac), event.timeStamp);
+      return resolve(afterPrefix(event, mac), event.timeStamp, code);
     }
 
     if (until) {
@@ -164,7 +170,7 @@ export function install(workspace: Workspace): () => void {
         const id = afterPrefix(event, mac);
         if (id) {
           eat(event);
-          return resolve(id, event.timeStamp);
+          return resolve(id, event.timeStamp, code);
         }
       }
       until = 0;

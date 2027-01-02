@@ -207,7 +207,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
           <h2>{view.name}</h2>
           <span class="folder">{view.folder}</span>
           <span class="fill" />
-          <span class="mode" role="status">{mode}</span>
+          <span class="mode" role="status" title={mode || undefined}>{mode}</span>
           {arrangement.zoomed.value === pane && (
             <button class="zoomed" title={`Zoomed (${shown("zoom")})`} onClick={() => commands.zoom.run(pane)}>Zoomed</button>
           )}

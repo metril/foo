@@ -2,6 +2,7 @@
 // tooltips, the key list and the keyboard are all made from this table.
 import { type Signal, signal } from "@preact/signals";
 import type { Node, Session, Tab } from "./gen/foo_pb.ts";
+import { isShell } from "./model/programs.ts";
 import { panesOf, sessionView } from "./model/status.ts";
 import { beside, border, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
 import type { Workspace } from "./workspace.ts";
@@ -72,7 +73,7 @@ export interface Ui {
   /** A gap being dragged: what puts it back. */
   resizing: Signal<(() => void) | undefined>;
   menu: Signal<{ pane: number; x: number; y: number } | undefined>;
-  dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean; running: string } | undefined>;
+  dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean; why: string } | undefined>;
   renaming: Signal<{ session: number } | { tab: number } | undefined>;
   /** Said in a pane's header. */
   said: Signal<{ pane: number; text: string } | undefined>;
@@ -152,8 +153,10 @@ export function endSession(id: number): void {
     if (!session) return;
     const name = sessionView(session, info, (pane) => workspace.seen.at(pane), "", focused())?.name ?? "";
     const several = session.tabs.flatMap((tab) => panesOf(tab.root)).length > 1;
-    const programs = busy.map((pane) => info(pane)?.status?.program || info(pane)?.name).filter(Boolean);
-    ui.dialog.value = { kind: "end", session: id, name, several, running: [...new Set(programs)].join(", ") };
+    // A shell in front is busy for what stands behind it, which has no name here.
+    const programs = busy.map((pane) => info(pane)?.status?.program ?? "").filter((program) => program && !isShell(program));
+    const why = programs.length ? `Still running: ${[...new Set(programs)].join(", ")}.` : busy.length ? "Something in it is still running or paused." : "";
+    ui.dialog.value = { kind: "end", session: id, name, several, why };
   };
   // Below version 3 nothing says, so it always asks.
   if (!workspace.model.layouts.peek()) return ask([]);

@@ -14,14 +14,14 @@ interface EndProps {
   from: { current: Element | null };
   name: string;
   several: boolean;
-  /** The programs that are busy; empty if nothing says. */
-  running: string;
+  /** What is busy in it; empty if nothing says. */
+  why: string;
   /** Returns what takes the focus, if what had it is about to go. */
   end(): HTMLElement | undefined;
   cancel(): void;
 }
 
-function EndDialog({ name, several, running, end, cancel, from: had }: EndProps) {
+function EndDialog({ name, several, why, end, cancel, from: had }: EndProps) {
   const next = useRef<HTMLElement | undefined>(undefined);
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -37,7 +37,7 @@ function EndDialog({ name, several, running, end, cancel, from: had }: EndProps)
   return (
     <dialog class="card" ref={ref} onClose={cancel} aria-labelledby="end-question">
       <p id="end-question">
-        {`End ${name}? ${running ? `Still running: ${running}.` : `The ${several ? "programs" : "program"} in it will be closed.`}`}
+        {`End ${name}? ${why || `The ${several ? "programs" : "program"} in it will be closed.`}`}
       </p>
       <div class="actions">
         <button class="primary" onClick={() => (next.current = end())}>End</button>
@@ -94,7 +94,7 @@ export function SessionList({ link, workspace }: { link: Link; workspace: Worksp
         <EndDialog
           name={ending.name}
           several={ending.several}
-          running={ending.running}
+          why={ending.why}
           end={() => {
             const rows = [...document.querySelectorAll<HTMLElement>(".row")];
             const at = rows.findIndex((row) => row.dataset.session === String(ending.session));

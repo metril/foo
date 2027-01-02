@@ -721,6 +721,24 @@ it("swallows the repeats of a key once the keyboard is somewhere else, wherever 
   there.remove();
 });
 
+it("resizes for as long as an arrow is held, however long it took to repeat", async () => {
+  await arranged([[1, 2]]);
+  sized();
+  const width = () => parseFloat($(".slot:not([hidden])").style.width);
+  const held = (at: number) => press("ArrowRight", { code: "ArrowRight", at, repeat: true });
+  prefix();
+  press("ArrowRight", { code: "ArrowRight", ctrlKey: true, at: 1000 });
+  const widths = [width()];
+  for (const at of [1600, 1630, 5000]) {
+    expect(held(at)).toBe(true);
+    widths.push(width());
+  }
+  expect(widths).toEqual([...new Set(widths)].sort((a, b) => a - b));
+  expect(widths).toHaveLength(4);
+  act(() => void dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", code: "ArrowRight" })));
+  expect([held(9000), width()]).toEqual([false, widths[3]]);
+});
+
 it("closes a pane as the host says: an idle shell ends and its neighbour gets the keyboard", async () => {
   const { server, workspace, answer, event, views } = await arranged([[1, 2]], [[5]]);
   const { arrangement } = workspace;
@@ -957,6 +975,11 @@ it("ends a session as the host says: at once if nothing is busy, else naming wha
   await busy([1]);
   act(() => $<HTMLButtonElement>("dialog .primary").click());
   expect([$("dialog"), asked().at(-1), server.all("kill")]).toEqual([null, [1, true], []]);
+  // A shell in front: a job stopped behind it, or a command just begun.
+  event(1, { case: "status", value: { program: "bash" } });
+  end();
+  await busy([1]);
+  expect($("dialog p").textContent).toMatch(/^End .+\? Something in it is still running or paused\.$/);
 });
 
 it("asks the host to swap a pane with the one before or after it, round the tab", async () => {
@@ -1117,12 +1140,22 @@ it("never holds what the terminal reports, which is its own pane's", async () =>
   expect(sent()).toEqual([[1, "\x1b[<35;3;4M"]]);
 });
 
-it("drops held typing with the connection, and beyond 64 KiB, and says so", async () => {
+it("drops all that is held once it passes 64 KiB, and says so where the keyboard goes", async () => {
+  const { type, sent, splits } = await typedInto([[1]]);
+  after("%");
+  type(0, "rm ");
+  type(0, "a".repeat(65536));
+  type(0, "\r");
+  await splits();
+  expect([sent(), focused().dataset.pane, mode()]).toEqual([[], "2", "Too much to hold: nothing you typed or pasted was sent."]);
+  type(1, "x");
+  expect(sent()).toEqual([[2, "x"]]);
+});
+
+it("drops held typing with the connection, and says so", async () => {
   const { type, sent, link } = await typedInto([[1]]);
   after("%");
-  type(0, "a".repeat(65536));
   type(0, "b");
-  expect(mode()).toBe("Too much typed at once: some was dropped.");
   act(() => void (link.client.value = undefined));
   expect([sent(), mode()]).toEqual([[], "What you typed was not sent."]);
 });
