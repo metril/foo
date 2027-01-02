@@ -71,16 +71,19 @@ export const createView: CreateView = (el, on) => {
   const draw = (on: boolean) => {
     if (on === !!webgl) return;
     if (on) {
+      let addon: WebglAddon | undefined;
       try {
-        const addon = new WebglAddon();
+        addon = new WebglAddon();
         // xterm.js then draws with elements, until the next time on screen.
         addon.onContextLoss(() => {
-          addon.dispose();
+          addon!.dispose();
           if (webgl === addon) webgl = undefined;
         });
         term.loadAddon((webgl = addon));
       } catch {
-        // No WebGL, or no context to be had: elements.
+        // No WebGL, or no context to be had: elements. The terminal listed the
+        // addon before it started it, and would keep it.
+        addon?.dispose();
         webgl = undefined;
       }
       return;

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // The real xterm.js, as far as it goes without a screen.
+import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import { afterEach, expect, it, vi } from "vitest";
 import { Attached_Mode } from "../gen/foo_pb.ts";
@@ -38,6 +39,13 @@ function view() {
   const textarea = el.querySelector("textarea")!;
   return { view: made, el, textarea, calls, sent, pointed, reports, write, onFocus: (f: typeof focus) => (focus = f) };
 }
+
+it("disposes the WebGL addon that could not start", () => {
+  // The terminal lists an addon before it starts it: one kept is kept for good.
+  const dispose = vi.spyOn(WebglAddon.prototype, "dispose");
+  view();
+  expect(dispose).toHaveBeenCalled();
+});
 
 it("sends no report of its own while it reads output or a restore", async () => {
   const { view: terminal, sent, write } = view();
