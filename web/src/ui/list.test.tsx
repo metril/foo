@@ -315,6 +315,30 @@ it("renames the row a double-click began on, and moves no row until its time has
   vi.useRealTimers();
 });
 
+it("takes the click of a press that outlasted that time, however late it follows the release", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  page([[[1, 2]], [[3]], [[4]]]);
+  const pass = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+  const held = () => items().map((i) => i.dataset.key);
+  const press = (type: string) => act(() => void row("s4").dispatchEvent(new PointerEvent(type, { bubbles: true })));
+  for (const clicks of [true, false]) {
+    click(row("s1"));
+    pass(500);
+    mouse(row("s3"), "click", 1);
+    press("pointerdown");
+    pass(500);
+    press("pointerup");
+    // By touch, the click comes a moment after the release.
+    pass(2);
+    expect(held()).toEqual(["host", "s1", "p1", "p2", "s3", "s4"]);
+    if (clicks) mouse(row("s4"), "click", 1);
+    else pass(50);
+    expect(held()).toEqual(["host", "s1", "s3", "s4"]);
+    pass(500);
+  }
+  vi.useRealTimers();
+});
+
 it("holds the idle row's folding too, with more than six sessions", () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { rang } = page(nine, { names: named });
@@ -682,7 +706,7 @@ it("moves no row under a press that is down as the double-click's time ends", ()
     wait(200);
     expect(keys()).toContain("p1");
     button(row("s4"), type);
-    wait(0);
+    wait(50);
     expect(keys()).toEqual(["host", "s1", "s3", "s4"]);
   }
   vi.useRealTimers();

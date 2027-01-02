@@ -401,3 +401,30 @@ test("takes a press that is down when a double-click's time ends", async ({ page
   await page.mouse.up();
   await expect(row(3)).toHaveAttribute("aria-current", "true");
 });
+
+test.describe("by touch", () => {
+  test.use({ hasTouch: true });
+
+  test("takes a press that is down when a double-click's time ends", async ({ page, context, host, faults, browserName }) => {
+    test.skip(browserName !== "chromium", "only Chromium can be given a touch that lasts");
+    const ids = await fill(host, 4);
+    await logIn(page, faults, await host.web());
+    await ready(page);
+    const row = (i: number) => page.locator(`.sidebar .row[data-session="${ids[i]}"]`);
+    const touch = await context.newCDPSession(page);
+    await row(1).tap();
+    await row(0).tap();
+    await expect(page.locator('.sidebar [data-key^="p"]')).toHaveCount(2);
+    await page.waitForTimeout(600);
+    // Where it is while the click before still holds the rows.
+    const box = (await row(3).boundingBox())!;
+    await row(1).tap();
+    await page.waitForTimeout(300);
+    await expect(page.locator('.sidebar [data-key^="p"]')).toHaveCount(2);
+    // Down before the 500 ms are up, and let go after; shorter than a long press.
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + 40, y: box.y + box.height / 2 }] });
+    await page.waitForTimeout(350);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(row(3)).toHaveAttribute("aria-current", "true");
+  });
+});

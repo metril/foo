@@ -17,6 +17,8 @@ import { Rename } from "./Rename.tsx";
 const SLACK = 5;
 /** Within this a second press is taken for a double-click. */
 const DOUBLE_MS = 500;
+/** A click follows its release well within this. */
+const CLICK_MS = 50;
 /** This near the list's top or bottom, a drag scrolls it, this far a frame. */
 const EDGE = 24;
 const STEP = 8;
@@ -179,8 +181,17 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     const end = () => setHold((now) => (now === hold ? undefined : now));
     const timer = setTimeout(() => {
       if (!pointing.current) return end();
-      // Nothing moves under a press: after its click, which comes with the release.
-      overdue.current = () => setTimeout(end);
+      // Nothing moves under a press: only after its click, which by touch comes
+      // a moment after the release, and for some presses not at all.
+      overdue.current = () => {
+        const done = () => {
+          clearTimeout(unclicked);
+          removeEventListener("click", done);
+          end();
+        };
+        const unclicked = setTimeout(done, CLICK_MS);
+        addEventListener("click", done);
+      };
     }, DOUBLE_MS);
     return () => clearTimeout(timer);
   }, [hold]);
