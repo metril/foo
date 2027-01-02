@@ -265,8 +265,8 @@ fn marks_surround_a_command_and_carry_its_status() {
         assert!(t.closed(), "{kind:?} {marks:?}");
         // Prompt, command line, output, end.
         let at = marks.iter().position(|m| m == "D;1").unwrap();
-        // bash marks its later prompts with P.
-        let prompt = if kind == Bash { "P" } else { "A" };
+        // P, unlike A, starts no new line on the server's screen.
+        let prompt = if kind == Fish { "A" } else { "P" };
         assert_eq!(
             (&*marks[at - 1], &*marks[at + 1]),
             ("C", prompt),
@@ -821,7 +821,6 @@ fn allowed(kind: Kind, line: &str) -> bool {
         Bash => &[
             "FOO_PANE",
             "_foo",
-            "PROMPT_COMMAND",
             "PS0",
             "RANDOM",
             "SECONDS",
@@ -844,14 +843,26 @@ fn allowed(kind: Kind, line: &str) -> bool {
             "'$'=",
         ],
     };
-    names.iter().any(|n| line.contains(n))
+    // Its entries are compared one by one: as a whole it differs by ours.
+    let whole = line.starts_with("declare -") && line.contains(" PROMPT_COMMAND=");
+    // Our entry, and the empty one that keeps yours first.
+    if line.starts_with("PC ") {
+        return line.contains("_foo_prompt") || line == "PC 0 ''";
+    }
+    whole || names.iter().any(|n| line.contains(n))
 }
+
+/// Each entry of bash's PROMPT_COMMAND, with its index.
+const ENTRIES: &str =
+    "for k in ${!PROMPT_COMMAND[@]}; do printf 'PC %s %q\\n' $k \"${PROMPT_COMMAND[k]}\"; done";
 
 #[test]
 fn the_variables_and_functions_are_as_without_foo_after_some_prompts() {
     each(|kind, path| {
+        let bash =
+            format!("{{ declare -p; declare -F; shopt; set -o; trap -p; {ENTRIES}; }} > $OUT");
         let dump = match kind {
-            Bash => "{ declare -p; declare -F; shopt; set -o; trap -p; } > $OUT",
+            Bash => &bash,
             Zsh => "{ typeset -p; print -l ${(ok)functions}; setopt; trap; } > $OUT",
             Fish => return,
         };
@@ -1059,14 +1070,17 @@ fn ctrl_c_in_a_startup_file_leaves_nothing_of_ours() {
         let (file, dump) = match kind {
             Bash => (
                 ".profile",
-                "{ echo \"s $?\"; declare -F; trap -p; compgen -v _foo; }",
+                &*format!("{{ echo \"s $?\"; declare -F; trap -p; compgen -v _foo; {ENTRIES}; }}"),
             ),
             Zsh => (".zshenv", "{ echo \"s $?\"; typeset +m '_foo*'; trap; }"),
             Fish => return,
         };
-        let run = |on: bool| {
+        let run = |on: bool, before: &str| {
             let host = Host::new(kind, path);
-            host.file(file, "echo RUN\"\"NING\nsleep 20\n");
+            // Said by the program that sleeps: a Ctrl-C that comes before it
+            // runs could be lost.
+            let sleep = "sh -c 'echo RUN\"\"NING; exec sleep 20'";
+            host.file(file, &format!("{before}{sleep}\n"));
             host.integration(on);
             let mut t = host.open();
             t.c.see(t.pane, "RUNNING");
@@ -1076,13 +1090,78 @@ fn ctrl_c_in_a_startup_file_leaves_nothing_of_ours() {
             t.run(&format!("{dump} > {}", out.display()));
             host.read("left")
         };
-        let (on, off) = (run(true), run(false));
-        match kind {
-            // zsh goes on to the next file, and its marks with it.
-            Zsh => assert_eq!(on.lines().next(), off.lines().next(), "{on}"),
-            _ => assert_eq!(on, off),
+        let rebuilt = "h() { :; }\nPROMPT_COMMAND=(h \"${PROMPT_COMMAND[@]}\")\n";
+        for before in ["", rebuilt] {
+            if kind == Zsh && !before.is_empty() {
+                continue;
+            }
+            let (on, off) = (run(true, before), run(false, before));
+            match kind {
+                // zsh goes on to the next file, and its marks with it.
+                Zsh => assert_eq!(on.lines().next(), off.lines().next(), "{on}"),
+                _ => assert_eq!(on, off),
+            }
         }
     });
+}
+
+#[test]
+fn prompt_command_is_left_as_the_startup_files_made_it() {
+    let Some(path) = Bash.find() else { return };
+    // As direnv's hook does.
+    let front = "h() { :; }\nPROMPT_COMMAND=(h \"${PROMPT_COMMAND[@]}\")\n";
+    let files = [
+        front.to_owned(),
+        // A DEBUG trap leaves the shell unmarked.
+        format!("trap : DEBUG\n{front}"),
+        "trap : DEBUG\nPROMPT_COMMAND+=(h)\n".to_owned(),
+        "trap : DEBUG\nPROMPT_COMMAND=x\nPROMPT_COMMAND+=(y)\n".to_owned(),
+        "trap : DEBUG\nPROMPT_COMMAND=(a b)\nPROMPT_COMMAND[5]=c\n".to_owned(),
+    ];
+    for file in files {
+        let host = Host::new(Bash, &path);
+        host.file(".profile", &file);
+        same(&host, &[&format!("{{ {ENTRIES}; }} > $OUT")]);
+    }
+}
+
+#[test]
+fn a_debug_trap_gets_no_title_of_ours() {
+    let Some(path) = Bash.find() else { return };
+    let host = Host::new(Bash, &path);
+    host.file(
+        ".profile",
+        "trap 'printf \"\\033]0;%s\\007\" \"$BASH_COMMAND\"' DEBUG\ntrue\n",
+    );
+    let titles = |on: bool| {
+        host.integration(on);
+        let mut t = host.open();
+        t.sync();
+        let all = String::from_utf8_lossy(t.output()).into_owned();
+        all.split("\x1b]0;")
+            .skip(1)
+            .map(|rest| rest.split('\x07').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(true), titles(false));
+}
+
+#[test]
+fn text_before_a_prompt_stays_on_its_line_on_the_server() {
+    let Some(path) = Zsh.find() else { return };
+    let host = Host::new(Zsh, &path);
+    host.file(".zshrc", "PS1='> '\nprecmd() { print -n abcdefgh }\n");
+    let screen = |on: bool| {
+        host.integration(on);
+        let mut t = host.open();
+        // Typed before the prompt, a line would show twice.
+        t.c.see(t.pane, "> ");
+        t.sync();
+        let mut again = host.fx.connect();
+        again.attach(t.pane);
+        screen_text(&again.panes[&t.pane]).unwrap()
+    };
+    assert_eq!(screen(true), screen(false));
 }
 
 #[test]

@@ -17,10 +17,7 @@ if [[ -o interactive ]]; then
   # The marks that go before a prompt.
   _foo_precmd() {
     {
-      builtin local _foo_code=$? _foo_mark=A
-      # A starts a new line on the server's screen, and not on the one you look
-      # at, unless zsh has already made sure of the first column; P never does.
-      [[ -o promptsp && -o promptcr ]] || _foo_mark='P;k=i'
+      builtin local _foo_code=$?
       builtin emulate -L zsh
       builtin local _foo_out=
       if [[ -n $_foo_open ]]; then
@@ -42,7 +39,9 @@ if [[ -o interactive ]]; then
           _foo_out+=$'\e]7;file://'$HOST$_foo_url$'\a'
         }
       fi
-      _foo_out+=$'\e]133;'$_foo_mark$'\a'
+      # Unlike A, P starts no new line, which the server's screen would do and
+      # the terminal you look at would not.
+      _foo_out+=$'\e]133;P;k=i\a'
       builtin print -rn -- "$_foo_out" >/dev/tty
       _foo_ready=1
     } 2>/dev/null

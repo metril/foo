@@ -97,72 +97,95 @@ if ((BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1)); t
     PROMPT_COMMAND=("${_foo_all[@]}")
   }
 
-  _foo_return() {
-    builtin unset _foo_status
-    builtin unset -f _foo_return
-    builtin return "$1"
-  }
-
-  # Takes away what was needed only while your files were read. It is run as a
-  # string, at the top level, where the traps can be seen.
-  _foo_tidy='
-    [[ $(\builtin trap -p RETURN) != *_foo_status* ]] || \builtin trap - RETURN
-    _foo_d=$(\builtin declare -p PROMPT_COMMAND 2>/dev/null) || :
+  # Takes our temporary entry out of PROMPT_COMMAND, wherever your files have
+  # moved it, and numbers what they added after it as if it had not been there.
+  _foo_tidy() {
+    builtin local _foo_d _foo_i _foo_n=-1 _foo_gone= _foo_moved=
+    builtin local -a _foo_all
+    _foo_d=$(builtin declare -p PROMPT_COMMAND 2>/dev/null) || :
     _foo_d=${_foo_d#declare -}
     _foo_d=${_foo_d%% *}
-    if [[ $_foo_d != *r* ]]; then
-      \builtin unset "PROMPT_COMMAND[9999]"
-      _foo_i=${!PROMPT_COMMAND[*]}
-      if [[ -z $_foo_i ]]; then
-        \builtin unset PROMPT_COMMAND
-      elif [[ $_foo_i == 0 ]]; then
-        _foo_i=${PROMPT_COMMAND[0]}
-        \builtin unset PROMPT_COMMAND
-        PROMPT_COMMAND=$_foo_i
-        [[ $_foo_d != *x* ]] || \builtin export PROMPT_COMMAND
+    [[ $_foo_d != *r* ]] || return 0
+    for _foo_i in "${!PROMPT_COMMAND[@]}"; do
+      if [[ ${PROMPT_COMMAND[_foo_i]} == "$_foo_entry" ]]; then
+        _foo_gone=1
+        ((_foo_i == 9999)) || _foo_moved=1
+      else
+        if [[ -n $_foo_gone ]] || ((_foo_i > 9999)); then
+          _foo_n=$((_foo_n + 1))
+        else
+          _foo_n=$_foo_i
+        fi
+        _foo_all[_foo_n]=${PROMPT_COMMAND[_foo_i]}
       fi
+    done
+    builtin unset PROMPT_COMMAND
+    # A plain variable again, unless your files made an array of it.
+    if [[ ${!_foo_all[*]} == 0 && -z $_foo_moved ]]; then
+      PROMPT_COMMAND=${_foo_all[0]}
+    else
+      for _foo_i in "${!_foo_all[@]}"; do
+        PROMPT_COMMAND[_foo_i]=${_foo_all[_foo_i]}
+      done
     fi
-    \builtin unset _foo_d _foo_i _foo_tidy _foo_abort'
+    [[ $_foo_d != *x* ]] || builtin export PROMPT_COMMAND
+  }
+
+  # What is left to do after your files, in one function: a DEBUG trap sees the
+  # call, and nothing in it.
+  _foo_end() {
+    builtin local _foo_code=$_foo_status _foo_debug=$1
+    _foo_tidy
+    # A DEBUG trap of yours would see our commands as its own at every prompt.
+    # bash-preexec, which sets one, is made for sharing the prompt.
+    [[ -n $_foo_debug && -z ${bash_preexec_imported-}${__bp_imported-} ]] || _foo_install
+    [[ ${_foo+x} ]] || builtin unset -f _foo_folder _foo_prompt
+    builtin unset _foo_status _foo_entry _foo_abort
+    builtin unset -f _foo_install _foo_tidy _foo_end
+    builtin return "$_foo_code"
+  }
+
   # Ctrl-C in one of your files also stops the reading of this one. The first
-  # prompt then runs this, and the shell is left unmarked.
-  _foo_abort='\eval "$_foo_tidy"
-    \builtin unset -f _foo_folder _foo_prompt _foo_install _foo_return
-    \builtin unset _foo_status'
-  PROMPT_COMMAND[9999]='{ \eval "${_foo_abort-}"; } 2>/dev/null'
+  # prompt then runs this, and the shell is left unmarked. The trap is taken
+  # away here and below, not in a function, which cannot see it.
+  _foo_abort='[[ $(\builtin trap -p RETURN) != *_foo_status* ]] || \builtin trap - RETURN
+    \_foo_tidy
+    \builtin unset -f _foo_folder _foo_prompt _foo_install _foo_tidy _foo_end
+    \builtin unset _foo_status _foo_entry _foo_abort'
+  _foo_entry='{ \eval "${_foo_abort-}"; } 2>/dev/null'
+  PROMPT_COMMAND[9999]=$_foo_entry
 
   # A file's last status is what the first prompt sees. `return` hides it from
   # us, but not from this trap.
   _foo_status=0
-  builtin trap '{ _foo_status=$?; } 2>/dev/null' RETURN
-  if [ -r /etc/profile ]; then . /etc/profile && :; fi
-  if [ -r ~/.bash_profile ]; then
-    . ~/.bash_profile && :
-  elif [ -r ~/.bash_login ]; then
-    . ~/.bash_login && :
-  elif [ -r ~/.profile ]; then
-    . ~/.profile && :
+  builtin trap '{ _foo_status=$?; } >/dev/null 2>&1' RETURN
+  # From here on a DEBUG trap of yours may be set. It runs where our commands
+  # are redirected, so that a title it prints for one of ours goes nowhere.
+  if [ -r /etc/profile ]; then . /etc/profile && { :; } >/dev/null; fi
+  # systemd's script there leaves index 0 empty for your `PROMPT_COMMAND=`,
+  # unless the variable exists, as it does with our entry in it.
+  { [[ ${PROMPT_COMMAND[0]+x} || ${PROMPT_COMMAND[10000]-} != __systemd_osc_context_precmdline ]] ||
+    PROMPT_COMMAND[0]=; } >/dev/null 2>&1
+  if { [ -r ~/.bash_profile ]; } >/dev/null 2>&1; then
+    . ~/.bash_profile && { :; } >/dev/null
+  elif { [ -r ~/.bash_login ]; } >/dev/null 2>&1; then
+    . ~/.bash_login && { :; } >/dev/null
+  elif { [ -r ~/.profile ]; } >/dev/null 2>&1; then
+    . ~/.profile && { :; } >/dev/null
   fi
 
   # Quiet, should a file have left `set -x` on.
   {
-    # A DEBUG trap of yours would see our commands as its own. bash-preexec,
-    # which sets one, is made for sharing the prompt.
-    if [[ -z ${bash_preexec_imported-}${__bp_imported-} && -n $(builtin trap -p DEBUG) ]]; then
-      builtin unset -f _foo_install
-    fi
-    eval "$_foo_tidy"
-    ! builtin declare -F _foo_install >/dev/null || _foo_install
-    [[ ${_foo+x} ]] || builtin unset -f _foo_folder _foo_prompt
-    builtin unset -f _foo_install
-    _foo_return "$_foo_status" && :
-  } 2>/dev/null
+    [[ $(builtin trap -p RETURN) != *_foo_status* ]] || builtin trap - RETURN
+    _foo_end "$(builtin trap -p DEBUG)" && :
+  } >/dev/null 2>&1
 else
-  if [ -r /etc/profile ]; then . /etc/profile && :; fi
-  if [ -r ~/.bash_profile ]; then
-    . ~/.bash_profile && :
-  elif [ -r ~/.bash_login ]; then
-    . ~/.bash_login && :
-  elif [ -r ~/.profile ]; then
-    . ~/.profile && :
+  if [ -r /etc/profile ]; then . /etc/profile && { :; } >/dev/null; fi
+  if { [ -r ~/.bash_profile ]; } >/dev/null 2>&1; then
+    . ~/.bash_profile && { :; } >/dev/null
+  elif { [ -r ~/.bash_login ]; } >/dev/null 2>&1; then
+    . ~/.bash_login && { :; } >/dev/null
+  elif { [ -r ~/.profile ]; } >/dev/null 2>&1; then
+    . ~/.profile && { :; } >/dev/null
   fi
 fi

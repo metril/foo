@@ -128,8 +128,10 @@ shell_integration = false
   posix mode would lose, or a `conf.d/foo.fish` of your own.
 - A theme that replaces zsh's hooks removes the marks. Taking the hooks out
   after the first command leaves that command shown as running.
-- bash, and zsh without `prompt_sp` and `prompt_cr`, mark a prompt with
-  `133;P`, since `A` would start a new line on the server's screen only.
+- bash and zsh mark a prompt with `133;P`, since `A` would start a new line on
+  the server's screen only.
+- bash startup files see `PROMPT_COMMAND` as an array, with one entry of Foo's
+  that is gone by the first prompt.
 - A prompt theme may send the marks too; that does no harm.
 - `exec` is not marked as a command. In bash, `exec` of another shell stays
   shown as running.
