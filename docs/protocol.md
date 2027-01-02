@@ -177,6 +177,8 @@ reported, if still a folder, else the home directory.
 - `Place` moves a pane or a tab, `SetWeights` resizes a split, `Rename` names a
   session or a tab and `MoveSession` reorders the sessions. Each is answered by
   `Done` or an error.
+- `Swap` makes two panes of one or two tabs change places; the weights stay
+  with the places. It is answered and told as `Place` is.
 - `Close` closes a pane on the screen. An idle shell (the pane's program is a
   known shell, given no `-c`, nothing but short options and `--login`,
   `--posix`, `--interactive`, `--norc`, `--noprofile`, `--no-rcs` or

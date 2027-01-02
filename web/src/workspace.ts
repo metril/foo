@@ -5,13 +5,13 @@ import { batch, effect, signal, untracked } from "@preact/signals";
 import { Arrangement } from "./arrangement.ts";
 import {
   CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
-  PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, type TargetSchema,
+  PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, SwapSchema, type TargetSchema,
 } from "./gen/foo_pb.ts";
 import type { Link } from "./link/link.ts";
 import { HostModel } from "./model/host.ts";
 import { Seen } from "./model/seen.ts";
 import { panesOf } from "./model/status.ts";
-import { type Move, restored } from "./model/tree.ts";
+import type { Move } from "./model/tree.ts";
 import { Streams } from "./streams.ts";
 import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 
@@ -266,14 +266,11 @@ export class Workspace {
   }
 
   /** The two change places, and the places keep their sizes. */
-  async swap(pane: number, other: number, moves: readonly Move[], was: Node): Promise<void> {
-    for (const move of moves) {
-      if (!(await this.placed(move.pane, besides(move)))) return this.reveal(pane);
-    }
-    const now = this.model.sessions.peek().flatMap((s) => s.tabs).find((t) => panesOf(t.root).includes(pane))?.root;
-    for (const { split, weights } of now ? restored(was, now, pane, other) : []) this.resize(split, weights);
-    this.flush();
-    this.reveal(pane);
+  async swap(pane: number, other: number): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    const value = create(SwapSchema, { pane, with: other });
+    if (await this.asked("Couldn't swap the panes", client.request({ case: "swap", value }))) this.reveal(pane);
   }
 
   private async placed(pane: number, to: To): Promise<boolean> {

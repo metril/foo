@@ -229,6 +229,26 @@ impl Server {
             })
     }
 
+    pub fn swap(&self, swap: &pb::Swap) -> Result<(), Refusal> {
+        self.arrange(|layout, _| layout.swap(swap.pane, swap.with))
+            .map_err(|bad| {
+                let layout = self.layout.borrow();
+                let gone = [swap.pane, swap.with]
+                    .into_iter()
+                    .find(|&p| layout.find(p).is_none());
+                let missing = gone.map_or_else(
+                    || {
+                        (
+                            "bad_layout",
+                            "a pane cannot change places with itself".into(),
+                        )
+                    },
+                    |p| ("no_such_pane", format!("pane {p}")),
+                );
+                refusal(bad, missing)
+            })
+    }
+
     pub fn set_weights(&self, weights: &pb::SetWeights) -> Result<(), Refusal> {
         self.arrange(|layout, _| layout.set_weights(weights))
             .map_err(|bad| refusal(bad, ("no_such_split", format!("split {}", weights.split))))

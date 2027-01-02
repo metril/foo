@@ -77,6 +77,30 @@ impl Layout {
         })
     }
 
+    /// Two panes change places. Their weights stay with the places.
+    pub fn swap(&mut self, pane: u32, with: u32) -> Result<Vec<Change>, Bad> {
+        fn exchange(node: &mut pb::Node, a: u32, b: u32) {
+            match &mut node.kind {
+                Some(Kind::Pane(p)) if *p == a => *p = b,
+                Some(Kind::Pane(p)) if *p == b => *p = a,
+                Some(Kind::Split(s)) => s.children.iter_mut().for_each(|c| exchange(c, a, b)),
+                _ => {}
+            }
+        }
+        self.change(|layout| {
+            if layout.find(pane).is_none() || layout.find(with).is_none() {
+                return Err(Bad::NoSuch);
+            }
+            if pane == with {
+                return Err(Bad::Invalid);
+            }
+            let tabs = layout.sessions.iter_mut().flat_map(|s| &mut s.tabs);
+            tabs.filter_map(|t| t.root.as_mut())
+                .for_each(|root| exchange(root, pane, with));
+            Ok(())
+        })
+    }
+
     pub fn set_weights(&mut self, w: &pb::SetWeights) -> Result<Vec<Change>, Bad> {
         self.change(|layout| {
             let split = layout

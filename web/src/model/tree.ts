@@ -195,54 +195,6 @@ export function moved(root: Node, move: Move): Node | undefined {
   return next;
 }
 
-/** What is where, whatever the weights and the splits' numbers. */
-function shape(node: Node, name = (pane: number) => pane): string {
-  const { kind } = node;
-  if (kind.case !== "split") return String(name(kind.case === "pane" ? kind.value : 0));
-  return `${kind.value.down ? "d" : "a"}(${kind.value.children.map((c) => shape(c, name)).join(",")})`;
-}
-
-const exchange = (a: number, b: number) => (pane: number) => (pane === a ? b : pane === b ? a : pane);
-
-/**
- * The one or two moves that exchange two panes of a tab, which the server has no
- * request for; undefined if no two do.
- */
-export function swap(root: Node, a: number, b: number): Move[] | undefined {
-  if (a === b) return;
-  const wanted = shape(root, exchange(a, b));
-  const panes = panesOf(root);
-  const moves: Move[] = [];
-  for (const pane of [a, b]) {
-    for (const other of panes) {
-      for (const down of [false, true]) {
-        for (const before of [false, true]) if (pane !== other) moves.push({ pane, beside: other, down, before });
-      }
-    }
-  }
-  const after = moves.map((move) => moved(root, move)!);
-  const one = after.findIndex((tree) => shape(tree) === wanted);
-  if (one >= 0) return [moves[one]!];
-  for (const [i, tree] of after.entries()) {
-    const second = moves.find((move) => shape(moved(tree, move)!) === wanted);
-    if (second) return [moves[i]!, second];
-  }
-}
-
-/**
- * The weights that give the places of `now`, the tree after a swap of `a` and
- * `b`, the sizes they had in `was`.
- */
-export function restored(was: Node, now: Node, a: number, b: number): { split: number; weights: number[] }[] {
-  if (was.kind.case !== "split" || now.kind.case !== "split") return [];
-  const before = was.kind.value.children;
-  const { split, children } = now.kind.value;
-  if (before.length !== children.length) return [];
-  const weights = before.map((child) => child.weight || 1);
-  const here = weights.some((weight, i) => weight !== children[i]!.weight) ? [{ split, weights }] : [];
-  return [...here, ...children.flatMap((child, i) => restored(before[i]!, child, a, b))];
-}
-
 /** The split, its children and the gap that resizing `pane` along `down` moves. */
 export interface Border {
   split: number;

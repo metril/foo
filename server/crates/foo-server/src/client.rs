@@ -728,6 +728,7 @@ impl Client {
             Request::SendSecret(secret) => self.secret(id, secret),
             Request::Place(place) => self.arranged(id, server.place(&place)),
             Request::SetWeights(weights) => self.arranged(id, server.set_weights(&weights)),
+            Request::Swap(swap) => self.arranged(id, server.swap(&swap)),
             Request::Rename(rename) => self.arranged(id, server.rename(&rename)),
             Request::MoveSession(to) => self.arranged(id, server.move_session(&to)),
             Request::Close(close) => match server.close(close.pane) {

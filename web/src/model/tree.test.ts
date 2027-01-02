@@ -2,7 +2,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { expect, it } from "vitest";
 import { NodeSchema } from "../gen/foo_pb.ts";
 import { panesOf } from "./status.ts";
-import { beside, border, layout, moved, neighbour, prune, restored, shifted, smallest, swap } from "./tree.ts";
+import { beside, border, layout, moved, neighbour, prune, shifted, smallest } from "./tree.ts";
 
 type Init = MessageInitShape<typeof NodeSchema>;
 const pane = (id: number, weight = 1): Init => ({ weight, kind: { case: "pane", value: id } });
@@ -72,31 +72,6 @@ it("moves a pane as the server does", () => {
   expect(shape(halves)).toEqual(["across", ["down", 1, 2], 3]);
   expect(moved(root, { pane: 1, beside: 1, down: true, before: false })).toBeUndefined();
   expect(moved(root, { pane: 1, beside: 7, down: true, before: false })).toBeUndefined();
-});
-
-it.each([
-  ["of two", split(9, false, [pane(1), pane(2)]), 1, 2, 1],
-  ["at the ends of three", split(9, true, [pane(1), pane(2), pane(3)]), 1, 3, 2],
-  ["of a grid, across its halves", split(9, false, [split(8, true, [pane(1), pane(2)]), split(7, true, [pane(3), pane(4)])]), 2, 3, 2],
-  ["with one nested", split(9, false, [pane(1), split(8, true, [pane(2), pane(3)])]), 1, 2, 2],
-])("swaps two panes %s in the moves the server has", (_, init, a, b, most) => {
-  const root = node(init);
-  const moves = swap(root, a, b)!;
-  expect(moves.length).toBeLessThanOrEqual(most);
-  const after = moves.reduce((tree, move) => moved(tree, move)!, root);
-  const swapped = (id: number) => (id === a ? b : id === b ? a : id);
-  expect(shape(after)).toEqual(JSON.parse(JSON.stringify(shape(root)), (_, v) => (typeof v === "number" ? swapped(v) : v)));
-});
-
-it("has no swap for what the server cannot be asked", () => {
-  expect(swap(node(pane(1)), 1, 1)).toBeUndefined();
-});
-
-it("says which weights bring a swapped layout back to its sizes", () => {
-  const before = node(split(9, false, [pane(1, 7000), pane(2, 3000)]));
-  const after = node(split(12, false, [pane(2, 5000), pane(1, 5000)]));
-  expect(restored(before, after, 1, 2)).toEqual([{ split: 12, weights: [7000, 3000] }]);
-  expect(restored(before, node(split(12, false, [pane(2, 7000), pane(1, 3000)])), 1, 2)).toEqual([]);
 });
 
 it("moves the border of a pane along one direction, and no pane under its smallest", () => {

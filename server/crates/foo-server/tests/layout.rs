@@ -491,6 +491,52 @@ fn a_return_just_sent_keeps_the_shell() {
     c.exit(shell);
 }
 
+#[test]
+fn two_panes_change_places_and_their_weights_stay() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let mut other = fx.connect();
+    let first = c.create("exec cat");
+    let second = c.create_at(&["cat"], beside(first, false));
+    let away = c.create("exec cat");
+    let split = c.sessions()[0].tabs[0].root.clone().unwrap();
+    let Some(pb::node::Kind::Split(split)) = split.kind else {
+        panic!()
+    };
+    let weights = pb::SetWeights {
+        split: split.split,
+        weights: vec![7000, 3000],
+    };
+    c.request(Request::SetWeights(weights));
+    let swap = |pane, with| Request::Swap(pb::Swap { pane, with });
+    let done = Reply::Done(pb::Done {});
+    let placed = |c: &mut Client| -> Vec<u32> {
+        let Some(pb::node::Kind::Split(s)) = c.sessions()[0].tabs[0].root.clone().unwrap().kind
+        else {
+            panic!()
+        };
+        s.children.iter().map(|n| n.weight).collect()
+    };
+    assert_eq!(c.request(swap(first, second)), done);
+    assert_eq!(shape(&mut c), [vec![vec![second, first]], vec![vec![away]]]);
+    assert_eq!(placed(&mut c), [7000, 3000]);
+    // Across sessions, each pane takes the other's.
+    assert_eq!(c.request(swap(away, second)), done);
+    assert_eq!(shape(&mut c), [vec![vec![away, first]], vec![vec![second]]]);
+    assert_eq!(placed(&mut c), [7000, 3000]);
+    assert_eq!(heard(&mut other), c.sessions());
+    let list = c.list();
+    let of = |pane| list.iter().find(|p| p.pane == pane).unwrap().session;
+    assert_eq!((of(away), of(second)), (first, away));
+    for (request, code) in [
+        (swap(999, first), "no_such_pane"),
+        (swap(first, 999), "no_such_pane"),
+        (swap(first, first), "bad_layout"),
+    ] {
+        assert_eq!(c.refused(request.clone()), code, "{request:?}");
+    }
+}
+
 fn end_session(c: &mut Client, session: u32, force: bool) -> Vec<u32> {
     match c.request(Request::EndSession(pb::EndSession { session, force })) {
         Reply::EndSessionReply(r) => r.busy,

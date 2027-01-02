@@ -484,7 +484,7 @@ async function arranged(...sessions: number[][][]) {
   draw();
   await vi.waitFor(() => expect(views.length).toBe(sessions[0]![0]!.length));
   await vi.waitFor(() => expect(server.all("attach").length).toBe(views.length));
-  const answer = (kind: "close" | "endSession" | "create" | "place" | "setWeights" | "rename", body: object, at = -1) =>
+  const answer = (kind: "close" | "endSession" | "swap" | "create" | "place" | "setWeights" | "rename", body: object, at = -1) =>
     act(async () => {
       server.say(body as never, server.all(kind).at(at)!.id);
       await new Promise((done) => setTimeout(done));
@@ -784,6 +784,15 @@ it("ends a session as the host says: at once if nothing is busy, else naming wha
   await busy([1]);
   act(() => $<HTMLButtonElement>("dialog .primary").click());
   expect([$("dialog"), asked().at(-1), server.all("kill")]).toEqual([null, [1, true], []]);
+});
+
+it("asks the host to swap a pane with the one before or after it, round the tab", async () => {
+  const { server, answer } = await arranged([[1, 2, 3]]);
+  const asked = () => server.all("swap").map((r) => [r.pane, r.with]);
+  after("{");
+  await answer("swap", { case: "done", value: {} });
+  after("}");
+  expect([asked(), server.all("place"), server.all("setWeights"), focused().dataset.pane]).toEqual([[[1, 3], [1, 2]], [], [], "1"]);
 });
 
 it("lets go of a name being changed when another client takes its pane away", async () => {

@@ -30,6 +30,7 @@ message ClientMessage {
     Close close = 17;
     Report report = 18;
     EndSession end_session = 19;
+    Swap swap = 20;
   }
 }
 
@@ -303,6 +304,13 @@ message Place {
     uint32 tab = 2;
   }
   Target target = 3;
+}
+
+// Two panes of one or two tabs change places; the weights stay with the places.
+// Answered by Done, or Error. Version 3.
+message Swap {
+  uint32 pane = 1;
+  uint32 with = 2;
 }
 
 // One weight for each child of a split. Version 3.

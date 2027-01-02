@@ -3,7 +3,7 @@
 import { type Signal, signal } from "@preact/signals";
 import type { Node, Session, Tab } from "./gen/foo_pb.ts";
 import { panesOf, sessionView } from "./model/status.ts";
-import { beside, border, layout, type Move, prune, type Rect, shifted, smallest, swap } from "./model/tree.ts";
+import { beside, border, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
 import type { Workspace } from "./workspace.ts";
 
 export const PREFIX = "Ctrl+B";
@@ -214,15 +214,13 @@ function resize(way: Way, cells: number): Def {
 }
 
 function swapped(label: string, key: string, by: number): Def {
-  const plan = (id: number) => {
+  const other = (id: number) => {
     const at = layouts() ? here(id) : undefined;
-    const other = at && round(at.panes, at.panes.indexOf(id) + by)!;
-    const moves = other === undefined ? undefined : swap(at!.root, id, other);
-    return moves && { other: other!, moves, was: at!.tab.root! };
+    return at && at.panes.length > 1 ? round(at.panes, at.panes.indexOf(id) + by) : undefined;
   };
-  return pane(label, "Panes", [after(key)], plan, (id) => {
-    const found = plan(id);
-    if (found) void workspace.swap(id, found.other, found.moves, found.was);
+  return pane(label, "Panes", [after(key)], other, (id) => {
+    const found = other(id);
+    if (found !== undefined) void workspace.swap(id, found);
   });
 }
 
