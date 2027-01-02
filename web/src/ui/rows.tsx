@@ -177,26 +177,19 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   const first = useRef<string | undefined>(undefined);
   /** A button is down on the list. */
   const pointing = useRef(false);
-  /** What is to follow the release of a press that outlasted that time. */
+  /**
+   * The press that is not yet done with: down until its click, which comes a
+   * moment after the release, and for some presses not at all.
+   */
+  const pressed = useRef<object>(undefined);
+  /** What is to follow a press that outlasted that time. */
   const overdue = useRef<() => void>(undefined);
   useEffect(() => {
     if (!hold) return;
     // Only this one: a click since then has its own.
     const end = () => setHold((now) => (now === hold ? undefined : now));
-    const timer = setTimeout(() => {
-      if (!pointing.current) return end();
-      // Nothing moves under a press: only after its click, which by touch comes
-      // a moment after the release, and for some presses not at all.
-      overdue.current = () => {
-        const done = () => {
-          clearTimeout(unclicked);
-          removeEventListener("click", done);
-          end();
-        };
-        const unclicked = setTimeout(done, CLICK_MS);
-        addEventListener("click", done);
-      };
-    }, DOUBLE_MS);
+    // Nothing moves under a press: only once it is done with.
+    const timer = setTimeout(() => (pressed.current ? (overdue.current = end) : end()), DOUBLE_MS);
     return () => clearTimeout(timer);
   }, [hold]);
   const shift = useRef(false);
@@ -406,13 +399,23 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     before.current = { current, at };
     // What the keyboard leaves is folded away only once the click is made.
     pointing.current = true;
+    const press = (pressed.current = {});
     const over = () => {
       pointing.current = false;
       removeEventListener("pointerup", over);
       removeEventListener("pointercancel", over);
       follow();
-      overdue.current?.();
-      overdue.current = undefined;
+      const done = () => {
+        clearTimeout(unclicked);
+        removeEventListener("click", done);
+        // Another press since has its own end.
+        if (pressed.current !== press) return;
+        pressed.current = undefined;
+        overdue.current?.();
+        overdue.current = undefined;
+      };
+      const unclicked = setTimeout(done, CLICK_MS);
+      addEventListener("click", done);
     };
     addEventListener("pointerup", over);
     addEventListener("pointercancel", over);
