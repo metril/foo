@@ -179,7 +179,8 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
       }}
       onClick={(event) => outside.current && event.target === ref.current && close()}
     >
-      <div>
+      {/* The keyboard stays in the field. */}
+      <div onPointerDown={(event) => event.target !== field.current && event.preventDefault()}>
         <div class="find">
           <Icon name="search" />
           <input
@@ -212,8 +213,6 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
           class="hits"
           role="listbox"
           aria-label={sessions ? "Sessions" : "Sessions and panes"}
-          // The keyboard stays in the field.
-          onPointerDown={(event) => event.preventDefault()}
         >
           {rows.map(({ entry, key, view }, i) => {
             const { held, tabbed } = under[i]!;
@@ -223,6 +222,7 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
                 of={key}
                 view={view!}
                 depth={Number(held) + Number(tabbed)}
+                holder={entry.where}
                 where={held || tabbed ? "" : entry.where}
                 dir={entry.dir}
                 same={same.has(key)}
@@ -253,6 +253,8 @@ interface HitProps {
   /** Of a tab or pane listed by itself, its session and that one's folder. */
   where: string;
   dir: string;
+  /** The session's name, which a row indented under it leaves to be heard. */
+  holder: string;
   same: boolean;
   chosen: boolean;
   number: string;
@@ -260,7 +262,7 @@ interface HitProps {
   choose(key: string, beside: boolean): void;
 }
 
-function HitRow({ of, view, depth, where, dir, same, chosen, number, over, choose }: HitProps) {
+function HitRow({ of, view, depth, where, dir, holder, same, chosen, number, over, choose }: HitProps) {
   const now = view.value;
   if (!now) return null;
   // A session says its folder, which also tells two of a name apart.
@@ -273,7 +275,7 @@ function HitRow({ of, view, depth, where, dir, same, chosen, number, over, choos
       class={`hit ${now.state}`}
       role="option"
       aria-selected={chosen}
-      aria-label={[now.name, path, now.words].filter(Boolean).join(", ")}
+      aria-label={[now.name, path || holder, now.words].filter(Boolean).join(", ")}
       style={depth ? { paddingLeft: `${12 + 22 * depth}px` } : undefined}
       // Only where the pointer moves: a list that scrolls under it changes nothing.
       onPointerMove={() => chosen || over(of)}

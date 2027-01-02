@@ -3,7 +3,7 @@
 // all it shows but its view, so that one event draws one row.
 import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { closeFilter, commands, type CommandId, endSession, shown, ui } from "../commands.ts";
+import { closeActivity, closeFilter, commands, type CommandId, endSession, shown, ui } from "../commands.ts";
 import type { Session, Tab } from "../gen/foo_pb.ts";
 import type { Link } from "../link/link.ts";
 import { peek, prefs, setPrefs, SIDES } from "../list.ts";
@@ -254,7 +254,10 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   const owner = (pane: number) => sessions().find((s) => s.tabs.some((t) => panesOf(t.root).includes(pane)));
   const rows = () => [...nav.current!.querySelectorAll<HTMLElement>('[role="treeitem"]')];
 
+  /** A filter shows what it found, and folds nothing. */
+  const filtering = () => !!ui.filter.peek()?.query.trim();
   const toggle = (key: string, open?: boolean) => {
+    if (filtering()) return;
     if (key === "host") setPrefs({ folded: !(open ?? prefs.peek().folded) });
     else if (key === "idle") {
       setPrefs({ idle: open ?? !prefs.peek().idle });
@@ -346,6 +349,8 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     // A menu and a name answer it themselves, and a drag is keys.ts's.
     if (event.key === "Escape" && !event.defaultPrevented && !(event.target as Element).matches("input")) {
       event.preventDefault();
+      // From the eye of an Activity that has nothing to hold the keyboard.
+      if (ui.activity.peek() && (event.target as Element).matches("[data-eye]")) return closeActivity(true);
       // The filter goes first.
       if (ui.filter.peek()) return closeFilter(false);
       return arrangement.focus(arrangement.focused.peek());
@@ -375,7 +380,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       else if (expanded === "true") go(all[here + 1]);
     } else if (!bar && event.key === "ArrowLeft") {
       const level = Number(row.getAttribute("aria-level"));
-      if (row.getAttribute("aria-expanded") === "true") toggle(key, false);
+      if (row.getAttribute("aria-expanded") === "true" && !filtering()) toggle(key, false);
       else go(all.slice(0, here).findLast((r) => Number(r.getAttribute("aria-level")) < level));
     } else if (event.key === "F2") rename(key, true);
     else if (!bar && event.key === "/") commands.filter.run();

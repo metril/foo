@@ -195,7 +195,17 @@ export function SessionList({ link, workspace, over, needs }: { link: Link; work
         </button>
       </div>
       {ui.activity.value ? (
-        <Activity workspace={workspace} />
+        <>
+          {/* The host's block, which says these, is not there meanwhile. */}
+          {lost ? (
+            <p class="said">Reconnecting…</p>
+          ) : (
+            link.error.value && (
+              <p class="said error" role="alert" title={link.error.value}>{link.error.value}</p>
+            )
+          )}
+          <Activity workspace={workspace} />
+        </>
       ) : (
         <>
           <div class="rows" role="tree" aria-label="Sessions">

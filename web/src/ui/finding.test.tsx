@@ -57,7 +57,7 @@ function page(sessions: number[][], names: Record<number, string> = {}, version 
       for (const pane of sessions.find((p) => p[0] === session)!) server.say({ case: "event", value: { pane, kind: { case: "exited", value: 0 } as never } });
       server.say({ case: "event", value: { pane: 0, kind: { case: "sessionClosed", value: session } } });
     });
-  return { workspace, server, event, status, rang, remove };
+  return { workspace, link, server, event, status, rang, remove };
 }
 
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -307,7 +307,7 @@ it("shows a hidden list for the filter and for Activity, and gives the keyboard 
   act(() => setPrefs({ hidden: true }));
   page(three, names);
   const terminal = () => !!active().closest(".pane");
-  for (const [id, within] of [["filter", ".filter input"], ["activity", ".activity"]] as const) {
+  for (const [id, within] of [["filter", ".filter input"], ["activity", ".activity, [data-eye]"]] as const) {
     const before = active();
     run(id);
     expect([!!$(".sidebar.over"), !!active().closest(within)]).toEqual([true, true]);
@@ -407,4 +407,52 @@ it("hands on the keyboard of a row that ends before its session is said to", asy
     stops.splice(0).forEach((stop) => stop());
     ui.filter.value = undefined;
   }
+});
+
+it("folds nothing while a filter is on", () => {
+  const { status } = page([[1], [2, 3]], names);
+  status(3, { program: "htop" });
+  run("filter");
+  type(filter(), "htop");
+  const shown = rowNames();
+  act(() => $('.row[data-session="2"]').focus());
+  press("ArrowLeft");
+  press("ArrowLeft");
+  expect(active().dataset.key).toBe("host");
+  press("Enter");
+  expect(prefs.value.folded).toBeFalsy();
+  act(() => commands.filter.run());
+  press("Escape");
+  run("toList");
+  expect(rowNames()).toContain("orders");
+  expect(shown).toEqual(["orders", "htop"]);
+});
+
+it("names a nested pane's session in its label", () => {
+  const { status } = page([[1], [2, 3]], names);
+  status(3, { program: "htop" });
+  run("picker");
+  expect($("#hit-p3").getAttribute("aria-label")).toBe("htop, orders");
+});
+
+it("puts the keyboard on the eye for an Activity on a side with nothing in it", async () => {
+  page(three, names);
+  focusedRow();
+  run("activity");
+  expect(active().hasAttribute("data-eye")).toBe(true);
+  press("Escape");
+  await settle();
+  expect([$(".activity"), active().dataset.key]).toEqual([null, "s1"]);
+});
+
+it("still says it is reconnecting, and what the host says is wrong, while Activity has the list's place", () => {
+  const { link } = page(three, names);
+  run("activity");
+  act(() => void (link.error.value = "The server cannot be started."));
+  expect($(".sidebar [role=alert]").textContent).toBe("The server cannot be started.");
+  act(() => {
+    link.error.value = "";
+    link.state.value = "connecting";
+  });
+  expect($(".sidebar .said").textContent).toBe("Reconnecting…");
 });

@@ -447,6 +447,12 @@ button.row:focus-visible {
   text-overflow: ellipsis;
 }
 
+.sidebar > .said {
+  flex: none;
+  margin: 0;
+  padding: 4px 12px;
+}
+
 .sidebar .fill {
   flex: 1;
   margin-left: -8px;

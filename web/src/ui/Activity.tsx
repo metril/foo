@@ -103,9 +103,9 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
   // Said once, as it opens: not at each change.
   const [label] = useState(() => (needing ? `Activity, ${needing} ${needing === 1 ? "needs" : "need"} you` : "Activity"));
 
-  useLayoutEffect(() => {
-    (items(root.current!)[0] ?? field.current ?? root.current!).focus();
-  }, []);
+  /** What takes the keyboard with no item: on a side, what shows that it has it. */
+  const bare = () => field.current ?? root.current!.closest(".sidebar")?.querySelector<HTMLElement>("[data-eye]") ?? root.current!;
+  useLayoutEffect(() => (items(root.current!)[0] ?? bare()).focus(), []);
   /** Where the keyboard was, should its item go: kept as it is given. */
   const had = useRef(-1);
   const note = () => {
@@ -115,7 +115,7 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
     const now = document.activeElement;
     if (had.current >= 0 && (!now || now === document.body)) {
       const all = items(root.current!);
-      (all[Math.min(had.current, all.length - 1)] ?? field.current ?? root.current!).focus();
+      (all[Math.min(had.current, all.length - 1)] ?? bare()).focus();
     }
     note();
   });

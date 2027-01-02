@@ -239,7 +239,8 @@ export function closeFilter(back: boolean): void {
 export function closeActivity(back: boolean): void {
   const open = ui.activity.peek();
   if (!open) return;
-  const had = !!document.activeElement?.closest(".activity");
+  // Its eye holds the keyboard for one on a side with nothing in it.
+  const had = !!document.activeElement?.closest(".activity, .sidebar [data-eye]");
   ui.activity.value = undefined;
   if (back && had) returnTo(open.from);
 }
