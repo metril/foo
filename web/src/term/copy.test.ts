@@ -103,14 +103,19 @@ describe("moving", () => {
     expect(await t.yank()).toBe("first line\nmiddle\nthe last line");
   });
 
-  it("moves the cursor by what a page near the top could not scroll", async () => {
-    for (const [key, line] of [["PageUp", "line 0"], [ctrl("u"), "line 3"]] as const) {
+  it("keeps to tmux's row where a page cannot scroll all of it", async () => {
+    // [presses from the top, key, line it goes to]: the view two lines from an end.
+    for (const [to, key, line] of [
+      [["g", "J", "J", "L"], "PageUp", "line 1"],
+      [["g", "J", "J", "L"], ctrl("u"), "line 4"],
+      [["g", "J", "J", "H"], "PageUp", "line 0"],
+      [["G", "K", "K", "H"], "PageDown", "line 48"],
+      [["G", "K", "K", "H", "j", "j"], ctrl("d"), "line 47"],
+    ] as const) {
       const t = await made(lines(50), { rows: 10 });
       t.copy.enter();
-      t.press("g", "J", "J", "J", "j", "j", "j", "j", "j");
-      expect(t.here()).toBe("line 8");
-      t.press(key);
-      expect([t.copy.place.value?.at, t.here()]).toEqual([40, line]);
+      t.press(...to, "0", key);
+      expect(t.here()).toBe(line);
     }
   });
 
@@ -311,6 +316,13 @@ describe("more of tmux's keys", () => {
     expect(at()).toBe(2);
     t.press("}");
     expect(at()).toBe(6);
+  });
+
+  it("goes with } to the end of the last line once no empty one is left", async () => {
+    const t = await made("a\r\n\r\nb\r\nlast line", { rows: 4 });
+    t.copy.enter();
+    t.press("g", "}", "}");
+    expect(t.here()).toBe("e");
   });
 
   it("goes to the selection's other end with o", async () => {

@@ -247,14 +247,18 @@ export class CopyMode {
     this.stops.forEach((stop) => stop());
   }
 
-  /** A page up or down, the cursor keeping its row. */
+  /**
+   * A page up or down, the cursor keeping its row. Where the view cannot scroll
+   * that far, the row takes the whole step, as tmux does.
+   */
   page(way: 1 | -1, half = false): void {
     const { rows } = this.term;
     const by = way * Math.max(1, half ? Math.floor(rows / 2) : rows - 2);
-    const { viewportY, baseY, length } = this.term.buffer.active;
-    const p = this.at();
-    const y = clamp(p.y + by, 0, length - 1);
-    this.move(this.column(y), clamp(viewportY + by, 0, baseY), false);
+    const { viewportY, baseY } = this.term.buffer.active;
+    const row = this.at().y - viewportY;
+    const top = clamp(viewportY + by, 0, baseY);
+    const y = top + (top === viewportY + by ? row : clamp(row + by, 0, rows - 1));
+    this.move(this.column(y), top, false);
   }
 
   /** One of the mode's keys. Any other does nothing. */
@@ -403,6 +407,8 @@ export class CopyMode {
     let { y } = this.at();
     while (y !== last && empty(y)) y += by;
     while (y !== last && !empty(y)) y += by;
+    // Down, to the line's end, as tmux.
+    if (by > 0) return this.toEnd(y);
     this.along({ x: 0, y });
   }
 
