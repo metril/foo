@@ -2,7 +2,7 @@
 // to be given the keyboard, and the panes that keep their terminal. It is drawn
 // from the model, and saved so that a reload comes back to it: for this page in
 // sessionStorage, and for the next new one in localStorage.
-import { equals } from "@bufbuild/protobuf";
+import { create, equals } from "@bufbuild/protobuf";
 import { batch, computed, type ReadonlySignal, signal } from "@preact/signals";
 import { type Node, NodeSchema, type Session } from "./gen/foo_pb.ts";
 import type { HostModel } from "./model/host.ts";
@@ -58,6 +58,12 @@ export class Arrangement {
   readonly focused: ReadonlySignal<number> = this.pane;
   /** The panes that have a terminal: on screen, or left it lately. By number, so that none moves. */
   readonly mounted: ReadonlySignal<readonly number[]> = this.kept;
+  private readonly whole = signal(0);
+  /** The pane that has the whole area of its tab, in this page only; 0 for none. */
+  readonly zoomed: ReadonlySignal<number> = this.whole;
+  /** Panes and tabs that had the focus, the latest first. */
+  private panesUsed: number[] = [];
+  private tabsUsed: number[] = [];
   /** Sessions, most recently used first. */
   readonly order: ReadonlySignal<readonly number[]>;
   /** Counts the times the keyboard was passed on, see `take`. */
@@ -95,8 +101,35 @@ export class Arrangement {
     });
   }
 
+  /** Panes by how lately they had the focus. */
+  recentPanes(): number[] {
+    return this.panesUsed.filter((pane) => this.known(pane));
+  }
+
+  /** The pane of this tab that had the focus before. */
+  lastPane(): number | undefined {
+    const tree = this.tabsOf(this.current()?.session).find((t) => t.tab === this.current()?.tab)?.root;
+    const here = tree ? panesOf(tree) : [];
+    return this.recentPanes().find((pane) => pane !== this.pane.peek() && here.includes(pane));
+  }
+
+  /** The tab of this session that had the focus before. */
+  lastTab(): number | undefined {
+    const current = this.current();
+    const tabs = this.tabsOf(current?.session);
+    return this.tabsUsed.find((tab) => tab !== current?.tab && tabs.some((t) => t.tab === tab));
+  }
+
+  /** Gives the focused pane the whole area, or ends that. */
+  zoom(): void {
+    this.whole.value = this.whole.peek() ? 0 : this.pane.peek();
+    this.draw();
+    this.give(true);
+  }
+
   show(target: Target, keyboard = true): void {
     this.left = false;
+    this.whole.value = 0;
     if (!this.place(target)) return void (this.next = { ...target, keyboard });
     this.next = undefined;
     this.draw();
@@ -108,6 +141,7 @@ export class Arrangement {
     if (!other || this.slots.some((slot) => slot.session === session)) return this.show({ session });
     const slot = this.slot(session);
     if (!slot) return;
+    this.whole.value = 0;
     this.slots = [other, slot];
     this.active = 1;
     this.draw();
@@ -117,6 +151,14 @@ export class Arrangement {
   focus(pane: number, keyboard = true): void {
     // The terminal or the field has the keyboard already.
     if (!keyboard && pane === this.pane.peek()) return;
+    // One the zoom hides ends it.
+    if (this.whole.peek() && pane !== this.whole.peek()) {
+      const trees = this.slots.flatMap((slot) => this.tabsOf(slot.session).find((t) => t.tab === slot.tab)?.root ?? []);
+      if (trees.some((tree) => panesOf(tree).includes(pane))) {
+        this.whole.value = 0;
+        this.draw();
+      }
+    }
     const at = this.drawn.peek().findIndex((entry) => panesOf(entry.root).includes(pane));
     if (at < 0) return;
     this.active = at;
@@ -129,6 +171,7 @@ export class Arrangement {
   leave(session: number): void {
     const at = this.slots.findIndex((slot) => slot.session === session);
     if (at < 0) return;
+    this.whole.value = 0;
     this.slots.splice(at, 1);
     this.active = 0;
     this.left = !this.slots.length;
@@ -148,6 +191,11 @@ export class Arrangement {
     this.ended.add(pane);
   }
 
+  /** The server would not end it after all. */
+  spared(pane: number): void {
+    this.ended.delete(pane);
+  }
+
   /**
    * For logging out, another host, or a server that numbers anew. `keyboard`:
    * whether the next pane drawn may take it.
@@ -159,6 +207,10 @@ export class Arrangement {
     this.tabs.clear();
     this.panes.clear();
     this.recent = [];
+    this.panesUsed = [];
+    this.tabsUsed = [];
+    this.ended.clear();
+    this.whole.value = 0;
     this.next = undefined;
     this.left = false;
     this.pending = this.active = 0;
@@ -187,7 +239,9 @@ export class Arrangement {
     }
     const taken = new Set(this.slots.map((slot) => slot.session));
     const active = this.slots[this.active];
-    this.slots = this.slots.flatMap((slot) => {
+    // Which replaces the one with the focus, to keep the focus in its half.
+    let now: Slot | undefined;
+    const replace = (slot: Slot) => {
       if (this.entry(slot, before)) return slot;
       // Its tab is gone: the one where that was, else another session.
       const same = has(slot.session) ? this.slot(slot.session, Math.max(0, slot.at)) : undefined;
@@ -197,8 +251,13 @@ export class Arrangement {
       if (other === undefined) return [];
       taken.add(other);
       return this.slot(other) ?? [];
+    };
+    this.slots = this.slots.flatMap((slot) => {
+      const next = replace(slot);
+      if (slot === active && !Array.isArray(next)) now = next;
+      return next;
     });
-    this.active = Math.max(0, active ? this.slots.findIndex((slot) => slot.session === active.session) : 0);
+    this.active = Math.max(0, now ? this.slots.indexOf(now) : 0);
 
     if (!this.slots.length && !this.left && sessions.length) {
       const slot = this.slot(sessions[0]!.session);
@@ -282,6 +341,10 @@ export class Arrangement {
     return this.model.panes.peek().has(pane);
   }
 
+  private tabsOf(session: number | undefined) {
+    return this.model.sessions.peek().find((s) => s.session === session)?.tabs ?? [];
+  }
+
   private usable(session: Session): boolean {
     return session.tabs.some((tab) => prune(tab.root!, (pane) => this.known(pane)));
   }
@@ -307,11 +370,22 @@ export class Arrangement {
     return old && (old.root === root || equals(NodeSchema, old.root, root)) ? old : { session: slot.session, tab: slot.tab, root };
   }
 
+  /** An entry with the zoomed pane shows that alone. */
+  private zoomedIn(entry: Shown, before: readonly Shown[]): Shown {
+    const pane = this.whole.peek();
+    if (!panesOf(entry.root).includes(pane)) return entry;
+    const old = before.find((e) => e.session === entry.session && e.tab === entry.tab);
+    if (old && old.root.kind.case === "pane" && old.root.kind.value === pane) return old;
+    return { ...entry, root: create(NodeSchema, { weight: 1, kind: { case: "pane", value: pane } }) };
+  }
+
   /** `changed`: by the model, so that the focus stays with its pane if it can. */
   private draw(changed = false): void {
     const before = this.drawn.peek();
     const was = this.pane.peek();
-    const entries = this.slots.flatMap((slot) => this.entry(slot, before) ?? []);
+    const full = this.slots.flatMap((slot) => this.entry(slot, before) ?? []);
+    if (!full.some((entry) => panesOf(entry.root).includes(this.whole.peek()))) this.whole.value = 0;
+    const entries = full.map((entry) => this.zoomedIn(entry, before));
     this.active = Math.max(0, Math.min(this.active, entries.length - 1));
     const visible = new Set(entries.flatMap((entry) => panesOf(entry.root)));
 
@@ -333,10 +407,14 @@ export class Arrangement {
         focused = this.successor(before, entry, was) ?? (remembered && panes.includes(remembered) ? remembered : panes[0]!);
       } else {
         focused = remembered && panes.includes(remembered) ? remembered : panes[0]!;
+        // Only the first pane of all is given it unasked.
         if (changed) passed = this.first;
       }
       this.panes.set(entry.tab, focused);
       this.tabs.set(entry.session, entry.tab);
+      this.first = false;
+      this.panesUsed = [focused, ...this.panesUsed.filter((pane) => pane !== focused && this.known(pane))];
+      this.tabsUsed = [entry.tab, ...this.tabsUsed.filter((tab) => tab !== entry.tab)];
     }
 
     // What left the screen goes to the front, the focused one before the rest.

@@ -1,4 +1,5 @@
 // Where the panes of a tab's tree are, as fractions of its area.
+import { panesOf } from "./status.ts";
 import type { Node } from "../gen/foo_pb.ts";
 
 export interface Rect {
@@ -16,9 +17,18 @@ export interface Gap {
   rect: Rect;
   /** How much of the area the split covers along its direction. */
   span: number;
+  /**
+   * For `SetWeights`, which takes a weight for every child of the full tree:
+   * those weights, the places among them of the two children this gap parts,
+   * and the sum of the weights of the children drawn, which `span` holds.
+   */
+  weights: number[];
+  sides: [number, number];
+  total: number;
 }
 
-export function layout(root: Node): { panes: Map<number, Rect>; gaps: Gap[] } {
+/** `root` is what is drawn of the tab's tree, `full`. */
+export function layout(root: Node, full = root): { panes: Map<number, Rect>; gaps: Gap[] } {
   const panes = new Map<number, Rect>();
   const gaps: Gap[] = [];
   const walk = ({ kind }: Node, rect: Rect) => {
@@ -27,17 +37,36 @@ export function layout(root: Node): { panes: Map<number, Rect>; gaps: Gap[] } {
     const { split, down, children } = kind.value;
     const span = down ? rect.h : rect.w;
     const total = children.reduce((sum, child) => sum + (child.weight || 1), 0);
+    const whole = find(full, split);
+    const weights = whole.map((child) => child.weight || 1);
+    const places = children.map((child) => whole.findIndex((other) => panesOf(other).includes(panesOf(child)[0]!)));
     let before = 0;
     children.forEach((child, i) => {
       const at = (down ? rect.y : rect.x) + (span * before) / total;
       before += child.weight || 1;
       const size = (span * (child.weight || 1)) / total;
-      if (i) gaps.push({ split, index: i - 1, down, rect: down ? { ...rect, y: at, h: 0 } : { ...rect, x: at, w: 0 }, span });
+      const sides: [number, number] = [places[i - 1]!, places[i]!];
+      // A child that only this page still draws has no place, and no weight to set.
+      if (i && sides[0] >= 0 && sides[1] >= 0) {
+        const line = down ? { ...rect, y: at, h: 0 } : { ...rect, x: at, w: 0 };
+        gaps.push({ split, index: i - 1, down, rect: line, span, weights, sides, total });
+      }
       walk(child, down ? { ...rect, y: at, h: size } : { ...rect, x: at, w: size });
     });
   };
   walk(root, { x: 0, y: 0, w: 1, h: 1 });
   return { panes, gaps };
+}
+
+/** The children of the split numbered `split`; none if the tree has it not. */
+function find({ kind }: Node, split: number): Node[] {
+  if (kind.case !== "split") return [];
+  if (kind.value.split === split) return kind.value.children;
+  for (const child of kind.value.children) {
+    const found = find(child, split);
+    if (found.length) return found;
+  }
+  return [];
 }
 
 /** The tree without the panes that `keeps` refuses; the same node if it keeps all. */

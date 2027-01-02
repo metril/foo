@@ -43,21 +43,6 @@ test("the visible pane draws with WebGL, however many came before", async ({ hos
   await visit(12);
   await visit(11);
 
-  // What coming back to a recent pane costs, until it is drawn with its text.
-  const cost = await page.evaluate(async () => {
-    const rows = [...document.querySelectorAll<HTMLButtonElement>(".row")];
-    const frame = () => new Promise((done) => requestAnimationFrame(done));
-    const times: number[] = [];
-    for (let i = 0; i < 20; i++) {
-      const from = performance.now();
-      rows[i % 2 ? 11 : 12]!.click();
-      await frame();
-      await frame();
-      times.push(performance.now() - from);
-    }
-    return times.sort((a, b) => a - b);
-  });
-  console.log(`back to a recent pane, two frames: median ${cost[10]!.toFixed(1)} ms, worst ${cost[19]!.toFixed(1)} ms`);
 });
 
 test("a pane whose WebGL context is lost still shows its text", async ({ host, page, faults }) => {

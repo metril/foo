@@ -361,3 +361,15 @@ it.each([
   server.output(3, " more");
   await vi.waitFor(() => expect(view.screen).toBe("new more"));
 });
+
+it("refuses a secret as offline when the connection drops before it can be sent", async () => {
+  const stream = new PaneStream(3, new FakeView());
+  const server = connection({});
+  stream.may = () => false;
+  stream.attach(server.client);
+  await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
+  const sent = stream.secret(new Uint8Array([1]))!;
+  stream.offline();
+  await expect(sent).rejects.toMatchObject({ code: "offline" });
+  expect(server.all("sendSecret")).toEqual([]);
+});

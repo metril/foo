@@ -156,7 +156,10 @@ export class Workspace {
     if (!client || !tabs) return;
     const requests = tabs.flatMap((tab) => panesOf(tab.root)).map((pane) => {
       this.arrangement.ending(pane);
-      return client.request({ case: "kill", value: create(KillSchema, { pane }) });
+      return client.request({ case: "kill", value: create(KillSchema, { pane }) }).catch((error: unknown) => {
+        this.arrangement.spared(pane);
+        throw error;
+      });
     });
     await this.asked("Couldn't end the session", Promise.all(requests));
   }

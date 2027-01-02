@@ -24,7 +24,7 @@ it("places panes by their weights, nested", () => {
 
 it("says where the gaps are, and how much each split spans", () => {
   const { gaps } = layout(node(split(9, false, [pane(1), split(8, true, [pane(2), pane(3), pane(4, 2)])])));
-  expect(gaps).toEqual([
+  expect(gaps).toMatchObject([
     { split: 9, index: 0, down: false, rect: { x: 0.5, y: 0, w: 0, h: 1 }, span: 1 },
     { split: 8, index: 0, down: true, rect: { x: 0.5, y: 0.25, w: 0.5, h: 0 }, span: 1 },
     { split: 8, index: 1, down: true, rect: { x: 0.5, y: 0.5, w: 0.5, h: 0 }, span: 1 },
@@ -51,4 +51,10 @@ it("leaves out panes, giving their space to their siblings", () => {
   expect(panesOf(without(1))).toEqual([2, 3]);
   // The one left takes its split's place, and its weight.
   expect(without(2)).toMatchObject({ kind: { value: { children: [{}, { weight: 2, kind: { case: "pane", value: 3 } }] } } });
+});
+
+it("names each gap's sides and weights in the full tree, when a child is left out", () => {
+  const full = create(NodeSchema, split(7, false, [pane(1, 2), pane(2, 3), pane(3)]));
+  const drawn = prune(full, (id) => id !== 2)!;
+  expect(layout(drawn, full).gaps).toMatchObject([{ split: 7, sides: [0, 2], weights: [2, 3, 1], total: 3 }]);
 });

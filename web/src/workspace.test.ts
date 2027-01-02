@@ -186,7 +186,7 @@ it("denies every policy request", () => {
   );
 });
 
-it("an ended session leaves the list and the next one is shown", () => {
+it("an ended session leaves the list and gives way to the most recently used", () => {
   const { ws, server, list } = setup();
   list(1, 2, 3);
   ws.arrangement.show({ session: 2 });
@@ -419,33 +419,37 @@ async function host(...sessions: ReturnType<typeof session>[]) {
   return { ...all, event, made, settle, requests };
 }
 
-it("only panes on screen are attached, the focused first", async () => {
+it.each([true, false])("only panes on screen are attached, the focused first: focus %s", async (inUse) => {
+  vi.mocked(document.hasFocus).mockReturnValue(inUse);
   const { ws, server, made, settle, requests } = await host(session(1, [1, 2], [3]), session(4, [4]));
   expect(ws.arrangement.mounted.value).toEqual([1, 2]);
   expect(requests()).toEqual(["attach 1", "attach 2"]);
+  expect(server.all("attach").map((a) => a.readOnly)).toEqual([!inUse, !inUse]);
   expect(server.all("focus").map((f) => f.pane)).toEqual([1]);
 
   ws.arrangement.focus(2);
   expect(server.all("focus").map((f) => f.pane)).toEqual([1]);
   await settle();
-  expect(server.all("focus").map((f) => f.pane)).toEqual([1, 2]);
+  expect(server.all("focus").map((f) => f.pane)).toEqual(inUse ? [1, 2] : [1]);
 
   ws.arrangement.show({ session: 1, tab: 3 });
   await settle();
   expect(requests().slice(2)).toEqual(["detach 1", "detach 2", "attach 3"]);
   expect([...made.keys()].sort()).toEqual([1, 2, 3]);
-  // Alone on screen it has no one to go before.
-  expect(server.all("focus")).toHaveLength(2);
+  // Alone on screen it has no one to go before. A page not in use says which
+  // pane goes first, which takes no size, but not that the focus moved.
+  expect(server.all("focus")).toHaveLength(inUse ? 2 : 1);
   ws.arrangement.beside(4);
   await settle();
   expect([...ws.streams.visible.value]).toEqual([3, 4]);
-  expect(server.all("focus").map((f) => f.pane)).toEqual([1, 2, 4]);
+  expect(server.all("focus").map((f) => f.pane)).toEqual(inUse ? [1, 2, 4] : [1, 4]);
   ws.arrangement.leave(4);
   await settle();
   expect([...ws.streams.visible.value]).toEqual([3]);
 });
 
-it("a recent pane comes back with have_seq; the ninth is gone", async () => {
+it.each([true, false])("a recent pane comes back with have_seq; the ninth is gone: focus %s", async (inUse) => {
+  vi.mocked(document.hasFocus).mockReturnValue(inUse);
   const ids = Array.from({ length: 10 }, (_, i) => i + 1);
   const { ws, server, made, settle } = await host(...ids.map((id) => session(id, [id])));
   attached(server, 1);
@@ -468,7 +472,8 @@ it("a recent pane comes back with have_seq; the ninth is gone", async () => {
   expect(ws.arrangement.mounted.value).toEqual(ids.slice(1));
 });
 
-it("a split by another client keeps the terminal, the focus and the field", async () => {
+it.each([true, false])("a split by another client keeps the terminal, the focus and the field: focus %s", async (inUse) => {
+  vi.mocked(document.hasFocus).mockReturnValue(inUse);
   const { ws, server, made, event, settle, shown } = await host(session(1, [1]));
   attached(server, 1);
   const card = made.get(1)!;
@@ -523,7 +528,8 @@ it("a closed tab or session gives way to its neighbour tab, else the most recent
   expect(ws.arrangement.order.value).toEqual([4, 3]);
 });
 
-it("hidden for 10 s all detach; shown again all attach", async () => {
+it.each([true, false])("hidden for 10 s all detach; shown again all attach: focus %s", async (inUse) => {
+  vi.mocked(document.hasFocus).mockReturnValue(inUse);
   const { server, requests, ws } = await host(session(1, [1, 2]));
   ws.arrangement.focus(2);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -757,4 +763,72 @@ it("does not follow a moved pane without the keyboard, nor give it to another", 
   event(0, { case: "session", value: session(5, [1]) });
   expect(shownNow(ws)).toEqual([[1, [2]]]);
   expect([shown(), ws.arrangement.take(2)]).toEqual([2, false]);
+});
+
+it("keeps the focus in its half when the session there ends", async () => {
+  const { ws, event, shown } = await host(session(1, [1]), session(3, [3]), session(4, [4]));
+  ws.arrangement.beside(3);
+  event(3, { case: "exited", value: 0 });
+  expect([ws.arrangement.shown.value.map((s) => s.session), shown()]).toEqual([[1, 4], 4]);
+});
+
+it("leaves the keyboard on the list when another client makes a session after the last ended", async () => {
+  const { ws, event, settle, shown } = await host(session(1, [1]));
+  ws.arrangement.take(1);
+  event(1, { case: "exited", value: 0 });
+  await settle();
+  event(2, { case: "created", value: panes(2)[0] });
+  event(0, { case: "session", value: session(2, [2]) });
+  expect([shown(), ws.arrangement.take(2)]).toEqual([2, false]);
+});
+
+it.each(["the kill is refused", "logged out"])("forgets that the person was ending a pane once %s", async (how) => {
+  const { ws, made, event, server, settle, shown } = await host(session(1, [1, 2]));
+  ws.arrangement.take(1);
+  if (how === "logged out") {
+    ws.arrangement.ending(1);
+    ws.arrangement.clear();
+    ws.arrangement.update();
+    await settle();
+    ws.arrangement.take(1);
+  } else {
+    void ws.end(1);
+    await vi.waitFor(() => expect(server.all("kill")).toHaveLength(2));
+    for (const m of server.sent) {
+      if ("body" in m && m.body.case === "kill") server.say({ case: "error", value: { code: "busy", message: "busy" } }, m.id);
+    }
+    await new Promise((done) => setTimeout(done));
+  }
+  // Ended by itself, with the keyboard elsewhere: it passes nothing on.
+  const card = made.get(1)!;
+  if (how === "logged out") ws.streams.open(card.stream);
+  card.view.keyboard = false;
+  event(1, { case: "exited", value: 0 });
+  expect([shown(), ws.arrangement.take(2)]).toEqual([2, false]);
+});
+
+it("lists panes by recent use, with the last pane of the tab and the last tab of the session", async () => {
+  const { ws } = await host(session(1, [1, 2, 3], [4]), session(5, [5]));
+  const { arrangement } = ws;
+  expect([arrangement.lastPane(), arrangement.lastTab()]).toEqual([undefined, undefined]);
+  arrangement.focus(3);
+  arrangement.focus(2);
+  expect([arrangement.recentPanes(), arrangement.lastPane()]).toEqual([[2, 3, 1], 3]);
+  arrangement.show({ session: 1, tab: 4 });
+  arrangement.show({ session: 5 });
+  arrangement.show({ session: 1 });
+  expect([arrangement.lastPane(), arrangement.lastTab()]).toEqual([undefined, 1]);
+});
+
+it("zooms one pane for this page, and moving to another ends it", async () => {
+  const { ws, settle, shown } = await host(session(1, [1, 2]));
+  const drawn = () => ws.arrangement.shown.value.map((s) => panesOf(s.root));
+  ws.arrangement.zoom();
+  await settle();
+  expect([drawn(), ws.arrangement.zoomed.value, [...ws.streams.visible.value]]).toEqual([[[1]], 1, [1]]);
+  ws.arrangement.focus(2);
+  expect([drawn(), ws.arrangement.zoomed.value, shown(), ws.arrangement.take(2)]).toEqual([[[1, 2]], 0, 2, true]);
+  ws.arrangement.zoom();
+  ws.arrangement.zoom();
+  expect(drawn()).toEqual([[1, 2]]);
 });

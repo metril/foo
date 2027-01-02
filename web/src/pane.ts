@@ -95,7 +95,7 @@ export class PaneStream {
   secret(value: Uint8Array): Promise<unknown> | undefined {
     if (this.readOnly && !this.upgrading) this.upgrade();
     // Once the attachment to write is asked for.
-    if (this.upgrading) return this.queue.then(() => this.secret(value));
+    if (this.upgrading) return this.queue.then(() => this.secret(value) ?? Promise.reject(new FooError("offline")));
     if (!this.client) return;
     // The server makes the sender the active client.
     this.activate();
