@@ -538,8 +538,9 @@ it("hidden for 10 s all detach; shown again all attach", async () => {
 
 it("a held password field keeps its pane's place", async () => {
   const { ws, made, event, settle, shown } = await host(session(1, [1, 2]), session(3, [3]));
-  const { stream } = made.get(1)!;
+  const { stream, view } = made.get(1)!;
   stream.keeps = () => true;
+  view.keyboard = false;
   // Another client moves it to a session of its own.
   event(0, { case: "session", value: session(1, [2]) });
   event(0, { case: "session", value: session(5, [1]) });
@@ -725,4 +726,35 @@ it("comes back to its own arrangement, not another page's; a new page takes the 
   const fresh = setup();
   fresh.list(4, 5, 6);
   expect(fresh.shown()).toBe(6);
+});
+
+// Another client moves panes: those that live on are followed or left, and only
+// one that ended passes the keyboard on.
+const shownNow = (ws: Workspace) => ws.arrangement.shown.value.map((s) => [s.session, panesOf(s.root)]);
+
+it.each([
+  ["to a session of its own", [session(1, [2]), session(5, [1])], [[5, [1]]]],
+  ["to another tab", [{ session: 1, tabs: [{ tab: 2, root: leaf(2) }, { tab: 9, root: leaf(1) }] }], [[1, [1]]]],
+  ["into another session", [session(1, [2]), session(3, [3, 1])], [[3, [3, 1]]]],
+])("follows the pane being typed in %s", async (_, moves, shows) => {
+  const { ws, made, event, settle, shown } = await host(session(1, [1, 2]), session(3, [3]));
+  ws.arrangement.take(1);
+  const card = made.get(1)!;
+  card.view.keyboard = true;
+  // One session at a time, so that for a moment the pane is nowhere.
+  for (const value of moves) event(0, { case: "session", value });
+  await settle();
+  expect(shownNow(ws)).toEqual(shows);
+  expect([shown(), made.get(1), card.view.disposed]).toEqual([1, card, false]);
+  expect([1, 2, 3].map((pane) => ws.arrangement.take(pane))).toEqual([false, false, false]);
+});
+
+it("does not follow a moved pane without the keyboard, nor give it to another", async () => {
+  const { ws, made, event, shown } = await host(session(1, [1, 2]), session(3, [3]));
+  ws.arrangement.take(1);
+  made.get(1)!.view.keyboard = false;
+  event(0, { case: "session", value: session(1, [2]) });
+  event(0, { case: "session", value: session(5, [1]) });
+  expect(shownNow(ws)).toEqual([[1, [2]]]);
+  expect([shown(), ws.arrangement.take(2)]).toEqual([2, false]);
 });

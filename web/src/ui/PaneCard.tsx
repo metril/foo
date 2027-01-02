@@ -83,6 +83,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
         },
       });
       const stream = (live.stream = new PaneStream(pane, view));
+      stream.typedInto = () => stream.hasKeyboard() || !!live.prompt?.field.focused();
       streams.open(stream);
       setMade({ stream, view });
     });

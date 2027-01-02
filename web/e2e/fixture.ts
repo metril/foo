@@ -6,7 +6,7 @@ import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { type BrowserContext, expect, type Page, test as base, type WebSocket } from "@playwright/test";
-import { CreateSchema, HelloSchema } from "../src/gen/foo_pb.ts";
+import { type ClientMessage, CreateSchema, HelloSchema, PlaceSchema, type ServerMessage } from "../src/gen/foo_pb.ts";
 import { FooClient } from "../src/wire/client.ts";
 
 const FOO = join(import.meta.dirname, "../../build/dist/foo");
@@ -16,6 +16,8 @@ export const PASSWORD = process.env.E2E_PASSWORD!;
 export const USER = userInfo().username;
 /** What the password field gives as the user name. */
 export const WHO = `${USER}@${hostname()}`;
+
+type Target = NonNullable<MessageInitShape<typeof CreateSchema>["target"]>;
 
 export class Host {
   readonly dir = mkdtempSync("/tmp/f-");
@@ -85,8 +87,8 @@ export class Host {
     return (await this.json<{ pane: number }>("new", ...args)).pane;
   }
 
-  /** A new pane where `target` says, by a client of its own: the CLI cannot split. */
-  async place(target: NonNullable<MessageInitShape<typeof CreateSchema>["target"]>): Promise<number> {
+  /** One request by a client of its own, for what the CLI cannot ask. */
+  private async ask(body: ClientMessage["body"]): Promise<ServerMessage["body"]> {
     const child = spawn(FOO, ["connect"], { env: this.env, stdio: ["pipe", "pipe", "inherit"] });
     const client = new FooClient((bytes) => child.stdin.write(bytes), {});
     let greeted = false;
@@ -100,10 +102,21 @@ export class Host {
     });
     let start = () => {};
     await new Promise<void>((resolve) => (start = resolve));
-    const reply = await client.request({ case: "create", value: create(CreateSchema, { target }) });
+    const reply = await client.request(body);
     child.kill();
+    return reply;
+  }
+
+  /** A new pane where `target` says. */
+  async place(target: Target): Promise<number> {
+    const reply = await this.ask({ case: "create", value: create(CreateSchema, { target }) });
     if (reply.case !== "createReply") throw new Error(`not created: ${reply.case}`);
     return reply.value.pane;
+  }
+
+  async move(pane: number, target: Target): Promise<void> {
+    const reply = await this.ask({ case: "place", value: create(PlaceSchema, { what: { case: "pane", value: pane }, target }) });
+    if (reply.case !== "done") throw new Error(`not moved: ${reply.case}`);
   }
 
   /** Ends `foo web` or the server at once, as a crash would. */

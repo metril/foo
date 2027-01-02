@@ -20,6 +20,8 @@ export class PaneStream {
   may = () => true;
   /** Called when another client's size comes to apply. */
   foreign = () => {};
+  /** Whether the keyboard is the pane's: its terminal's, or its password field's. */
+  typedInto = () => this.hasKeyboard();
   /** Called when the password field closes. */
   released?: () => void;
 

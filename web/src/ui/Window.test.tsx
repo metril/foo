@@ -345,8 +345,10 @@ it("counts a terminal's focus as use, and not one that the page gave it", async 
   expect(use).toHaveBeenCalledOnce();
 });
 
-it("never remounts or closes a field with text in it, whatever another client does to the layout", async () => {
-  const { draw, workspace, server, views, stream } = fake();
+/** A split by another client, and the field of pane 1 with text in it. */
+async function typing() {
+  const all = fake();
+  const { draw, workspace, server, views, stream } = all;
   server.client.version = 3;
   const leaf = (id: number) => ({ weight: 1, kind: { case: "pane" as const, value: id } });
   const split = { weight: 1, kind: { case: "split" as const, value: { split: 9, children: [leaf(2), leaf(1)] } } };
@@ -361,23 +363,53 @@ it("never remounts or closes a field with text in it, whatever another client do
   const field = password();
   field.value = "half";
   expect(document.activeElement).toBe(field);
-  const kept = () => [password() === field, field.value, document.activeElement === field, views[0]!.disposed];
+  const kept = () => [password() === field, field.value, views[0]!.disposed];
 
   // Split: the pane moves and shrinks, and its field stays.
   event(2, { case: "created", value: pane(2) });
   event(0, { case: "session", value: session(1, split) });
   await vi.waitFor(() => expect(views).toHaveLength(2));
-  expect(kept()).toEqual([true, "half", true, false]);
+  expect([...kept(), document.activeElement === field]).toEqual([true, "half", false, true]);
+  /** Another client moves pane 1 to a session of its own. */
+  const move = () => {
+    event(0, { case: "session", value: session(1, leaf(2)) });
+    event(0, { case: "session", value: session(5, leaf(1)) });
+  };
+  const panesShown = () => [...document.querySelectorAll<HTMLElement>(".slot:not([hidden]) .pane")].map((p) => p.dataset.pane);
+  return { ...all, field, kept, move, panesShown };
+}
 
-  // Moved to a session of its own: it stays where it was.
-  event(0, { case: "session", value: session(1, leaf(2)) });
-  event(0, { case: "session", value: session(5, leaf(1)) });
-  expect(kept()).toEqual([true, "half", true, false]);
-
-  // Closed by the person, it lets the pane go.
+it("follows a moved pane whose field is typed in, and the keyboard stays with it after Return", async () => {
+  const { workspace, views, field, kept, move, panesShown } = await typing();
+  move();
+  expect([...kept(), document.activeElement === field]).toEqual([true, "half", false, true]);
+  expect([panesShown(), workspace.arrangement.focused.value]).toEqual([["1"], 1]);
+  const before = views[0]!.log.filter((line) => line === "focus").length;
+  // Closed, the terminal has the keyboard.
   await act(async () => void key(field, { key: "Escape" }));
   await vi.waitFor(() => expect(password()).toBeNull());
-  expect(document.querySelector<HTMLElement>('.slot:not([hidden]) .pane')!.dataset.pane).toBe("2");
+  // What is typed next goes where the password went.
+  expect([panesShown(), workspace.arrangement.focused.value]).toEqual([["1"], 1]);
+  expect(views[0]!.log.filter((line) => line === "focus").length).toBeGreaterThan(before);
+  expect(views[1]!.log).not.toContain("focus");
+});
+
+it("never remounts or closes a field with text in it, whatever another client does to the layout", async () => {
+  const { workspace, views, field, kept, move, panesShown } = await typing();
+  // The keyboard is elsewhere: the pane keeps its place.
+  act(() => rows()[0]!.focus());
+  views[0]!.keyboard = false;
+  move();
+  expect(kept()).toEqual([true, "half", false]);
+  expect(panesShown()).toEqual(["1", "2"]);
+
+  // Back in the field the person closes it, and goes where the pane went.
+  await act(async () => void field.focus());
+  // The field gives it to the terminal as it closes.
+  views[0]!.keyboard = true;
+  await act(async () => void key(field, { key: "Escape" }));
+  await vi.waitFor(() => expect(password()).toBeNull());
+  expect([panesShown(), workspace.arrangement.focused.value]).toEqual([["1"], 1]);
 });
 
 it("opens the field of the focused pane alone with ⇧⌥P", async () => {

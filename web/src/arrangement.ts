@@ -28,7 +28,7 @@ export interface Target {
 }
 
 export interface OnScreen {
-  of(pane: number): Pick<PaneStream, "keeps" | "hasKeyboard"> | undefined;
+  of(pane: number): Pick<PaneStream, "keeps" | "hasKeyboard" | "typedInto"> | undefined;
   show(visible: ReadonlySet<number>, focused: number): void;
 }
 
@@ -179,6 +179,7 @@ export class Arrangement {
     const sessions = this.model.sessions.peek().filter((s) => this.usable(s));
     const has = (session: number) => sessions.some((s) => s.session === session);
 
+    this.follow();
     let asked: boolean | undefined;
     if (this.next && this.place(this.next)) {
       asked = this.next.keyboard;
@@ -206,6 +207,42 @@ export class Arrangement {
     if (asked === undefined) return this.draw(true);
     this.draw();
     this.give(asked);
+  }
+
+  /**
+   * Shows where the focused pane now is, if another client moved it from under
+   * the person's typing.
+   */
+  private follow(): void {
+    const was = this.pane.peek();
+    if (!was || !this.typing(was) || !this.known(was) || this.ended.has(was)) return;
+    const slot = this.slots[this.active];
+    for (const { session, tabs } of this.model.sessions.peek()) {
+      for (const { tab, root } of tabs) {
+        if (!panesOf(root).includes(was)) continue;
+        if (slot?.session !== session || slot.tab !== tab) this.place({ session, tab, pane: was });
+        return;
+      }
+    }
+  }
+
+  private typing(pane: number): boolean {
+    const stream = this.streams.of(pane);
+    // With no terminal yet, it is about to be given the keyboard.
+    return stream ? stream.typedInto() : this.pending === pane;
+  }
+
+  /**
+   * Whether a pane that the tree of its tab no longer has stays drawn there: one
+   * typed in that is for the moment nowhere, or one whose password field keeps
+   * it, unless it is to be followed.
+   */
+  private stays(pane: number): boolean {
+    const keeps = !!this.streams.of(pane)?.keeps();
+    if (!this.known(pane)) return keeps;
+    if (!this.typing(pane)) return keeps;
+    const placed = this.model.sessions.peek().some((s) => s.tabs.some((t) => panesOf(t.root).includes(pane)));
+    return !placed && !this.ended.has(pane);
   }
 
   /** The shown session that has the focus. */
@@ -250,12 +287,11 @@ export class Arrangement {
   }
 
   /**
-   * What a slot shows. A pane that has to keep its place, as for a password
-   * field, stays as drawn although the tree has it no more.
+   * What a slot shows. A pane that `stays` is drawn as before, although the
+   * tree has it no more.
    */
   private entry(slot: Slot, before: readonly Shown[]): Shown | undefined {
     const known = (pane: number) => this.known(pane);
-    const held = (pane: number) => !!this.streams.of(pane)?.keeps();
     const tabs = this.model.sessions.peek().find((s) => s.session === slot.session)?.tabs;
     const at = tabs?.findIndex((t) => t.tab === slot.tab) ?? -1;
     if (at >= 0) slot.at = at;
@@ -263,8 +299,8 @@ export class Arrangement {
     const old = before.find((e) => e.session === slot.session && e.tab === slot.tab);
     if (old) {
       const now = root ? panesOf(root) : [];
-      if (panesOf(old.root).some((pane) => held(pane) && !now.includes(pane))) {
-        root = prune(old.root, (pane) => known(pane) || held(pane));
+      if (panesOf(old.root).some((pane) => !now.includes(pane) && this.stays(pane))) {
+        root = prune(old.root, (pane) => known(pane) || this.stays(pane));
       }
     }
     if (!root) return;
@@ -289,9 +325,11 @@ export class Arrangement {
       const remembered = this.panes.get(entry.tab);
       if (stays) focused = was;
       else if (changed && was) {
-        // Gone from the screen: the keyboard goes on only if it was there.
+        // Gone from the screen. Only a pane that ended passes the keyboard on,
+        // and only if it had it: one that moved had none, or was followed.
         const stream = this.streams.of(was);
-        passed = !stream || this.ended.has(was) || stream.hasKeyboard();
+        const ended = this.ended.has(was) || !this.known(was);
+        passed = ended && (!stream || this.ended.has(was) || stream.hasKeyboard());
         focused = this.successor(before, entry, was) ?? (remembered && panes.includes(remembered) ? remembered : panes[0]!);
       } else {
         focused = remembered && panes.includes(remembered) ? remembered : panes[0]!;

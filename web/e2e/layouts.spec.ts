@@ -108,3 +108,18 @@ test("only the page in use sizes the panes", async ({ page, context, host, fault
   await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
   expect(await sizes()).toEqual(small);
 });
+
+test("typing goes on in a pane that another client moves", async ({ host, page, faults }) => {
+  const term = await shell(host, page, faults);
+  const first = Number(await shown(page).getAttribute("data-pane"));
+  await host.place({ to: { case: "beside", value: { pane: first } } });
+  await expect(shown(page)).toHaveCount(2);
+  // Half a command, which another pane must never be given the rest of.
+  await page.keyboard.type("echo rm -r ");
+  await expect(rows(page, first)).toContainText("echo rm -r");
+  await host.move(first, { to: { case: "newSession", value: true } });
+  await expect(shown(page)).toHaveCount(1);
+  await expect(page.locator(`.pane[data-pane="${first}"] textarea`)).toBeFocused();
+  await term.enter("HERE-$((4+4))");
+  await expect(rows(page, first)).toContainText("rm -r HERE-8");
+});
