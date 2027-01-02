@@ -25,8 +25,8 @@ export class FooError extends Error {
 export interface ClientEvents {
   list?(reply: ListReply): void;
   event?(event: Event): void;
-  /** A reply to `attach`, or a pane restarted by the server. */
-  attached?(attached: Attached): void;
+  /** A reply to `attach` with its id, or a pane restarted by the server with 0. */
+  attached?(attached: Attached, id: number): void;
   output?(pane: number, bytes: Uint8Array): void;
   /** An empty one ends the snapshot. */
   snapshot?(pane: number, bytes: Uint8Array): void;
@@ -56,6 +56,11 @@ export class FooClient {
   private readonly owed = new Map<number, Owed>();
   private lastId = 0;
   private closed = false;
+
+  /** The id of the request last made. */
+  get requested(): number {
+    return this.lastId;
+  }
 
   constructor(
     private readonly send: (bytes: Uint8Array) => void,
@@ -151,7 +156,7 @@ export class FooClient {
     else if (body.case === "attached") {
       // What was owed belongs to the stream before.
       this.forget(body.value.pane);
-      this.on.attached?.(body.value);
+      this.on.attached?.(body.value, id);
     }
     waiting?.resolve(body);
   }

@@ -25,6 +25,8 @@ export class PaneStream {
 
   /** Where the attachment was asked for; undefined while detached. */
   private client?: FooClient;
+  /** The newest attach request, until it is answered. */
+  private awaited = 0;
   /** Between `attached` and the next attach: output belongs to the screen. */
   private streaming = false;
   /** Counts attach requests, so that one still waiting can be dropped. */
@@ -121,6 +123,7 @@ export class PaneStream {
       client.request({ case: "attach", value }).catch((error: unknown) => {
         if (error instanceof FooError && error.code === "no_such_pane") this.ended();
       });
+      this.awaited = client.requested;
       if (this.first) this.tellServer();
       this.upgrading = false;
       for (const bytes of this.typed.splice(0)) this.input(bytes);
@@ -181,8 +184,11 @@ export class PaneStream {
     this.state.value = "ended";
   }
 
-  attached({ mode, startSeq, cols, rows, endSeq }: Attached): void {
-    if (!this.client) return;
+  attached({ mode, startSeq, cols, rows, endSeq }: Attached, id: number): void {
+    // Anything before the newest attach is answered is of an attachment given
+    // up, whose output would be written twice; after that, 0 is the server's own.
+    if (!this.client || id !== this.awaited) return;
+    this.awaited = 0;
     this.generation++;
     this.streaming = true;
     const replay = mode === Attached_Mode.REPLAY;
@@ -348,6 +354,7 @@ export class PaneStream {
     this.asked++;
     this.client = undefined;
     this.streaming = false;
+    this.awaited = 0;
     this.parts = undefined;
     this.sent = undefined;
     this.unechoed = [];

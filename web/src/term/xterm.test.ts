@@ -104,7 +104,7 @@ it("a program's focus reports reach the server once, from the page in use only",
   const { view: terminal, textarea, sent, write, onFocus } = view();
   const stream = new PaneStream(1, terminal);
   onFocus((focused, report) => stream.focused(focused, report));
-  const server = connection({ attached: (a) => stream.attached(a), output: (_, b) => stream.output(b) });
+  const server = connection({ attached: (a, id) => stream.attached(a, id), output: (_, b) => stream.output(b) });
   stream.attach(server.client);
   await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
   // Another client's size: it is the one in use.
@@ -131,7 +131,7 @@ async function mount(report: string[]) {
   const stream = new PaneStream(1, made.view);
   made.onFocus((focused, bytes) => stream.focused(focused, bytes));
   const server = connection({
-    attached: (a) => stream.attached(a),
+    attached: (a, id) => stream.attached(a, id),
     output: (_, b) => stream.output(b),
     snapshot: (_, b) => stream.snapshot(b),
   });
@@ -180,7 +180,7 @@ it("does not tell it twice when the focus moves before the screen is there", asy
   await shown.restore("\x1b[?1004h");
   // The connection drops, and the pane is asked for again with its screen in place.
   shown.stream.offline();
-  const next = connection({ attached: (a) => shown.stream.attached(a) });
+  const next = connection({ attached: (a, id) => shown.stream.attached(a, id) });
   shown.stream.attach(next.client);
   await vi.waitFor(() => expect(next.all("attach")).toHaveLength(1));
   shown.textarea.blur();

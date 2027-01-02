@@ -34,7 +34,7 @@ const LOST = "The connection was lost. Nothing was sent.";
 async function shown(more: { canCheckSecret?: boolean; asksSecret?: boolean } = {}) {
   const view = new FakeView();
   const pane = new PaneStream(3, view);
-  const events: ClientEvents = { attached: (a) => pane.attached(a), output: (_, b) => pane.output(b), snapshot: (_, b) => pane.snapshot(b) };
+  const events: ClientEvents = { attached: (a, id) => pane.attached(a, id), output: (_, b) => pane.output(b), snapshot: (_, b) => pane.snapshot(b) };
   const info = signal(create(PaneInfoSchema, { pane: 3, canCheckSecret: true, ...more }));
   const prompt = new SecretPrompt(pane, info);
   const connect = async () => {

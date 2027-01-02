@@ -34,7 +34,7 @@ export class Workspace {
   readonly events: ClientEvents = {
     list: (reply) => this.listed(reply),
     event: (event) => this.event(event),
-    attached: (attached) => this.streams.of(attached.pane)?.attached(attached),
+    attached: (attached, id) => this.streams.of(attached.pane)?.attached(attached, id),
     output: (pane, bytes) => this.streams.of(pane)?.output(bytes),
     snapshot: (pane, bytes) => this.streams.of(pane)?.snapshot(bytes),
     // Permissions come later: until then, no program gets anything.

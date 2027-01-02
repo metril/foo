@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Attached_Mode } from "./gen/foo_pb.ts";
 import { PaneStream } from "./pane.ts";
 import { connection, FakeView } from "./testing.ts";
-import type { ClientEvents } from "./wire/client.ts";
+import type { ClientEvents, FooClient } from "./wire/client.ts";
 
 let frames: (() => void)[];
 beforeEach(() => {
@@ -17,7 +17,7 @@ function pane() {
   const view = new FakeView();
   const stream = new PaneStream(3, view);
   const events: ClientEvents = {
-    attached: (a) => stream.attached(a),
+    attached: (a, id) => stream.attached(a, id),
     output: (_, bytes) => stream.output(bytes),
     snapshot: (_, bytes) => stream.snapshot(bytes),
   };
@@ -53,7 +53,7 @@ it("replays from where it stopped", async () => {
   // The connection drops with both writes still queued.
   stream.offline();
   expect(stream.state.value).toBe("offline");
-  const second = connection({ attached: (a) => stream.attached(a), output: (_, b) => stream.output(b) });
+  const second = connection({ attached: (a, id) => stream.attached(a, id), output: (_, b) => stream.output(b) });
   stream.attach(second.client);
   await new Promise((r) => setImmediate(r));
   expect(second.all("attach")).toEqual([]);
@@ -331,4 +331,33 @@ it("detaches, and closes its terminal, when it is done with", async () => {
   expect(view.disposed).toBe(true);
   stream.input(new TextEncoder().encode("a"));
   expect(server.sent).toHaveLength(2);
+});
+
+const replay = (startSeq: bigint) => ({ case: "attached" as const, value: { pane: 3, mode: Attached_Mode.REPLAY, startSeq, cols: 80, rows: 24 } });
+
+it.each([
+  ["a second attach overtakes the first", (stream: PaneStream, client: FooClient) => stream.attach(client)],
+  ["it leaves and returns within a round trip", (stream: PaneStream, client: FooClient) => (stream.detach(), stream.attach(client))],
+])("writes a replay once when %s", async (_, again) => {
+  const view = new FakeView();
+  const stream = new PaneStream(3, view);
+  const server = connection({ attached: (a, id) => stream.attached(a, id), output: (__, bytes) => stream.output(bytes) });
+  stream.attach(server.client);
+  await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
+  again(stream, server.client);
+  await vi.waitFor(() => expect(server.all("attach")).toHaveLength(2));
+  const [first, second] = server.all("attach");
+  server.say(replay(0n), first!.id);
+  server.output(3, "old");
+  // A restart of the server's own, of the attachment before.
+  server.say(replay(0n), 0);
+  server.output(3, "old");
+  server.say(replay(0n), second!.id);
+  server.output(3, "new");
+  await vi.waitFor(() => expect(view.screen).toBe("new"));
+  expect(view.log.filter((line) => line.startsWith("write"))).toEqual(["write new"]);
+  // Once answered, the server's own counts again.
+  server.say(replay(3n), 0);
+  server.output(3, " more");
+  await vi.waitFor(() => expect(view.screen).toBe("new more"));
 });

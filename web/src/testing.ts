@@ -67,7 +67,18 @@ export function connection(on: ClientEvents) {
     sent.push(type === INPUT ? { input: text.decode(payload) } : fromBinary(ClientMessageSchema, payload)),
   );
   const client = new FooClient((bytes) => reader.push(bytes.slice()), on);
-  const say = (body: MessageInitShape<typeof ServerMessageSchema>["body"], id = 0) =>
+  /** Attach requests answered, so that a later `attached` is the server's own. */
+  const answered = new Set<number>();
+  /** As the server does: a pane's `attached` answers its last attach, once. */
+  const answering = (body: MessageInitShape<typeof ServerMessageSchema>["body"]) => {
+    if (body?.case !== "attached") return 0;
+    const asked = sent.findLast((m) => "body" in m && m.body.case === "attach" && m.body.value.pane === body.value!.pane);
+    const id = asked && "id" in asked ? asked.id : 0;
+    if (answered.has(id)) return 0;
+    answered.add(id);
+    return id;
+  };
+  const say = (body: MessageInitShape<typeof ServerMessageSchema>["body"], id = answering(body)) =>
     client.receive(encodeFrame(CONTROL, 0, toBinary(ServerMessageSchema, create(ServerMessageSchema, { id, body }))));
   const bytes = (type: number, pane: number, data: string) =>
     client.receive(encodeFrame(type, pane, new TextEncoder().encode(data)));
