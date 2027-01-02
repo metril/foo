@@ -22,6 +22,7 @@ function browser() {
     const end: (typeof ends)[number] & { postMessage(data: unknown): void } = {
       onmessage: null,
       postMessage(data: unknown) {
+        if (end.closed) return;
         for (const other of ends) if (other !== end && !other.closed) queueMicrotask(() => other.onmessage?.({ data: structuredClone(data) }));
       },
     };
@@ -32,28 +33,38 @@ function browser() {
   /** What a page holds goes with it. */
   function locks() {
     const mine: (() => void)[] = [];
+    /** Nothing is granted to a page that has gone. */
+    let dead = false;
     const api = {
-      request(name: string, options: { mode?: "shared" | "exclusive" }, run: () => unknown) {
+      request(name: string, options: { mode?: "shared" | "exclusive"; ifAvailable?: boolean }, run: (lock: unknown) => unknown) {
         const lock = held.get(name) ?? { exclusive: false, waiting: [] };
         held.set(name, lock);
         const shared = options.mode === "shared";
         const go = () => {
+          if (dead) return;
+          let free = () => {};
           if (!shared) {
             lock.exclusive = true;
-            mine.push(() => {
+            let freed = false;
+            free = () => {
+              if (freed) return;
+              freed = true;
               lock.exclusive = false;
               for (const next of lock.waiting.splice(0)) next.run();
-            });
+            };
+            mine.push(free);
           }
-          queueMicrotask(run);
+          // Held until what the callback gives is done, or the page goes.
+          queueMicrotask(() => void (dead || Promise.resolve(run({ name })).then(free)));
         };
-        if (lock.exclusive) lock.waiting.push({ shared, run: go });
+        if (lock.exclusive && options.ifAvailable) queueMicrotask(() => run(null));
+        else if (lock.exclusive) lock.waiting.push({ shared, run: go });
         else go();
         return Promise.resolve();
       },
       query: async () => ({ held: [...held].filter(([, l]) => l.exclusive).map(([name]) => ({ name, mode: "exclusive" })) }),
     };
-    return { api, release: () => mine.splice(0).forEach((free) => free()) };
+    return { api, release: () => ((dead = true), mine.splice(0).forEach((free) => free())) };
   }
 
   function page(session = new Map<string, string>()): Page {
@@ -67,7 +78,7 @@ function browser() {
         locks: state.locks ? (lock.api as never) : undefined,
         storage: {
           getItem: (k: string) => session.get(k) ?? null,
-          setItem: (k: string, v: string) => void session.set(k, v),
+          setItem: (k: string, v: string) => void (self.closed || session.set(k, v)),
           removeItem: (k: string) => void session.delete(k),
         },
         open: (url: string, name: string) => {
@@ -306,4 +317,29 @@ it("stays gone if the pane was never there", async () => {
   c.own.end();
   await settle();
   expect([c.own.state.value, a.hidden()]).toEqual(["gone", []]);
+});
+
+it("lets a second page have a pane whose window went before it had said anything", async () => {
+  const world = browser();
+  const a = main(world);
+  const b = main(world);
+  a.windows.undock({ pane: 1 });
+  await settle();
+  expect(b.hidden()).toEqual([1]);
+  a.windows.dock({ pane: 1 });
+  await settle();
+  expect([a.hidden(), b.hidden()]).toEqual([[], []]);
+  // Closed before it loaded: the page that opened it finds that, and tells.
+  a.windows.undock({ pane: 1 });
+  await settle();
+  world.popups.at(-1)!.closed = true;
+  a.windows.focused();
+  await settle();
+  expect([a.hidden(), b.hidden()]).toEqual([[], []]);
+  // With the opening page gone too, the other looks once for itself.
+  a.windows.undock({ pane: 1 });
+  await settle();
+  a.gone();
+  await wait(20_000);
+  expect(b.hidden()).toEqual([]);
 });

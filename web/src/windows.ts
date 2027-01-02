@@ -18,7 +18,7 @@ export interface Box {
 export type Message =
   | { t: "who" }
   | { t: "logout" | "login" }
-  | { t: "opened" | "splitting" | "close" | "raise" | "front"; key: string; what: Out }
+  | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front"; key: string; what: Out }
   | { t: "here"; key: string; what: Out; panes: number[] }
   | { t: "bye"; key: string; what: Out; box?: Box; dock?: boolean };
 
@@ -40,6 +40,7 @@ function message(data: unknown): Message | undefined {
     case "opened":
     case "splitting":
     case "close":
+    case "dropped":
     case "raise":
     case "front":
     case "here":
@@ -117,6 +118,8 @@ const GRACE_MS = 2_000;
 /** For a window to answer a question, or to say that it came to the front. */
 const ANSWER_MS = 1_000;
 const FRONT_MS = 500;
+/** For a window to say that it has loaded, before it is taken not to have. */
+const LOADS_MS = 15_000;
 const SAVED = "foo.windows";
 
 interface Saved {
@@ -223,8 +226,11 @@ export class Windows {
       }
     }
     this.popups.set(name, popup);
-    this.entries.set(name, { key, what, panes: "pane" in what ? [what.pane] : [], mine: true });
+    const entry: Entry = { key, what, panes: "pane" in what ? [what.pane] : [], mine: true };
+    this.entries.set(name, entry);
     this.gone.delete(name);
+    // One that never says it has loaded, as a crashed one, is not waited for.
+    this.leaving(name, entry, LOADS_MS);
     this.bus.post({ t: "opened", key, what });
     this.save();
     return true;
@@ -292,13 +298,13 @@ export class Windows {
   }
 
   private hear(m: Message): void {
-    if (!("key" in m) || m.t === "close" || m.t === "raise") return;
+    if (!("key" in m) || m.t === "raise") return;
     const name = idOf(m.key, m.what);
     const entry = this.entries.get(name);
     switch (m.t) {
       case "opened":
       case "here": {
-        const found = entry ?? { key: m.key, what: m.what, panes: "pane" in m.what ? [m.what.pane] : [], mine: false };
+        const found = entry ?? { key: m.key, what: m.what, panes: "pane" in m.what ? [m.what.pane] : [], mine: this.popups.has(name) };
         this.entries.set(name, found);
         this.gone.delete(name);
         if (m.t === "here") {
@@ -307,6 +313,9 @@ export class Windows {
           found.unsure = false;
           found.panes = m.panes;
           this.watch(name, found);
+        } else {
+          // The page that opened it may be gone before it has loaded.
+          this.leaving(name, found, LOADS_MS);
         }
         return this.save();
       }
@@ -318,6 +327,11 @@ export class Windows {
         this.changed.value = this.changed.peek() + 1;
         return;
       }
+      case "close":
+        this.popups.get(name)?.close();
+        return this.drop(name);
+      case "dropped":
+        return this.drop(name);
       case "bye":
         if (!entry) return;
         if (m.box) this.boxes.set(name, m.box);
@@ -350,9 +364,12 @@ export class Windows {
     const entry = this.entries.get(name);
     if (!entry) return;
     clearTimeout(entry.going);
-    this.popups.delete(name);
+    // A slow one may yet be heard of.
+    if (this.popups.get(name)?.closed) this.popups.delete(name);
     this.entries.delete(name);
     if (entry.unsure) this.gone.set(name, { key: entry.key, what: entry.what });
+    // Other pages may know of it only from hearsay.
+    if (entry.mine) this.bus.post({ t: "dropped", key: entry.key, what: entry.what });
     this.save();
   }
 
