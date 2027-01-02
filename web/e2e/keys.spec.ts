@@ -311,7 +311,8 @@ test("the key list opens at its top, scrolls by keys, and keeps the keyboard", a
   await page.keyboard.press("PageDown");
   expect(await scrolled()).toBeGreaterThan(150);
   await page.keyboard.press("End");
-  expect(await scrolled()).toBe(most);
+  // Firefox keeps a fraction.
+  expect(Math.abs((await scrolled()) - most)).toBeLessThan(1);
   await page.keyboard.press("Home");
   expect(await scrolled()).toBe(0);
   await page.keyboard.press("Space");
