@@ -103,7 +103,9 @@ What these hooks cannot show:
 - If you deny a call and the turn goes on, it stays `waiting` until another tool
   finishes or the turn ends.
 - A subagent's prompt says `waiting`, and answering it changes nothing: the next
-  tool of the main agent, or the end of its turn, does.
+  tool of the main agent, the end of its turn or your next prompt does. While
+  the main agent waits for a subagent in the foreground, that can be the rest of
+  the subagent's run.
 - When the main agent runs tools side by side, one that finishes while another
   still asks says `working`.
 - `done` is the end of the main agent's turn, even while background subagents

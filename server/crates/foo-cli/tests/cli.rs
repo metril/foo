@@ -458,8 +458,9 @@ fn ask(fx: &Fixture, body: pb::client_message::Body) {
     }
 }
 
-/// A hook has 1 s; the rest is for starting it on a loaded machine.
-const HOOK_LIMIT: Duration = Duration::from_millis(1200);
+/// A hook has 1 s of its own. The rest is for starting the process on a loaded
+/// machine, where 200 ms is too little; what this catches is one that hangs.
+const HOOK_LIMIT: Duration = Duration::from_secs(5);
 
 /// Run as a hook in `pane` would.
 fn hook(fx: &Fixture, pane: &str, args: &[&str]) -> Command {
