@@ -49,28 +49,28 @@ type Doing = Pick<PaneView, "state" | "words" | "since" | "text">;
 function doing({ asksSecret, status }: PaneInfo, seen: number): Doing {
   const { agent, attention, command } = status ?? {};
   const news = (at: bigint) => Number(at) > seen;
-  const reported = (state: Agent_State) => (agent?.state === state ? agent : undefined);
-
-  const waiting = reported(Agent_State.WAITING);
-  const asking = waiting && news(waiting.atMs) ? waiting : undefined;
+  const asking = agent?.state === Agent_State.WAITING && news(agent.atMs) ? agent : undefined;
   const rang = attention && news(attention.atMs) ? attention : undefined;
   if (asksSecret || asking || rang) {
     const at = (asking ?? rang)?.atMs;
     return { state: "needs", words: "asks", since: at === undefined ? at : Number(at), text: asking?.text || rang?.text || undefined };
   }
 
-  const working = reported(Agent_State.WORKING);
-  if (working) return { state: "working", words: "running", since: Number(working.atMs), text: working.text || undefined };
-  const running = command && command.endedMs === undefined;
-  if (running && !status!.fullScreen && !isInteractive(status!.program)) {
-    return { state: "working", words: "running", since: Number(command.startedMs) };
-  }
-
-  const done = reported(Agent_State.DONE);
-  if (done && news(done.atMs)) return { state: "done", words: "finished", since: Number(done.atMs), text: done.text || undefined };
-  const ended = command?.endedMs;
-  if (ended !== undefined && news(ended) && Number(ended - command!.startedMs) > LONG_MS) {
-    return { state: "done", words: command!.exit ? `failed (${command!.exit})` : "finished", since: Number(ended) };
+  // While an agent reports, its report decides: the command it runs in says nothing.
+  if (agent) {
+    const { atMs, text } = agent;
+    const said = { since: Number(atMs), text: text || undefined };
+    if (agent.state === Agent_State.WORKING) return { state: "working", words: "running", ...said };
+    if (agent.state === Agent_State.DONE && news(atMs)) return { state: "done", words: "finished", ...said };
+  } else if (command) {
+    const { startedMs, endedMs, exit } = command;
+    if (endedMs === undefined) {
+      if (!status!.fullScreen && !isInteractive(status!.program)) {
+        return { state: "working", words: "running", since: Number(startedMs) };
+      }
+    } else if (news(endedMs) && Number(endedMs - startedMs) > LONG_MS) {
+      return { state: "done", words: exit ? `failed (${exit})` : "finished", since: Number(endedMs) };
+    }
   }
   return { state: "idle", words: "" };
 }

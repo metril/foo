@@ -8,7 +8,8 @@ beforeEach(() => localStorage.clear());
 afterEach(() => vi.unstubAllGlobals());
 
 const panes = (...ids: number[]) => signal(new Map(ids.map((pane) => [pane, { pane } as PaneInfo])));
-const window_ = (key = signal("h.a"), known = panes(1, 2, 3)) => new Seen(key, known);
+const window_ = (key = signal("h.a"), known = panes(1, 2, 3), listedAt = signal<{ now: number } | undefined>(undefined)) =>
+  new Seen({ key, panes: known, listedAt });
 const saved = (key = "h.a") => JSON.parse(localStorage.getItem(`foo.seen.${key}`)!) as Record<string, number>;
 /** What the other window's write is to this one. */
 const stored = (key: string) => dispatchEvent(new StorageEvent("storage", { key: `foo.seen.${key}` }));
@@ -40,6 +41,18 @@ it("starts clean with another instance, and drops the old one", () => {
   expect(seen.at(1)).toBe(0);
   expect(localStorage.getItem("foo.seen.h.a")).toBeNull();
   expect(localStorage.getItem("foo.seen.other.z")).toBe("{}");
+});
+
+it("takes no look to be later than the host's clock", () => {
+  window_().look(1, 5_000);
+  const listedAt = signal<{ now: number } | undefined>(undefined);
+  const seen = window_(signal("h.a"), panes(1, 2), listedAt);
+  seen.look(2, 400);
+  listedAt.value = { now: 1_000 };
+  expect([seen.at(1), seen.at(2), saved()]).toEqual([1_000, 400, { 1: 1_000, 2: 400 }]);
+  // The clock went back while this window was open.
+  listedAt.value = { now: 300 };
+  expect([seen.at(1), seen.at(2), saved()]).toEqual([300, 300, { 1: 300, 2: 300 }]);
 });
 
 it("drops panes that are gone and keeps at most 256", () => {

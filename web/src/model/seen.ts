@@ -1,7 +1,7 @@
 // When each pane was last looked at, in the host's time. Saved under the host's
 // key, and shared between the windows of this browser by its storage event.
-import { effect, type ReadonlySignal, signal } from "@preact/signals";
-import type { PaneInfo } from "../gen/foo_pb.ts";
+import { effect, signal, untracked } from "@preact/signals";
+import type { HostModel } from "./host.ts";
 
 const PREFIX = "foo.seen.";
 /** As many as a host has panes. */
@@ -40,20 +40,37 @@ function forgetOthers(key: string): void {
 
 export class Seen {
   private readonly times = signal<Times>(new Map());
+  private loaded = "";
 
-  constructor(
-    private readonly key: ReadonlySignal<string>,
-    private readonly panes: ReadonlySignal<ReadonlyMap<number, PaneInfo>>,
-  ) {
+  private readonly key: HostModel["key"];
+  private readonly panes: HostModel["panes"];
+
+  constructor({ key, panes, listedAt }: Pick<HostModel, "key" | "panes" | "listedAt">) {
+    this.key = key;
+    this.panes = panes;
     effect(() => {
       const now = key.value;
-      this.times.value = now ? read(now) : new Map();
-      if (now) forgetOthers(now);
+      const limit = listedAt.value?.now;
+      untracked(() => this.load(now, limit));
     });
     addEventListener("storage", (event) => {
       const now = key.peek();
       if (now && event.key === PREFIX + now) this.times.value = merged(this.times.peek(), read(now));
     });
+  }
+
+  /** What is saved and held for `key`, with no look later than `limit`. */
+  private load(key: string, limit = Infinity): void {
+    let times: Times = new Map();
+    if (key) {
+      times = key === this.loaded ? merged(read(key), this.times.peek()) : read(key);
+      if (key !== this.loaded) forgetOthers(key);
+    }
+    this.loaded = key;
+    const late = [...times.values()].some((ms) => ms > limit);
+    if (late) times = new Map([...times].map(([pane, ms]) => [pane, Math.min(ms, limit)]));
+    this.times.value = times;
+    if (late) this.save(times);
   }
 
   at(pane: number): number {
@@ -69,6 +86,11 @@ export class Seen {
     if (known.size) times = new Map([...times].filter(([id]) => id === pane || known.has(id)));
     if (times.size > MOST) times = new Map([...times].sort((a, b) => b[1] - a[1]).slice(0, MOST));
     this.times.value = times;
+    this.save(times);
+  }
+
+  private save(times: Times): void {
+    const key = this.key.peek();
     if (!key) return;
     try {
       localStorage.setItem(PREFIX + key, JSON.stringify(Object.fromEntries(times)));

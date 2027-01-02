@@ -40,7 +40,8 @@ describe("paneView", () => {
     ["a command of 10.0 s", { status: { command: ended(SEEN + 1, 10_000) } }, "idle", ""],
     ["a long command, looked at", { status: { command: ended(SEEN, 10_100) } }, "idle", ""],
     ["needs before working", { status: { agent: agent(WORKING, 1), attention: bell(SEEN + 1) } }, "needs", "asks", SEEN + 1],
-    ["working before done", { status: { program: "cargo", command: open, agent: agent(DONE, SEEN + 1) } }, "working", "running", 5_000],
+    ["an agent done, its command open", { status: { program: "node", command: open, agent: agent(DONE, SEEN + 1) } }, "done", "finished", SEEN + 1],
+    ["an agent waiting and looked at, its command open", { status: { program: "node", command: open, agent: agent(WAITING, SEEN) } }, "idle", ""],
   ])("%s", (_, init, state, words, since, text) => {
     const view = paneView(pane(init), SEEN, "ann");
     expect([view.state, view.words, view.since, view.text]).toEqual([state, words, since, text]);

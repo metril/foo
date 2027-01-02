@@ -115,6 +115,27 @@ describe("version 3", () => {
     expect(model.panes.value.get(2)).toBe(panes.get(2));
   });
 
+  it("takes nothing listed to be later than the host's clock", () => {
+    const model = host();
+    const status = { attention: { atMs: 5_000n }, command: { startedMs: 4_000n, endedMs: 20_000n } };
+    const list = (nowMs: bigint) => model.listed(reply({ panes: [{ ...info(1), status }], nowMs }), "abc", 3);
+    const held = () => model.panes.value.get(1)!.status!;
+    const times = () => [held().attention!.atMs, held().command!.startedMs, held().command!.endedMs];
+    list(1_000n);
+    // The command ran as long as it did.
+    expect(times()).toEqual([1_000n, -15_000n, 1_000n]);
+    expect(model.listedAt.value).toEqual({ now: 1_000 });
+    // Listed again, and told again: it does not come back as news.
+    list(2_000n);
+    expect(times()).toEqual([1_000n, -15_000n, 1_000n]);
+    tell(model, 1, { case: "status", value: { ...status, program: "vim" } });
+    expect(times()).toEqual([1_000n, -15_000n, 1_000n]);
+    expect(model.clock()).toBeLessThan(5_000);
+    // Back once more.
+    list(500n);
+    expect(held().attention!.atMs).toBe(500n);
+  });
+
   it("tells the host's time whatever the local clock says", () => {
     let local = 500;
     vi.spyOn(performance, "now").mockImplementation(() => local);

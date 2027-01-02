@@ -29,17 +29,25 @@ export class HostModel {
   private readonly allPanes = signal<ReadonlyMap<number, PaneInfo>>(new Map());
   private readonly hasLayouts = signal(false);
   private readonly hostKey = signal("");
+  private readonly lastList = signal<{ now: number } | undefined>(undefined);
   /** In order. */
   readonly sessions: ReadonlySignal<readonly Session[]> = this.allSessions;
   readonly panes: ReadonlySignal<ReadonlyMap<number, PaneInfo>> = this.allPanes;
   readonly layouts: ReadonlySignal<boolean> = this.hasLayouts;
   /** What is saved about this host goes under this; "" until known. */
   readonly key: ReadonlySignal<string> = this.hostKey;
+  /** The host's clock at the latest List: nothing saved of it can be later. */
+  readonly listedAt: ReadonlySignal<{ now: number } | undefined> = this.lastList;
 
   /** The order last told: it may name a session that is told only after it. */
   private order: readonly number[] = [];
   /** The host's clock less the local monotonic one. */
   private ahead = Date.now() - performance.now();
+  /**
+   * Times of statuses that were later than the host's clock, which has then gone
+   * back, and what each was cut to: told again, it is not news again.
+   */
+  private readonly cut = new Map<bigint, bigint>();
 
   constructor(private readonly hostId: () => string) {}
 
@@ -51,13 +59,20 @@ export class HostModel {
       this.hostKey.value = layouts && instance ? `${this.hostId()}.${instance}` : "";
 
       const panes = this.allPanes.peek();
-      const next = new Map(reply.panes.map((p) => [p.pane, kept(PaneInfoSchema, panes.get(p.pane), p)]));
+      const now = reply.nowMs || undefined;
+      const next = new Map(
+        reply.panes.map((p) => {
+          const info = p.status ? { ...p, status: this.bounded(p.status, now) } : p;
+          return [p.pane, kept(PaneInfoSchema, panes.get(p.pane), info)];
+        }),
+      );
       if (next.size !== panes.size || [...next].some(([id, p]) => panes.get(id) !== p)) this.allPanes.value = next;
 
       const sessions = new Map(this.allSessions.peek().map((s) => [s.session, s]));
       const told = layouts ? reply.sessions : reply.panes.map((p) => madeUp(p.pane));
       this.order = [];
       set(this.allSessions, told.map((s) => kept(SessionSchema, sessions.get(s.session), s)));
+      if (now !== undefined) this.lastList.value = { now: Number(now) };
     });
   }
 
@@ -85,9 +100,11 @@ export class HostModel {
         return this.change(pane, { name: kind.value });
       case "asksSecret":
         return this.change(pane, { asksSecret: kind.value });
-      case "status":
-        this.atLeast(kind.value);
-        return this.change(pane, { status: kind.value });
+      case "status": {
+        const status = this.bounded(kind.value);
+        this.atLeast(status);
+        return this.change(pane, { status });
+      }
       case "session":
         return this.session(kind.value);
       case "sessionClosed":
@@ -101,6 +118,29 @@ export class HostModel {
   /** The host's time now. */
   clock(): number {
     return this.ahead + performance.now();
+  }
+
+  /** `now` is the host's clock, if it was told with the status. */
+  private bounded(status: PaneStatus, now?: bigint): PaneStatus {
+    const to = (time: bigint) => {
+      let cut = this.cut.get(time);
+      if (now !== undefined && (time > now || cut !== undefined)) {
+        cut = cut !== undefined && cut <= now ? cut : now;
+        this.cut.set(time, cut);
+      }
+      return cut ?? time;
+    };
+    let { attention, agent, command } = status;
+    if (attention) attention = { ...attention, atMs: to(attention.atMs) };
+    if (agent) agent = { ...agent, atMs: to(agent.atMs) };
+    if (command) {
+      // Both by as much, so that it ran as long as it did.
+      const { startedMs, endedMs } = command;
+      const last = endedMs ?? startedMs;
+      const back = last - to(last);
+      if (back) command = { ...command, startedMs: startedMs - back, ...(endedMs !== undefined && { endedMs: endedMs - back }) };
+    }
+    return { ...status, attention, agent, command };
   }
 
   /**
