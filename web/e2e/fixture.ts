@@ -8,6 +8,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { type BrowserContext, expect, type Page, test as base, type WebSocket } from "@playwright/test";
 import { type ClientMessage, CreateSchema, HelloSchema, MoveSessionSchema, PlaceSchema, RenameSchema, type ServerMessage } from "../src/gen/foo_pb.ts";
 import { FooClient } from "../src/wire/client.ts";
+import { Recorder } from "./record.ts";
 
 const FOO = join(import.meta.dirname, "../../build/dist/foo");
 
@@ -23,6 +24,8 @@ export class Host {
   readonly dir = mkdtempSync("/tmp/f-");
   /** The address `foo web` was first given, kept for its restarts. */
   port = "0";
+  /** In front of `foo web`, for the tests whose failures it has to explain. */
+  record?: Recorder;
   private readonly env: Record<string, string>;
 
   constructor() {
@@ -75,11 +78,12 @@ export class Host {
     const { url } = await this.json<{ url: string }>("web", "start");
     this.port = new URL(url).port;
     this.config(this.address, this.more);
-    return url;
+    return this.record?.front(url) ?? url;
   }
 
   async link(): Promise<string> {
-    return (await this.json<{ url: string }>("web", "link")).url;
+    const { url } = await this.json<{ url: string }>("web", "link");
+    return this.record?.front(url) ?? url;
   }
 
   /** A session, starting the server for the first one. */
@@ -204,10 +208,18 @@ export async function watch(context: BrowserContext, faults: Faults): Promise<vo
 }
 
 export const test = base.extend<{ host: Host; faults: Faults }>({
-  host: async ({}, use) => {
+  host: async ({}, use, testInfo) => {
     const host = new Host();
+    // A page has hung in WebKit loading, with no telling what was asked.
+    if (testInfo.project.name === "webkit") host.record = await Recorder.listen();
     await use(host);
+    if (host.record && testInfo.status !== testInfo.expectedStatus) {
+      const path = testInfo.outputPath("foo-web.txt");
+      writeFileSync(path, host.record.report());
+      await testInfo.attach("foo-web", { path, contentType: "text/plain" });
+    }
     await host.remove();
+    host.record?.close();
   },
   faults: [
     async ({ context }, use) => {
