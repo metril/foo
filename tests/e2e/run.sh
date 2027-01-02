@@ -14,7 +14,10 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 e2e=$root/tests/e2e
 out=$root/build/e2e
-swift_image=${FOO_SWIFT_IMAGE:-swift:6.2}
+# Not one before 6.4.2, nor 6.4.4: their libdispatch can crash when a pipe being
+# read is closed at its other end (event_epoll.c, EPOLLHUP).
+# noble, because the client runs on the older glibc of its image.
+swift_image=${FOO_SWIFT_IMAGE:-swift:6.4.3-noble}
 cpus=${E2E_CPUS:-4}
 # The server under test, and another build of it to upgrade to.
 server_binary=${E2E_SERVER:-$root/build/dist/foo}

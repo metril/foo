@@ -10,7 +10,7 @@ if [ ! -x "$tools/bin/protoc" ]; then
   mkdir -p "$tools"
   curl -fsSL -o "$tools/protoc.zip" \
     "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-linux-x86_64.zip"
-  docker run --rm --user "$(id -u):$(id -g)" -v "$tools:/t" swift:6.2 \
+  docker run --rm --user "$(id -u):$(id -g)" -v "$tools:/t" swift:6.4.3-noble \
     unzip -oq /t/protoc.zip -d /t
 fi
 "$here/scripts/swift.sh" sh -c "
