@@ -207,8 +207,9 @@ systemd ages out files after 10 days: the server and each pane's holder hold a
 shared `flock` on the directory, which makes `systemd-tmpfiles` skip it. With
 neither alive, as after a `kill -9` of a server with no panes, 10 quiet days
 lose all three, and the next start begins afresh under a new `instance`. A pane
-started by an older Foo holds no lock: left for 10 days without a server, it may
-lose its socket too, and then no server can reach it.
+started by an older Foo holds no lock: left for 10 days without a server, it
+keeps running and can be reached, but may lose its place, names, titles and
+older history.
 
 ## Pane status
 Version 3. `PaneInfo.status` says what a pane is doing, and `Event.status`

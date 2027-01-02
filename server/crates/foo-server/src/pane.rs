@@ -299,7 +299,6 @@ impl Pane {
 
     // Input and size.
 
-    /// Queue input for the program. False if it is too far behind.
     /// Take note of a Return among what a client sent to be typed.
     pub fn note_return(&self, bytes: &[u8]) {
         if bytes.iter().any(|b| b"\r\n".contains(b)) {
@@ -313,6 +312,7 @@ impl Pane {
             .is_some_and(|at| at.elapsed() < JUST_ENTERED)
     }
 
+    /// Queue input for the program. False if it is too far behind.
     pub fn input(&self, bytes: Bytes) -> bool {
         let mut io = self.io.borrow_mut();
         if io.input_bytes + bytes.len() > INPUT_LIMIT {
