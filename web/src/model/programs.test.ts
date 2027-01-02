@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { isAgent, isInteractive, programIcon } from "./programs.ts";
+import { isAgent, isInteractive, programIcon, programName } from "./programs.ts";
 
 it("picks a generic icon from the program", () => {
   expect(programIcon("shell", "notes.md (~/x) - VIM")).toBe("editor");
@@ -9,11 +9,20 @@ it("picks a generic icon from the program", () => {
 });
 
 it("knows the programs that wait for a person", () => {
-  const waiting = "zsh bash fish ipython ipython3 irb pry ghci R iex psql sqlite3 ssh mosh-client tmux less man vim nvim claude codex";
-  for (const program of [...waiting.split(" "), "tmux: client"]) expect(isInteractive(program), program).toBe(true);
+  const waiting = "zsh bash fish ipython ipython3 irb pry ghci r iex psql sqlite3 ssh mosh-client tmux less man vim nvim claude codex";
+  for (const program of [...waiting.split(" "), "tmux"]) expect(isInteractive(program), program).toBe(true);
   // Mostly started on a script.
-  const scripts = "python python3 python3.12 Python node deno bun lua lua5.4 julia scala clojure ruby perl";
+  const scripts = "python python3 node deno bun lua julia scala clojure ruby perl";
   for (const program of [...scripts.split(" "), "cargo", "make", "sleep", "htop2", ""]) expect(isInteractive(program), program).toBe(false);
+});
+
+it("reads a program's name one way", () => {
+  const names = ["Python3.12", "node-MainThread", "tmux: client", "ansible-playboo", "bash-5.2", "lua5.4", "sqlite3", "ipython3", "R", ""];
+  expect(names.map(programName)).toEqual(
+    ["python", "node", "tmux", "ansible-playbook", "bash", "lua", "sqlite3", "ipython3", "r", ""],
+  );
+  expect(isInteractive("ipython3")).toBe(true);
+  expect(programIcon("ansible-playboo", "")).toBe("deploy");
 });
 
 it("knows the coding agents", () => {

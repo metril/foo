@@ -3,7 +3,7 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { effect, signal } from "@preact/signals";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Agent_State, PaneInfoSchema, SessionSchema } from "../gen/foo_pb.ts";
-import { age, Ages, folder, paneView, sessionName, sessionView, steady } from "./status.ts";
+import { age, Ages, folder, paneView, sessionName, sessionView, steady, tabView } from "./status.ts";
 
 type Init = MessageInitShape<typeof PaneInfoSchema>;
 const pane = (init: Init = {}) => create(PaneInfoSchema, { pane: 1, name: "shell", cwd: "/home/ann/api", ...init });
@@ -20,6 +20,7 @@ describe("paneView", () => {
   it.each<[string, Init, string, string, number?, string?]>([
     ["nothing known", {}, "idle", ""],
     ["a password", { asksSecret: true }, "needs", "asks"],
+    ["a password and a bell: no time", { asksSecret: true, status: { attention: bell(SEEN + 1, "t") } }, "needs", "asks"],
     ["an agent waiting", { status: { agent: agent(WAITING, SEEN + 1, "ok?") } }, "needs", "asks", SEEN + 1, "ok?"],
     ["an agent waiting, looked at", { status: { program: "claude", command: open, agent: agent(WAITING, SEEN) } }, "idle", ""],
     ["a notification", { status: { attention: bell(SEEN + 1, "a: b") } }, "needs", "asks", SEEN + 1, "a: b"],
@@ -56,6 +57,13 @@ describe("paneView", () => {
     expect(name({ program: "claude" }, "ann@atlas: ~")).toBe("claude");
     expect(name({ program: "zsh" }, "~/api")).toBe("zsh");
     expect(name({}, "")).toBe("shell");
+  });
+
+  it("shows and judges a program by one name", () => {
+    const view = (program: string, title = "") => paneView(status({ program, command: open }, { title }), 0, "ann");
+    expect(view("node-MainThread")).toMatchObject({ program: "node", name: "node", icon: "script" });
+    expect(view("claude-MainThread", "fixing")).toMatchObject({ program: "claude", name: "fixing", state: "idle" });
+    expect(view("Vim")).toMatchObject({ program: "vim", state: "idle", icon: "editor" });
   });
 
   it("says the program, folder and icon", () => {
@@ -97,6 +105,14 @@ describe("sessionView", () => {
     const map = panes(program(1, "vim"), program(2, "zsh"), program(3, "less"));
     expect(sessionView(session("api"), map, never, "ann")).toMatchObject({ pane: 1, words: "", name: "api" });
     expect(sessionView(session(), map, never, "ann", 3)).toMatchObject({ pane: 3, name: "less" });
+  });
+
+  it("shows a tab by its typed name, else its pane's", () => {
+    const map = panes(program(1, "vim"), program(2, "cargo", { command: open }), program(3, "zsh"));
+    const [split, single] = session().tabs;
+    expect(tabView(split!, map, never, "ann")).toMatchObject({ pane: 2, words: "working", name: "cargo" });
+    expect(tabView({ ...single!, name: "logs" }, map, never, "ann")).toMatchObject({ pane: 3, words: "", name: "logs" });
+    expect(tabView(single!, panes(), never, "ann")).toBeUndefined();
   });
 
   it("skips panes it does not know, and shows nothing of none", () => {
@@ -154,6 +170,31 @@ describe("Ages", () => {
     hidden = !visible;
     document.dispatchEvent(new Event("visibilitychange"));
   };
+
+  it("redraws on waking, and waits no longer than a timer can", () => {
+    const set = vi.spyOn(globalThis, "setTimeout");
+    const ages = new Ages(() => Date.now());
+    const now = Date.now();
+    const drawn: string[] = [];
+    const stops = [effect(() => void drawn.push(ages.of(now - 2 * 3_600_000)))];
+    // Asleep: the clock goes on and the timer does not.
+    vi.setSystemTime(now + 5 * 3_600_000);
+    dispatchEvent(new Event("focus"));
+    expect(drawn).toEqual(["2h", "7h"]);
+    dispatchEvent(new Event("focus"));
+    expect(drawn).toHaveLength(2);
+    // Or something else is drawn first.
+    vi.setSystemTime(now + 10 * 3_600_000);
+    stops.push(effect(() => void ages.of(now)));
+    vi.advanceTimersByTime(0);
+    expect(drawn.at(-1)).toBe("12h");
+    stops.forEach((stop) => stop());
+
+    const far = new Ages(() => 0);
+    stops[0] = effect(() => void far.of(100 * 86_400_000));
+    expect(Math.max(...set.mock.calls.map((call) => call[1]!))).toBeLessThanOrEqual(86_400_000);
+    stops[0]();
+  });
 
   it("redraws with one timer, set for the next change, while shown and read", () => {
     const ages = new Ages(() => Date.now());

@@ -2,16 +2,19 @@
 // what the host reported. The text comes from programs, and is only ever shown
 // as text. All times are the host's.
 import { computed, type ReadonlySignal, signal } from "@preact/signals";
-import { Agent_State, type Node, type PaneInfo, type Session } from "../gen/foo_pb.ts";
+import { Agent_State, type Node, type PaneInfo, type Session, type Tab } from "../gen/foo_pb.ts";
 import type { IconName } from "../ui/icons.tsx";
-import { isAgent, isInteractive, programIcon } from "./programs.ts";
+import { isAgent, isInteractive, programIcon, programName } from "./programs.ts";
 
 export type State = "needs" | "working" | "done" | "idle";
 
 export interface PaneView {
   state: State;
   words: string;
-  /** Since when it has been so. */
+  /**
+   * Since when it has been so. A password prompt has none: it sorts before
+   * everything else and shows no age.
+   */
   since?: number;
   /** What the agent or the notification said. */
   text?: string;
@@ -46,14 +49,15 @@ export function folder(cwd: string, user: string): string {
 type Doing = Pick<PaneView, "state" | "words" | "since" | "text">;
 
 /** `seen` is when the pane was last looked at. */
-function doing({ asksSecret, status }: PaneInfo, seen: number): Doing {
+function doing({ asksSecret, status }: PaneInfo, seen: number, program: string): Doing {
   const { agent, attention, command } = status ?? {};
   const news = (at: bigint) => Number(at) > seen;
   const asking = agent?.state === Agent_State.WAITING && news(agent.atMs) ? agent : undefined;
   const rang = attention && news(attention.atMs) ? attention : undefined;
-  if (asksSecret || asking || rang) {
-    const at = (asking ?? rang)?.atMs;
-    return { state: "needs", words: "asks", since: at === undefined ? at : Number(at), text: asking?.text || rang?.text || undefined };
+  if (asksSecret) return { state: "needs", words: "asks" };
+  if (asking || rang) {
+    const since = Number((asking ?? rang)!.atMs);
+    return { state: "needs", words: "asks", since, text: asking?.text || rang?.text || undefined };
   }
 
   // While an agent reports, its report decides: the command it runs in says nothing.
@@ -65,7 +69,7 @@ function doing({ asksSecret, status }: PaneInfo, seen: number): Doing {
   } else if (command) {
     const { startedMs, endedMs, exit } = command;
     if (endedMs === undefined) {
-      if (!status!.fullScreen && !isInteractive(status!.program)) {
+      if (!status!.fullScreen && !isInteractive(program)) {
         return { state: "working", words: "running", since: Number(startedMs) };
       }
     } else if (news(endedMs) && Number(endedMs - startedMs) > LONG_MS) {
@@ -75,22 +79,22 @@ function doing({ asksSecret, status }: PaneInfo, seen: number): Doing {
   return { state: "idle", words: "" };
 }
 
-function paneName(info: PaneInfo): string {
+function paneName(info: PaneInfo, program: string): string {
   const { status, title } = info;
-  // Below version 3, or nothing known yet.
+  // Below version 3: HostModel gives every pane of version 3 a status.
   if (!status) return sessionName(info);
   if (status.agentName) return status.agentName;
   // An agent's title counts, but not one a shell's prompt left before it ran.
-  if (title && (status.titleByProgram || (isAgent(status.program) && !PROMPT.test(title)))) return title;
-  return status.program || UNNAMED;
+  if (title && (status.titleByProgram || (isAgent(program) && !PROMPT.test(title)))) return title;
+  return program || UNNAMED;
 }
 
 export function paneView(info: PaneInfo, seenMs: number, user: string): PaneView {
-  const program = info.status?.program ?? "";
+  const program = programName(info.status?.program ?? "");
   return {
-    ...doing(info, seenMs),
+    ...doing(info, seenMs, program),
     icon: program ? programIcon(program, "") : programIcon(info.name, info.title),
-    name: paneName(info),
+    name: paneName(info, program),
     program,
     folder: folder(info.cwd, user),
   };
@@ -103,26 +107,53 @@ export function panesOf(node: Node | undefined): number[] {
   return kind?.case === "split" ? kind.value.children.flatMap(panesOf) : [];
 }
 
+type Shown = (PaneView & { pane: number }) | undefined;
+
 /**
- * The session's most urgent pane, and of several the focused one or else the
- * first. Undefined while none of its panes is known.
+ * The most urgent of `ids`, and of several the focused one or else the first, in
+ * the words of a session. Undefined while none of them is known.
  */
-export function sessionView(
-  session: Session,
+function mostUrgent(
+  ids: readonly number[],
   pane: (id: number) => PaneInfo | undefined,
   seen: (pane: number) => number,
   user: string,
   focused?: number,
-): (PaneView & { pane: number }) | undefined {
-  let shown: (PaneView & { pane: number }) | undefined;
-  for (const id of session.tabs.flatMap((tab) => panesOf(tab.root))) {
+): Shown {
+  let shown: Shown;
+  for (const id of ids) {
     const info = pane(id);
     if (!info) continue;
     const view = paneView(info, seen(id), user);
     const more = shown ? URGENCY[view.state] - URGENCY[shown.state] : 1;
     if (more > 0 || (more === 0 && id === focused)) shown = { ...view, pane: id };
   }
-  return shown && { ...shown, words: SESSION_WORDS[shown.state], name: session.name || shown.name };
+  return shown && { ...shown, words: SESSION_WORDS[shown.state] };
+}
+
+/** The session's most urgent pane, under its typed name if it has one. */
+export function sessionView(
+  session: Session,
+  pane: (id: number) => PaneInfo | undefined,
+  seen: (pane: number) => number,
+  user: string,
+  focused?: number,
+): Shown {
+  const ids = session.tabs.flatMap((tab) => panesOf(tab.root));
+  const shown = mostUrgent(ids, pane, seen, user, focused);
+  return shown && { ...shown, name: session.name || shown.name };
+}
+
+/** The same of a tab. */
+export function tabView(
+  tab: Tab,
+  pane: (id: number) => PaneInfo | undefined,
+  seen: (pane: number) => number,
+  user: string,
+  focused?: number,
+): Shown {
+  const shown = mostUrgent(panesOf(tab.root), pane, seen, user, focused);
+  return shown && { ...shown, name: tab.name || shown.name };
 }
 
 /**
@@ -168,6 +199,11 @@ export class Ages {
       // Read again, which sets the timer again.
       if (!document.hidden) this.turn.value++;
     });
+    addEventListener("focus", () => {
+      if (Date.now() < this.due) return;
+      this.stop();
+      this.turn.value++;
+    });
   }
 
   /** The age of a time of the host's. */
@@ -176,10 +212,14 @@ export class Ages {
     const ms = this.clock() - since;
     if (!document.hidden) {
       const [size] = unit(ms);
-      const wait = ms < MINUTE ? MINUTE - ms : size - (ms % size);
-      if (Date.now() + wait < this.due) {
+      const now = Date.now();
+      // Overdue: the timer slept with the machine.
+      const overdue = now >= this.due;
+      // Never longer than a timer can wait, whatever the times say.
+      const wait = overdue ? 0 : Math.min(ms < MINUTE ? MINUTE - ms : size - (ms % size), DAY);
+      if (overdue || now + wait < this.due) {
         this.stop();
-        this.due = Date.now() + wait;
+        this.due = now + wait;
         this.timer = setTimeout(() => {
           this.due = Infinity;
           this.turn.value++;

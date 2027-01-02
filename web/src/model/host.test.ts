@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventSchema, ListReplySchema, type Session } from "../gen/foo_pb.ts";
 import { HostModel } from "./host.ts";
 import { Seen } from "./seen.ts";
-import { panesOf, sessionView, steady } from "./status.ts";
+import { panesOf, paneView, sessionView, steady } from "./status.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -141,6 +141,42 @@ describe("version 3", () => {
     expect(count(() => tell(model, 7, { case: "asksSecret", value: false }))).toEqual([0, 0]);
     expect(count(() => tell(model, 7, { case: "status", value: { fullScreen: true } }))).toEqual([1, 0]);
     stops.forEach((stop) => stop());
+  });
+
+  it("names a pane by version 3 before its first status", () => {
+    const model = host();
+    listed(model, []);
+    tell(model, 1, { case: "created", value: { ...info(1), name: "vim" } });
+    model.listed(reply({ panes: [...model.panes.value.values(), { ...info(2), name: "build" }] }), "abc", 3);
+    expect([1, 2].map((id) => paneView(model.pane(id).value!, 0, "ann").name)).toEqual(["shell", "shell"]);
+  });
+
+  it("waits for the list before it takes events", () => {
+    const model = host();
+    tell(model, 1, { case: "created", value: info(1) });
+    tell(model, 0, { case: "session", value: session(1, 1) });
+    expect([model.panes.value.size, model.sessions.value.length]).toEqual([0, 0]);
+  });
+
+  it("keeps the size of a pane", () => {
+    const model = host();
+    listed(model, [1]);
+    tell(model, 1, { case: "resized", value: { cols: 100, rows: 30 } });
+    expect(model.pane(1).value).toMatchObject({ cols: 100, rows: 30 });
+  });
+
+  it("forgets the host when cleared", () => {
+    const model = host();
+    listed(model, [1, 2]);
+    const one = model.pane(1);
+    tell(model, 0, { case: "order", value: { sessions: [2, 1] } });
+    model.clear();
+    expect([model.sessions.value, model.panes.value.size, one.value]).toEqual([[], 0, undefined]);
+    expect([model.layouts.value, model.key.value, model.listedAt.value]).toEqual([false, "", undefined]);
+    tell(model, 3, { case: "created", value: info(3) });
+    expect(model.panes.value.size).toBe(0);
+    listed(model, [1, 2]);
+    expect([ids(model), one.value?.pane]).toEqual([[1, 2], 1]);
   });
 
   it("keeps what is the same when listed again after a reconnect", () => {

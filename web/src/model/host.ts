@@ -3,7 +3,8 @@
 import { create, type DescMessage, equals, type MessageShape } from "@bufbuild/protobuf";
 import { batch, type ReadonlySignal, type Signal, signal } from "@preact/signals";
 import {
-  type Event, type ListReply, type PaneInfo, PaneInfoSchema, type PaneStatus, type Session, SessionSchema,
+  type Event, type ListReply, type PaneInfo, PaneInfoSchema, type PaneStatus, PaneStatusSchema, type Session,
+  SessionSchema,
 } from "../gen/foo_pb.ts";
 
 /** The version from which the host keeps sessions. */
@@ -41,6 +42,8 @@ export class HostModel {
   /** The host's clock at the latest List: nothing saved of it can be later. */
   readonly listedAt: ReadonlySignal<{ now: number } | undefined> = this.lastList;
 
+  /** Events before the first List say nothing that it will not. */
+  private told = false;
   /** The order last told: it may name a session that is told only after it. */
   private order: readonly number[] = [];
   /** The host's clock less the local monotonic one. */
@@ -60,8 +63,24 @@ export class HostModel {
     return one;
   }
 
+  /** For logging out, or another host. */
+  clear(): void {
+    this.told = false;
+    this.order = [];
+    this.cut.clear();
+    this.ahead = Date.now() - performance.now();
+    batch(() => {
+      this.hasLayouts.value = false;
+      this.hostKey.value = "";
+      this.lastList.value = undefined;
+      this.setPanes(new Map());
+      this.allSessions.value = [];
+    });
+  }
+
   listed(reply: ListReply, instance: string, version: number): void {
     const layouts = version >= LAYOUTS;
+    this.told = true;
     if (reply.nowMs) this.ahead = Number(reply.nowMs) - performance.now();
     batch(() => {
       this.hasLayouts.value = layouts;
@@ -71,7 +90,7 @@ export class HostModel {
       const now = reply.nowMs || undefined;
       const next = new Map(
         reply.panes.map((p) => {
-          const info = p.status ? { ...p, status: this.bounded(p.status, now) } : p;
+          const info = this.stated(p.status ? { ...p, status: this.bounded(p.status, now) } : p, layouts);
           return [p.pane, kept(PaneInfoSchema, panes.get(p.pane), info)];
         }),
       );
@@ -86,10 +105,11 @@ export class HostModel {
   }
 
   event({ pane, kind }: Event): void {
+    if (!this.told) return;
     switch (kind.case) {
       case "created":
         batch(() => {
-          this.put(kind.value);
+          this.put(this.stated(kind.value, this.hasLayouts.peek()));
           if (!this.hasLayouts.peek()) this.session(madeUp(pane));
         });
         return;
@@ -107,6 +127,8 @@ export class HostModel {
         return this.change(pane, { cwd: kind.value });
       case "renamed":
         return this.change(pane, { name: kind.value });
+      case "resized":
+        return this.change(pane, { cols: kind.value.cols, rows: kind.value.rows });
       case "asksSecret":
         return this.change(pane, { asksSecret: kind.value });
       case "status": {
@@ -127,6 +149,14 @@ export class HostModel {
   /** The host's time now. */
   clock(): number {
     return this.ahead + performance.now();
+  }
+
+  /**
+   * From version 3 a pane of which nothing is known yet has an empty status, so
+   * that it is named as it will be at its first one.
+   */
+  private stated(info: PaneInfo, layouts: boolean): PaneInfo {
+    return layouts && !info.status ? { ...info, status: create(PaneStatusSchema) } : info;
   }
 
   /** `now` is the host's clock, if it was told with the status. */

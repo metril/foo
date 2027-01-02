@@ -25,7 +25,7 @@ const INTERACTIVE = new Set(
     "sh bash zsh fish dash ksh mksh ash csh tcsh nu xonsh pwsh",
     // Prompts of languages and databases. Not python, node and the like, which
     // mostly run scripts.
-    "ipython irb pry ghci r erl iex",
+    "ipython ipython3 irb pry ghci r erl iex",
     "psql mysql mariadb sqlite3 redis-cli mongosh",
     // Elsewhere, and what holds other programs.
     "ssh mosh mosh-client telnet tmux screen zellij",
@@ -37,20 +37,32 @@ const INTERACTIVE = new Set(
     .split(" "),
 );
 
+/** As much of a program's name as Linux keeps. */
+const COMM = 15;
+
+/**
+ * A program's name as it is shown and looked up: "Python3.12" is python, Node
+ * calls itself "node-MainThread" and tmux "tmux: client", and a long name is cut.
+ */
+export function programName(program: string): string {
+  const name = program
+    .toLowerCase()
+    .split(":")[0]!
+    .replace(/-mainthread$/, "")
+    .replace(/-?\d+(\.\d+)+$/, "");
+  return (name.length === COMM && [...KINDS.keys()].find((known) => known.startsWith(name))) || name;
+}
+
 export function programIcon(name: string, title: string): IconName {
   const words = title.split(" ");
   // Programs put their name first, or last as vim does.
   for (const word of [name, words[0]!, words.at(-1)!]) {
-    const kind = KINDS.get(word.slice(word.lastIndexOf("/") + 1).toLowerCase());
+    const kind = KINDS.get(programName(word.slice(word.lastIndexOf("/") + 1)));
     if (kind) return kind;
   }
   return "shell";
 }
 
+// Both take a name as `programName` gives it.
 export const isAgent = (program: string) => AGENTS.has(program);
-
-export function isInteractive(program: string): boolean {
-  // "tmux: client" is how tmux names itself, and "ipython3" is ipython.
-  const name = program.toLowerCase().split(":")[0]!;
-  return INTERACTIVE.has(name) || INTERACTIVE.has(name.replace(/[\d.]+$/, ""));
-}
+export const isInteractive = (program: string) => INTERACTIVE.has(program);
