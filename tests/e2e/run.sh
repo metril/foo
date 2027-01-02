@@ -9,6 +9,7 @@
 # built here. E2E_SKIP_BUILD=1 reuses the last binaries. FOO_VT_LIB_DIR (musl) and
 # FOO_VT_GNU_LIB_DIR name libghostty-vt already built. E2E_JOBS shards run at
 # once (default 3); budgets runs alone, so that nothing disturbs its timing.
+# The log of a shard that failed is kept in build/e2e/failed.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 e2e=$root/tests/e2e
@@ -91,6 +92,11 @@ shard() { # name, cpus of the client, cpus of each server
 
 jobs=${E2E_JOBS:-3}
 failed=0
+keep() { # the log of a failed shard
+    mkdir -p "$out/failed"
+    cp "$work/$1.log" "$out/failed/$run-$1.log"
+    echo "=== $1 failed: kept build/e2e/failed/$run-$1.log"
+}
 alone=
 running=()
 # A shard run by itself, as in CI, gets the whole allowance.
@@ -110,10 +116,10 @@ for entry in ${running[@]+"${running[@]}"}; do
     wait "${entry#*:}" || code=$?
     echo "=== ${entry%:*}: exit $code"
     cat "$work/${entry%:*}.log"
-    [ $code = 0 ] || failed=1
+    [ $code = 0 ] || { failed=1; keep "${entry%:*}"; }
 done
 if [ -n "$alone" ]; then
     echo "=== budgets"
-    shard budgets 2 1 || failed=1
+    shard budgets 2 1 2>&1 | tee "$work/budgets.log" || { failed=1; keep budgets; }
 fi
 exit $failed
