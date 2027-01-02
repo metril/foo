@@ -459,3 +459,15 @@ it("sends the prefix twice only from a terminal", async () => {
   press("b", { ctrlKey: true, code: "KeyB" });
   expect(sent()).toBe(1);
 });
+
+// Safari: the composition is over by the keydown, which only the old code tells.
+it("does not take the Return that confirms a composition for the end of a name", async () => {
+  const { server } = page([[[1]]]);
+  focus("s1");
+  press("F2");
+  const input = document.activeElement as HTMLInputElement;
+  input.value = "web";
+  const confirm = Object.defineProperty(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }), "keyCode", { value: 229 });
+  act(() => void input.dispatchEvent(confirm));
+  expect([server.all("rename"), document.activeElement === input]).toEqual([[], true]);
+});

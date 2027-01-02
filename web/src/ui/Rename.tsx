@@ -39,7 +39,8 @@ export function Rename({ value: now, label, done }: Props) {
         queueMicrotask(() => (input.isConnected && document.activeElement === input) || end(input, false, false));
       }}
       onKeyDown={(event) => {
-        if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+        // Safari says of the key that ends a composition only that it was 229.
+        if (event.isComposing || event.keyCode === 229 || (event.key !== "Enter" && event.key !== "Escape")) return;
         event.preventDefault();
         end(event.currentTarget, event.key === "Enter", true);
       }}
