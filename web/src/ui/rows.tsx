@@ -3,7 +3,7 @@
 // all it shows but its view, so that one event draws one row.
 import { computed, type ReadonlySignal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { commands, type CommandId, endSession, shown, ui } from "../commands.ts";
+import { closeFilter, commands, type CommandId, endSession, shown, ui } from "../commands.ts";
 import type { Session, Tab } from "../gen/foo_pb.ts";
 import type { Link } from "../link/link.ts";
 import { peek, prefs, setPrefs, SIDES } from "../list.ts";
@@ -30,6 +30,9 @@ export interface View {
   icon: IconName;
   name: string;
   folder: string;
+  text?: string;
+  /** Of a session or a tab, the pane that the view is of. */
+  pane?: number;
 }
 
 export type Kind = "session" | "tab" | "pane";
@@ -224,7 +227,10 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   });
   // A hidden list that is asked for takes the keyboard.
   useLayoutEffect(() => {
-    if (over && !ui.renaming.peek()) nav.current!.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    // Unless what is in it, as Activity or the filter, has taken it.
+    if (over && !ui.renaming.peek() && !nav.current!.contains(document.activeElement)) {
+      nav.current!.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    }
   }, []);
 
   // A side and a bar are two lists: the keyboard goes from the one to the other.
@@ -337,6 +343,8 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     // A menu and a name answer it themselves, and a drag is keys.ts's.
     if (event.key === "Escape" && !event.defaultPrevented && !(event.target as Element).matches("input")) {
       event.preventDefault();
+      // The filter goes first.
+      if (ui.filter.peek()) return closeFilter(false);
       return arrangement.focus(arrangement.focused.peek());
     }
     if (event.defaultPrevented || !row || (event.target as Element).matches("input") || event.ctrlKey || event.metaKey) return;
@@ -367,6 +375,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       if (row.getAttribute("aria-expanded") === "true") toggle(key, false);
       else go(all.slice(0, here).findLast((r) => Number(r.getAttribute("aria-level")) < level));
     } else if (event.key === "F2") rename(key, true);
+    else if (!bar && event.key === "/") commands.filter.run();
     // A button answers these itself; the host is none.
     else if (key === "host" && (event.key === "Enter" || event.key === " ")) {
       if (!event.repeat) act(row);

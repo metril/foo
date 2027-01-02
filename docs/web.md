@@ -110,6 +110,14 @@ copy it. Browsers also restrict the clipboard there.
 - The list of sessions goes on the left, right, top or bottom: right-click it,
   or Shift+F10 in it. Ctrl+Shift+/ (⌘/) hides it, and ⇧⌥S shows it while the
   keyboard is in it. The side, width and folding are kept by the browser.
+- Going to a session or pane: Ctrl+B `w` (or ⇧⌥K) opens the picker with every
+  session, tab and pane, Ctrl+B `s` with the sessions. Type to narrow it; ↑ ↓
+  (or Ctrl+P and Ctrl+N, which some browsers keep for themselves) move, Return
+  goes, Ctrl+Return (⌘Return) shows it beside, Alt+1 to 9 (⌘ or ⌥ on a Mac)
+  jump, Esc closes. ⌘K too, on a Mac.
+- `/` in a list on a side, or ⇧⌥F (⌥⌘F), filters it; Esc clears it.
+- ⇧⌥A (⌘.) or the eye shows Activity: what needs you, works and is done.
+  Ctrl+B Alt+N or ⇧⌥U (⌥⌘N) goes to the next pane that needs you.
 - In the list: arrows, Home, End and a first letter move; ← → fold; Return shows
   the session; F2 or a double-click renames; Alt and an arrow, or dragging,
   reorders. Ctrl+Shift+1 to 9 (⌘1 to 9 on a Mac, installed) shows a session by

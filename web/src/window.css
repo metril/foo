@@ -64,7 +64,7 @@
   display: flex;
   flex: none;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 2px;
   min-height: 28px;
   padding: 0 4px 10px 6px;
   box-sizing: content-box;
@@ -936,4 +936,414 @@ dialog.keys {
   flex-wrap: wrap;
   justify-content: flex-end;
   column-gap: 12px;
+}
+
+/* The eye's dot while something needs you. */
+.eye {
+  position: relative;
+}
+
+.eye .dot {
+  position: absolute;
+  top: 4px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+button.icon[aria-pressed="true"] {
+  background: var(--chosen);
+}
+
+button.more {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: none;
+}
+
+button.more:hover {
+  background: var(--raised);
+}
+
+/* The filter's round button, and the field it opens into. */
+.foot {
+  display: flex;
+  flex: none;
+  padding-top: 6px;
+}
+
+button.icon.round {
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+}
+
+.filter {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px;
+  border-radius: 15px;
+  background: var(--raised);
+}
+
+.filter > svg {
+  flex: none;
+  margin: 0 3px;
+}
+
+.filter > button.icon:first-child {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  color: var(--working);
+}
+
+.filter input {
+  flex: 1;
+  width: 40px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  font-size: 13px;
+}
+
+/* The field is all of the shape, so the ring goes round that. */
+.filter input:focus-visible {
+  outline: none;
+}
+
+.filter:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.filter button.clear {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--edge);
+}
+
+.filter button.clear svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Activity: in place of the list, or by a bar. */
+.activity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  outline: none;
+}
+
+.activity.panel {
+  position: fixed;
+  right: 12px;
+  z-index: 8;
+  width: min(340px, 100% - 24px);
+  max-height: calc(100dvh - 60px);
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--field);
+  box-shadow: var(--shadow);
+}
+
+.activity.panel.top {
+  top: 48px;
+}
+
+.activity.panel.bottom {
+  bottom: 48px;
+}
+
+.activity .filter {
+  flex: none;
+  margin-top: 6px;
+}
+
+.acts {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+}
+
+.panel .acts:empty + .filter {
+  margin-top: 0;
+}
+
+.acts h2 {
+  padding: 8px 9px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+button.act {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: none;
+  text-align: left;
+}
+
+button.act:hover {
+  background: var(--hover);
+}
+
+button.act[aria-current] {
+  background: var(--current);
+}
+
+button.act:focus-visible {
+  outline-offset: -2px;
+}
+
+.act .tile {
+  width: 24px;
+  height: 24px;
+  margin-top: 4px;
+  border-radius: 7px;
+}
+
+.act .tile svg,
+.hit .tile svg {
+  width: 15px;
+  height: 15px;
+}
+
+.act .what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.act .name,
+.act .sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.act .sub {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.act .text {
+  display: -webkit-box;
+  justify-self: start;
+  margin-top: 4px;
+  overflow: hidden;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--raised);
+  font-size: 12px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.panel .act .text {
+  background: var(--card);
+}
+
+.act.needs .text {
+  color: var(--warn);
+}
+
+.act .when {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.act.needs .state {
+  color: var(--warn);
+}
+
+.act.working .state {
+  color: var(--working);
+}
+
+.act.done .state {
+  color: var(--done);
+}
+
+/* The picker, over the window's upper middle. */
+dialog.picker {
+  /* 84px in a window of the mockup's height, less in a shorter one. */
+  --top: clamp(8px, 14vh - 28px, 84px);
+  top: var(--top);
+  width: min(660px, 100% - 32px);
+  max-width: none;
+  max-height: none;
+  margin: 0 auto;
+  padding: 0;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: 0 30px 80px rgb(0 0 0 / .45);
+}
+
+.picker > div {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - var(--top) - 10px);
+  padding: 8px;
+}
+
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  margin-bottom: 6px;
+  padding: 0 9px 0 14px;
+  border-radius: 10px;
+  background: var(--field);
+}
+
+.find > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.find input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* The one place to type in: its ring goes round all of it. */
+.find input:focus-visible {
+  outline: none;
+}
+
+.find:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.hits {
+  flex: 0 1 auto;
+  max-height: 360px;
+  min-height: 40px;
+  overflow: hidden auto;
+}
+
+.hit {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  user-select: none;
+  /* Of hundreds, only those in sight are laid out and painted. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 40px;
+}
+
+.hit .tile {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.hit .name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hit .sub {
+  flex: 1 1000 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hit .state {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.hit.needs .state {
+  color: var(--warn);
+}
+
+.hit.working .state {
+  color: var(--working);
+}
+
+.hit.done .state {
+  color: var(--done);
+}
+
+.hit kbd {
+  flex: none;
+  width: 34px;
+  text-align: right;
+}
+
+.hit[aria-selected="true"] {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.hit[aria-selected="true"] :is(.sub, .state, kbd) {
+  color: var(--on-primary);
+}
+
+.picker .hint {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+  margin-top: 6px;
+  padding: 10px 14px 4px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* In a short window the rows matter more. */
+@media (height < 420px) {
+  .picker .hint {
+    display: none;
+  }
 }

@@ -1,11 +1,12 @@
 // The list along the top or bottom: the host, as many of its sessions as fit on
 // one line, and for the rest their number and what they need.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { shown, ui } from "../commands.ts";
+import { commands, shown, ui } from "../commands.ts";
 import type { Link } from "../link/link.ts";
 import { prefs } from "../list.ts";
 import type { State } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
+import { Eye, Find } from "./Activity.tsx";
 import { Icon } from "./icons.tsx";
 import { Row, useRepeats, useStates, useTree, useViews } from "./rows.tsx";
 
@@ -13,7 +14,7 @@ import { Row, useRepeats, useStates, useTree, useViews } from "./rows.tsx";
 const LINE = 30;
 const COUNTED: [State, string, string][] = [["needs", "needs you", "need you"], ["working", "working", "working"], ["done", "done", "done"]];
 
-export function SessionBar({ link, workspace, over }: { link: Link; workspace: Workspace; over: boolean }) {
+export function SessionBar({ link, workspace, over, needs }: { link: Link; workspace: Workspace; over: boolean; needs: number }) {
   const { model } = workspace;
   const host = link.host.value;
   const lost = link.state.value !== "online";
@@ -121,8 +122,18 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
         const label = `${count} ${count === 1 ? one : more}`;
         return count ? <span key={state} class={`count ${state}`} role="img" aria-label={label} title={label}>{count}</span> : null;
       })}
-      {hidden.length > 0 && <span class="more">{`+${hidden.length}`}</span>}
+      {hidden.length > 0 && (
+        <button
+          class="more"
+          aria-label={`${hidden.length} more, ${commands.pickSession.label.toLowerCase()}`}
+          title={`${commands.pickSession.label} (${shown("pickSession")})`}
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={() => commands.pickSession.run()}
+        >{`+${hidden.length}`}</button>
+      )}
       <span class="fill" />
+      <Eye needs={needs} />
+      <Find />
       <button class="icon" aria-label="New session" title={`New session (${shown("newSession")})`} disabled={lost} onClick={() => void workspace.create()}>
         <Icon name="plus" />
       </button>

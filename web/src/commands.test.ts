@@ -66,17 +66,34 @@ it("reads the keys after the prefix by event.key, as tmux does", () => {
   const tmux: Record<string, CommandId> = {
     "%": "splitRight", '"': "splitDown", o: "nextPane", ";": "lastPane", x: "closePane", z: "zoom", "{": "swapPrev", "}": "swapNext",
     "!": "toTab", c: "newTab", n: "nextTab", p: "prevTab", l: "lastTab", ",": "renameTab", "&": "closeTab", "(": "prevSession",
-    ")": "nextSession", L: "lastSession", $: "renameSession", d: "takeOut", "]": "paste", "?": "keys", ">": "menu", 0: "tab0", 9: "tab9",
+    ")": "nextSession", L: "lastSession", $: "renameSession", d: "takeOut", s: "pickSession", w: "picker", "]": "paste", "?": "keys", ">": "menu", 0: "tab0", 9: "tab9",
   };
   for (const [k, id] of Object.entries(tmux)) expect([k, after(k, { shiftKey: true })]).toEqual([k, id]);
   expect([after("ArrowLeft"), after("ArrowUp", { ctrlKey: true }), after("ArrowDown", { altKey: true })]).toEqual(["left", "resizeUp", "resizeDownMore"]);
   // Not yet offered, and what is no key of tmux's.
-  for (const k of ["s", "w", "[", "PageUp", "q", "Escape", "Enter"]) expect(after(k)).toBeUndefined();
+  for (const k of ["[", "PageUp", "q", "Escape", "Enter"]) expect(after(k)).toBeUndefined();
   expect([after("x", { ctrlKey: true }), after("x", { metaKey: true }), after("x", { altKey: true }), after("ArrowLeft", { shiftKey: true })]).toEqual([
     undefined, undefined, undefined, undefined,
   ]);
+  // tmux's M-n, and a Mac's Option, which makes another character of the N.
+  expect([after("n", { altKey: true }), after("˜", { altKey: true, code: "KeyN" }, true), after("Dead", { altKey: true, code: "KeyN" }, true)]).toEqual([
+    "nextNeeds", "nextNeeds", "nextNeeds",
+  ]);
+  expect([after("n"), after("n", { altKey: true, ctrlKey: true }), after("~", { altKey: true, code: "KeyN" })]).toEqual(["nextTab", "nextTab", "nextNeeds"]);
   // AltGr, and a Mac's Option, make characters of their own.
   expect([after("{", { ctrlKey: true, altKey: true }), after("{", { altKey: true }, true)]).toEqual(["swapPrev", "swapPrev"]);
   // On a German layout `%` is Shift+5 and `"` Shift+2.
   expect([after("%", { code: "Digit5", shiftKey: true }), after('"', { code: "Digit2", shiftKey: true })]).toEqual(["splitRight", "splitDown"]);
+});
+
+it("finds with the prefix's keys and Shift+Alt everywhere, and with ⌘ on a Mac, taking no Ctrl chord from a program", () => {
+  const press = (code: string, more: KeyboardEventInit, mac: boolean) => shortcut(key({ code, ...more }), mac);
+  const both = { shiftKey: true, altKey: true };
+  for (const mac of [false, true]) {
+    expect(["KeyK", "KeyF", "KeyA", "KeyU"].map((code) => press(code, both, mac))).toEqual(["picker", "filter", "activity", "nextNeeds"]);
+    expect(["KeyK", "KeyF", "Period", "KeyN", "KeyP"].map((code) => press(code, { ctrlKey: true }, mac))).toEqual(Array(5).fill(undefined));
+  }
+  expect([press("KeyK", { metaKey: true }, true), press("Period", { metaKey: true }, true)]).toEqual(["picker", "activity"]);
+  expect([press("KeyF", { metaKey: true, altKey: true }, true), press("KeyN", { metaKey: true, altKey: true }, true)]).toEqual(["filter", "nextNeeds"]);
+  expect(press("KeyK", { metaKey: true }, false)).toBeUndefined();
 });

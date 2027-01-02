@@ -123,13 +123,14 @@ function mostUrgent(
   seen: (pane: number) => Look | undefined,
   home: string,
   focused?: number,
+  of = paneView,
 ): Shown {
   let shown: Shown;
   let highest = -1;
   for (const id of ids) {
     const info = pane(id);
     if (!info) continue;
-    const view = paneView(info, seen(id), home);
+    const view = of(info, seen(id), home);
     // A password prompt is above all else that needs a person.
     const urgency = info.asksSecret ? PASSWORD : URGENCY[view.state];
     if (urgency > highest || (urgency === highest && id === focused)) {
@@ -140,16 +141,20 @@ function mostUrgent(
   return shown && { ...shown, words: SESSION_WORDS[shown.state] };
 }
 
-/** The session's most urgent pane, under its typed name if it has one. */
+/**
+ * The session's most urgent pane, under its typed name if it has one. `of`: for
+ * one that has the panes' views already.
+ */
 export function sessionView(
   session: Session,
   pane: (id: number) => PaneInfo | undefined,
   seen: (pane: number) => Look | undefined,
   home: string,
   focused?: number,
+  of = paneView,
 ): Shown {
   const ids = session.tabs.flatMap((tab) => panesOf(tab.root));
-  const shown = mostUrgent(ids, pane, seen, home, focused);
+  const shown = mostUrgent(ids, pane, seen, home, focused, of);
   return shown && { ...shown, name: session.name || shown.name };
 }
 
@@ -160,8 +165,9 @@ export function tabView(
   seen: (pane: number) => Look | undefined,
   home: string,
   focused?: number,
+  of = paneView,
 ): Shown {
-  const shown = mostUrgent(panesOf(tab.root), pane, seen, home, focused);
+  const shown = mostUrgent(panesOf(tab.root), pane, seen, home, focused, of);
   return shown && { ...shown, name: tab.name || shown.name };
 }
 
@@ -203,17 +209,34 @@ export class Ages {
   /** The local time the timer is set for. */
   private due = Infinity;
 
+  private readonly listening = new AbortController();
+
   constructor(private readonly clock: () => number) {
-    document.addEventListener("visibilitychange", () => {
-      this.stop();
-      // Read again, which sets the timer again.
-      if (!document.hidden) this.turn.value++;
-    });
-    addEventListener("focus", () => {
-      if (Date.now() < this.due) return;
-      this.stop();
-      this.turn.value++;
-    });
+    const { signal } = this.listening;
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        this.stop();
+        // Read again, which sets the timer again.
+        if (!document.hidden) this.turn.value++;
+      },
+      { signal },
+    );
+    addEventListener(
+      "focus",
+      () => {
+        if (Date.now() < this.due) return;
+        this.stop();
+        this.turn.value++;
+      },
+      { signal },
+    );
+  }
+
+  /** For one that is let go: no timer stays. */
+  dispose(): void {
+    this.listening.abort();
+    this.stop();
   }
 
   /** The age of a time of the host's. */

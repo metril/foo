@@ -550,7 +550,7 @@ it("sends one Ctrl+B for the prefix twice, and nothing for one ended by Escape o
   expect(inputs(server)).toEqual(["\u0002"]);
   expect(press("%")).toBe(false);
 
-  for (const key of ["Escape", "q", "s", "["]) {
+  for (const key of ["Escape", "q", "["]) {
     expect([after(key), mode()]).toEqual([true, ""]);
     expect(press("%")).toBe(false);
   }

@@ -4,6 +4,7 @@ import { type Signal, signal } from "@preact/signals";
 import type { Node, Session, Tab } from "./gen/foo_pb.ts";
 import { peek, prefs, setPrefs } from "./list.ts";
 import { isShell } from "./model/programs.ts";
+import { nextNeeding } from "./model/rank.ts";
 import { panesOf, sessionView } from "./model/status.ts";
 import { beside, border, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
 import type { Workspace } from "./workspace.ts";
@@ -40,9 +41,10 @@ export type CommandId =
   | "newSession" | "endSession" | "renameSession" | "prevSession" | "nextSession" | "lastSession" | "takeOut" | "toList" | "toggleList" | SessionKey
   | "newTab" | "closeTab" | "renameTab" | "nextTab" | "prevTab" | "lastTab" | TabKey
   | "splitRight" | "splitDown" | "closePane" | "zoom" | "movePane" | "toTab" | "toSession" | "swapPrev" | "swapNext"
-  | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys";
+  | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys"
+  | "picker" | "pickSession" | "filter" | "activity" | "nextNeeds";
 
-export type Group = "Sessions" | "Tabs" | "Panes" | "Move" | "Resize" | "Other";
+export type Group = "Find" | "Sessions" | "Tabs" | "Panes" | "Move" | "Resize" | "Other";
 
 export interface Command {
   id: CommandId;
@@ -75,6 +77,12 @@ export interface Drag {
 /** `list`: in its row of the list. `back`: the keyboard came from there. */
 export type Renaming = ({ session: number } | { tab: number }) & { list?: boolean; back?: boolean };
 
+/** Where the keyboard was: an element, and of a row of the list its key, as the row may be drawn anew. */
+export interface Where {
+  element: HTMLElement | null;
+  row?: string;
+}
+
 /** What the page shows for its commands. */
 export interface Ui {
   /** The prefix waits for its key. */
@@ -84,7 +92,16 @@ export interface Ui {
   /** A gap being dragged: what puts it back. */
   resizing: Signal<(() => void) | undefined>;
   menu: Signal<{ pane: number; x: number; y: number } | undefined>;
-  dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean; why: string } | undefined>;
+  dialog: Signal<
+    | { kind: "keys" }
+    | { kind: "picker"; sessions: boolean }
+    | { kind: "end"; session: number; name: string; several: boolean; why: string }
+    | undefined
+  >;
+  /** The list's filter, and what had the keyboard before it. */
+  filter: Signal<{ query: string; from: Where } | undefined>;
+  /** Activity is open: what had the keyboard before it. */
+  activity: Signal<{ from: Where } | undefined>;
   renaming: Signal<Renaming | undefined>;
   /** Said in a pane's header. */
   said: Signal<{ pane: number; text: string } | undefined>;
@@ -99,6 +116,8 @@ const state = (): Ui => ({
   resizing: signal(),
   menu: signal(),
   dialog: signal(),
+  filter: signal(),
+  activity: signal(),
   renaming: signal(),
   said: signal(),
   panes: new Map(),
@@ -191,6 +210,56 @@ export function giveBack(to: HTMLElement | null | undefined): void {
   peek.value = false;
   toFocused();
 }
+
+const whereNow = (): Where => {
+  const element = document.activeElement as HTMLElement | null;
+  return { element, row: element?.closest<HTMLElement>(".sidebar [data-key]")?.dataset.key };
+};
+
+/** Back to where it was, once what took the keyboard is gone from the page. */
+function returnTo({ element, row }: Where): void {
+  queueMicrotask(() => giveBack(row ? document.querySelector<HTMLElement>(`.sidebar [data-key="${row}"]`) : element));
+}
+
+/** `back`: the keyboard, if it is in the filter or on a row, returns to where it was. */
+export function closeFilter(back: boolean): void {
+  const open = ui.filter.peek();
+  if (!open) return;
+  const had = !!document.activeElement?.closest(".sidebar");
+  ui.filter.value = undefined;
+  if (back && had) returnTo(open.from);
+}
+
+export function closeActivity(back: boolean): void {
+  const open = ui.activity.peek();
+  if (!open) return;
+  const had = !!document.activeElement?.closest(".activity");
+  ui.activity.value = undefined;
+  if (back && had) returnTo(open.from);
+}
+
+const onSide = () => prefs.peek().side === "left" || prefs.peek().side === "right";
+
+function openFilter(): void {
+  // Activity's own, on a bar.
+  if (ui.activity.peek() && !onSide()) return void document.querySelector<HTMLElement>(".activity input")?.focus();
+  const from = whereNow();
+  closeActivity(false);
+  if (prefs.peek().hidden) peek.value = true;
+  if (ui.filter.peek()) document.querySelector<HTMLElement>(".filter input")?.focus();
+  else ui.filter.value = { query: "", from };
+}
+
+function toggleActivity(): void {
+  if (ui.activity.peek()) return closeActivity(true);
+  const from = whereNow();
+  closeFilter(false);
+  // On a side it is shown where the list is.
+  if (onSide() && prefs.peek().hidden) peek.value = true;
+  ui.activity.value = { from };
+}
+
+const needy = () => nextNeeding(workspace.model, (pane) => workspace.seen.at(pane), focused());
 
 /**
  * One of the prefix's keys while `row` of the list has the keyboard: a session,
@@ -311,7 +380,27 @@ const lastSession = () => workspace.arrangement.order.value.find((id) => id !== 
 const split = (label: string, down: boolean, keys: Shortcut[]) =>
   pane(label, "Panes", keys, (id) => layouts() && here(id), (id) => void workspace.split(id, down));
 
+const pick = (label: string, sessions: boolean, keys: Shortcut[]): Def => ({
+  label, group: "Find", keys, enabled: () => true, run: () => void (ui.dialog.value = { kind: "picker", sessions }),
+});
+
 const DEFS: Record<CommandId, Def> = {
+  picker: pick("Go to a session or pane", false, [after("w"), everywhere("KeyK"), { code: "KeyK", meta: true, mac: true }]),
+  pickSession: pick("Go to a session", true, [after("s")]),
+  activity: {
+    label: "Activity", group: "Find", keys: [everywhere("KeyA"), { code: "Period", meta: true, mac: true }],
+    enabled: () => true, run: toggleActivity,
+  },
+  nextNeeds: {
+    label: "Next pane that needs you", group: "Find",
+    keys: [after("n", { alt: true }), everywhere("KeyU"), { code: "KeyN", meta: true, alt: true, mac: true }],
+    enabled: () => !!needy(),
+    run: () => workspace.arrangement.show(needy()!),
+  },
+  filter: {
+    label: "Filter the list", group: "Find", keys: [everywhere("KeyF"), { code: "KeyF", meta: true, alt: true, mac: true }],
+    enabled: () => onSide() || !!ui.activity.peek(), run: openFilter,
+  },
   newSession: {
     label: "New session", group: "Sessions", keys: [everywhere("KeyN"), ...installed(chord("KeyN"))],
     enabled: () => true, run: () => void workspace.create(),
@@ -339,7 +428,9 @@ const DEFS: Record<CommandId, Def> = {
     enabled: () => true,
     run: () => {
       if (document.activeElement?.closest(".sidebar")) return toFocused();
-      const stop = document.querySelector<HTMLElement>('.sidebar [role="treeitem"][tabindex="0"]');
+      const stop =
+        document.querySelector<HTMLElement>('.sidebar [role="treeitem"][tabindex="0"], .sidebar .act[tabindex="0"]') ??
+        document.querySelector<HTMLElement>(".sidebar .activity");
       // Hidden, it is shown for as long as the keyboard is in it.
       if (stop) stop.focus();
       else peek.value = true;
@@ -471,8 +562,8 @@ async function paste(pane: number): Promise<void> {
 const all = Object.values(commands);
 /** A window of its own, with none of the browser's tabs around it. */
 const OWN_WINDOW = ["standalone", "minimal-ui", "window-controls-overlay"].map((mode) => `(display-mode: ${mode})`).join(", ");
-const ours = (key: Shortcut, isMac: boolean) =>
-  (key.mac === undefined || key.mac === isMac) && (!key.app || !!globalThis.matchMedia?.(OWN_WINDOW).matches);
+export const inOwnWindow = () => !!globalThis.matchMedia?.(OWN_WINDOW).matches;
+const ours = (key: Shortcut, isMac: boolean) => (key.mac === undefined || key.mac === isMac) && (!key.app || inOwnWindow());
 
 /** The command of a chord. */
 export function shortcut(event: KeyboardEvent, isMac: boolean): CommandId | undefined {
@@ -487,20 +578,26 @@ export function shortcut(event: KeyboardEvent, isMac: boolean): CommandId | unde
 
 /** The command of the key after the prefix. */
 export function afterPrefix(
-  { key, ctrlKey, altKey, shiftKey, metaKey }: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
+  { key, code, ctrlKey, altKey, shiftKey, metaKey }: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey"> & { code?: string },
   isMac: boolean,
 ): CommandId | undefined {
   if (metaKey) return;
   const arrow = key.startsWith("Arrow");
   if (arrow && shiftKey) return;
+  if (!arrow && altKey && !ctrlKey) {
+    // A Mac's Option makes another character of the letter, so its key says which.
+    const letter = /^Key([A-Z])$/.exec(code ?? "")?.[1]?.toLowerCase();
+    const held = all.find((command) => command.keys.some((k) => k.prefix && k.alt && (k.key === key || k.key === letter)));
+    if (held) return held.id;
+  }
   // AltGr is Ctrl and Alt on some systems, and a Mac's Option is Alt.
   if (!arrow && ((ctrlKey && !altKey) || (!isMac && altKey && !ctrlKey))) return;
   return all.find((command) =>
-    command.keys.some((k) => k.prefix && k.key === key && (!arrow || (!!k.ctrl === ctrlKey && !!k.alt === altKey))),
+    command.keys.some((k) => k.prefix && k.key === key && (arrow ? !!k.ctrl === ctrlKey && !!k.alt === altKey : !k.alt)),
   )?.id;
 }
 
-const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Slash: "/" };
+const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Slash: "/", Period: "." };
 
 function written(k: Shortcut, isMac: boolean): string {
   const name = k.prefix ? (NAMES[k.key!] ?? k.key!) : (NAMES[k.code!] ?? k.code!.replace(/^(Key|Digit)/, ""));

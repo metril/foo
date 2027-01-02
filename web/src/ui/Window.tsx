@@ -1,15 +1,18 @@
 // The page once logged in: the sessions, and the shown ones' panes.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { bind, type Command, commands, type CommandId, giveBack, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
+import { bind, closeActivity, closeFilter, type Command, commands, type CommandId, giveBack, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
 import { install } from "../keys.ts";
 import type { Link } from "../link/link.ts";
 import { loadPrefs, peek, prefs } from "../list.ts";
+import { needing } from "../model/rank.ts";
 import { sessionView, steady } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
+import { Activity } from "./Activity.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import type { Terminals } from "./PaneCard.tsx";
 import { EndDialog } from "./EndDialog.tsx";
 import { Panes } from "./Panes.tsx";
+import { Picker } from "./Picker.tsx";
 import { SessionBar } from "./SessionBar.tsx";
 import { SessionList } from "./SessionList.tsx";
 
@@ -26,7 +29,8 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
     () => steady(() => session && sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), home, focused)),
     [session, home, focused],
   ).value;
-  const title = view && host ? `${view.name} · ${host.name}` : "Foo";
+  const needs = useMemo(() => needing(model, (pane) => seen.at(pane)), []).value;
+  const title = (needs ? "● " : "") + (view && host ? `${view.name} · ${host.name}` : "Foo");
 
   useLayoutEffect(() => {
     document.title = title;
@@ -36,6 +40,7 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
     const stop = install(workspace);
     return () => {
       stop();
+      ui.filter.value = ui.activity.value = undefined;
       document.title = "Foo";
     };
   }, []);
@@ -52,7 +57,14 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   // An empty window always has the list: there is nothing else.
   const listed = !hidden || none;
   const over = !listed && (peek.value || (!!renaming && ("session" in renaming || !!renaming.list)));
-  const List = side === "left" || side === "right" ? SessionList : SessionBar;
+  const onSide = side === "left" || side === "right";
+  const List = onSide ? SessionList : SessionBar;
+  // What is in the list goes with it: a filter to a bar, and both with a hidden list.
+  const seenList = listed || over;
+  useLayoutEffect(() => {
+    if (!onSide || !seenList) closeFilter(false);
+    if (onSide && !seenList) closeActivity(false);
+  }, [onSide, seenList]);
 
   // A name being typed for what another client has ended goes with it, and a
   // list that was shown for it.
@@ -78,7 +90,7 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
 
   return (
     <div class={`window ${side}`}>
-      {(listed || over) && <List link={link} workspace={workspace} over={over} />}
+      {seenList && <List link={link} workspace={workspace} over={over} needs={needs} />}
       <main>
         {link.outdated.value && (
           <p class="card error" role="alert">
@@ -88,8 +100,10 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
         )}
         <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
+      {!onSide && ui.activity.value && <Activity workspace={workspace} host={host?.name ?? ""} panel={side as "top" | "bottom"} />}
       <PaneMenu />
       <EndDialog workspace={workspace} />
+      <Picker workspace={workspace} host={host?.name ?? ""} />
       {ui.dialog.value?.kind === "keys" && <Keys workspace={workspace} />}
     </div>
   );
@@ -121,6 +135,7 @@ function PaneMenu() {
     ...group("Go to pane", ...of("Move")),
     ...group("Tabs", ...of("Tabs")),
     ...group("Sessions", ...of("Sessions")),
+    ...group("Find", ...of("Find")),
     ...list("toggleList", "keys"),
   ];
   const close = () => {
@@ -131,7 +146,7 @@ function PaneMenu() {
   return <Menu key={`${pane}.${x}.${y}`} x={x} y={y} items={items} close={close} />;
 }
 
-const GROUPS: Group[] = ["Panes", "Move", "Resize", "Tabs", "Sessions", "Other"];
+const GROUPS: Group[] = ["Find", "Panes", "Move", "Resize", "Tabs", "Sessions", "Other"];
 
 /** What can be pressed, made from the commands, with this platform's keys. */
 function Keys({ workspace }: { workspace: Workspace }) {
@@ -149,12 +164,14 @@ function Keys({ workspace }: { workspace: Workspace }) {
   const prefix = mac ? "⌃B" : "Ctrl+B";
   // A host that keeps no layout has only its sessions to go between.
   const arranges = !!workspace.model.layouts.value;
-  const works = (c: Command) => arranges || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession");
+  const works = (c: Command) =>
+    arranges || c.group === "Find" || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession");
   const rows = (group: Group) => {
     const listed = Object.values(commands)
       .filter((c) => c.group === group && (c.keys.length || c.id === "movePane") && !/^(tab|session)\d/.test(c.id) && works(c))
       // It has no key: it is in the pane's menu.
       .map((c): [string, string[]] => [c.label, c.id === "movePane" ? [`${keysOf("menu")[0]}, Arrange`] : keysOf(c.id)]);
+    if (group === "Find") listed.push(["Filter, in the list", ["/"]]);
     // Ten rows would say no more than one.
     if (group === "Sessions") listed.push(["Session by number", [`${shown("session1")} … ${shown("session9")}`]]);
     if (group === "Tabs" && arranges) listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);

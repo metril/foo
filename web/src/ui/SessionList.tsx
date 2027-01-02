@@ -1,12 +1,16 @@
 // The list on the left or right: the host's block, then a row for each of its
 // sessions, and below the shown one its tabs and panes.
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef } from "preact/hooks";
+import { untracked } from "@preact/signals";
+import { useEffect, useMemo, useRef } from "preact/hooks";
 import { shown, ui } from "../commands.ts";
 import type { Link } from "../link/link.ts";
 import { prefs, setPrefs, WIDTH, widthWithin } from "../list.ts";
+import { hits, keyOf } from "../model/rank.ts";
 import { panesOf } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
+import { Activity, Eye, Find } from "./Activity.tsx";
+import { Filter } from "./Filter.tsx";
 import { Icon } from "./icons.tsx";
 import { Row, type Keyed, useRepeats, useStates, useTree, useViews } from "./rows.tsx";
 
@@ -15,7 +19,7 @@ const MANY = 6;
 /** This long after the last arrow key, the width is taken to be chosen. */
 const SETTLED_MS = 200;
 
-export function SessionList({ link, workspace, over }: { link: Link; workspace: Workspace; over: boolean }) {
+export function SessionList({ link, workspace, over, needs }: { link: Link; workspace: Workspace; over: boolean; needs: number }) {
   const { model } = workspace;
   const host = link.host.value;
   const lost = link.state.value !== "online";
@@ -30,6 +34,20 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   const states = useStates(many || folded ? each : [], [sessions, model.home.value, current === undefined ? 0 : focused, many || folded]);
   const renaming = ui.renaming.value;
   const drag = ui.drag.value;
+  const query = ui.filter.value?.query.trim() ?? "";
+  // Found as the words or the rows change: a state that changes moves nothing.
+  const matched = useMemo(
+    () =>
+      query
+        ? untracked(() => new Set(hits(model, query, [], { host: host?.name ?? "", seen: (pane) => workspace.seen.at(pane) }).map(keyOf)))
+        : undefined,
+    [query, sessions],
+  );
+  /** Whether the words found this session, or something in it. */
+  const holds = (i: number) => {
+    const { session, tabs } = sessions[i]!;
+    return matched!.has(`s${session}`) || tabs.some((t) => matched!.has(`t${t.tab}`) || panesOf(t.root).some((p) => matched!.has(`p${p}`)));
+  };
 
   const named = (id: number) => renaming && "session" in renaming && renaming.session === id;
   /** Shown whatever is folded: where the keyboard or a name is. */
@@ -44,11 +62,13 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   // One row in place of one would say less. Whether there is one takes no
   // account of the shown session or the keyboard, which a press changes.
   const folds = calm.length > 1 ? calm.filter((i) => !shownNow(sessions[i]!.session) && !kept(i)) : [];
-  const visible = sessions.map((_, i) => (folded ? states[i] === "needs" || kept(i) : idle || !folds.includes(i)));
+  const visible = sessions.map((_, i) =>
+    matched ? holds(i) : folded ? states[i] === "needs" || kept(i) : idle || !folds.includes(i),
+  );
 
   const keys = sessions.flatMap((s, i) => (visible[i] ? [`s${s.session}`] : []));
   /** The one row that takes the Tab key. */
-  const stop = at ?? (keys.includes(`s${current}`) ? `s${current}` : "host");
+  const stop = (matched && at && !keys.includes(at) ? undefined : at) ?? (keys.includes(`s${current}`) ? `s${current}` : "host");
   const common = (key: string) => ({
     workspace,
     of: key,
@@ -60,11 +80,14 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   /** A session with more than one pane shows them while it is the shown one. */
   const inside = (i: number) => {
     const { session, tabs } = sessions[i]!;
+    // What the filter found in it is unfolded, shown or not.
+    if (matched) return tabs.some((t) => matched.has(`t${t.tab}`) || panesOf(t.root).some((p) => matched.has(`p${p}`)));
     return shownNow(session) && (tabs.length > 1 || panesOf(tabs[0]?.root).length > 1);
   };
+  const folding = (i: number) => !matched && shut.has(sessions[i]!.session);
   // A tab's only pane has no row: it would say the tab's name again.
   const paneRows = (i: number) =>
-    !inside(i) || shut.has(sessions[i]!.session)
+    !inside(i) || folding(i)
       ? []
       : sessions[i]!.tabs.flatMap((tab) => {
           const panes = panesOf(tab.root);
@@ -78,7 +101,7 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
     const id = session.session;
     const panes = session.tabs.map((tab) => panesOf(tab.root));
     const several = session.tabs.length > 1;
-    const open = inside(i) && !shut.has(id);
+    const open = inside(i) && !folding(i);
     list.push(
       <Row
         key={`s${id}`}
@@ -96,13 +119,15 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
     );
     if (!open) return;
     session.tabs.forEach((tab, t) => {
+      const found = (pane: number) => !matched || matched.has(`p${pane}`);
+      if (matched && !matched.has(`t${tab.tab}`) && !panes[t]!.some((p) => matched.has(`p${p}`))) return;
       if (several) {
         const key = `t${tab.tab}`;
         const naming = !!renaming && "tab" in renaming && !!renaming.list && renaming.tab === tab.tab;
         list.push(<Row key={key} {...common(key)} kind="tab" id={tab.tab} view={views.tab(tab)} level={3} renaming={naming} />);
       }
       if (panes[t]!.length < 2) return;
-      for (const pane of panes[t]!) {
+      for (const pane of panes[t]!.filter(found)) {
         list.push(<Row key={`p${pane}`} {...common(`p${pane}`)} kind="pane" id={pane} view={views.pane(pane)} level={several ? 4 : 3} same={same.has(`p${pane}`)} />);
       }
     });
@@ -110,7 +135,7 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
 
   // At the end, whatever is shown or has the keyboard: a row that moved as
   // another was pressed would not be clicked.
-  if (folds.length) {
+  if (folds.length && !matched) {
     list.push(
       <button class="row fold" role="treeitem" key="idle" data-key="idle" aria-level={2} aria-expanded={idle} tabIndex={stop === "idle" ? 0 : -1}>
         <Icon name={idle ? "chevronDown" : "chevronRight"} />
@@ -163,26 +188,35 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
       {...handlers}
     >
       <div class="tools">
+        <Eye needs={needs} />
+        <Find />
         <button class="icon" aria-label="New session" title={`New session (${shown("newSession")})`} disabled={lost} onClick={() => void workspace.create()}>
           <Icon name="plus" />
         </button>
       </div>
-      <div class="rows" role="tree" aria-label="Sessions">
-        <div class="host" role="treeitem" data-key="host" aria-level={1} aria-expanded={!folded} tabIndex={stop === "host" ? 0 : -1}>
-          <span class="tile">
-            <Icon name="server" />
-          </span>
-          <div>
-            <h1 dir="auto" title={host?.name}>{host?.name}</h1>
-            {!lost && link.error.value ? (
-              <p class="error" role="alert" title={link.error.value}>{link.error.value}</p>
-            ) : (
-              <p>{lost ? "Reconnecting…" : "Foo server"}</p>
-            )}
+      {ui.activity.value ? (
+        <Activity workspace={workspace} host={host?.name ?? ""} />
+      ) : (
+        <>
+          <div class="rows" role="tree" aria-label="Sessions">
+            <div class="host" role="treeitem" data-key="host" aria-level={1} aria-expanded={!folded} tabIndex={stop === "host" ? 0 : -1}>
+              <span class="tile">
+                <Icon name="server" />
+              </span>
+              <div>
+                <h1 dir="auto" title={host?.name}>{host?.name}</h1>
+                {!lost && link.error.value ? (
+                  <p class="error" role="alert" title={link.error.value}>{link.error.value}</p>
+                ) : (
+                  <p>{lost ? "Reconnecting…" : "Foo server"}</p>
+                )}
+              </div>
+            </div>
+            {list}
           </div>
-        </div>
-        {list}
-      </div>
+          <Filter />
+        </>
+      )}
       <div
         class="sizer"
         role="separator"

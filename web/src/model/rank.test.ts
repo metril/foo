@@ -1,0 +1,83 @@
+import { create } from "@bufbuild/protobuf";
+import { expect, it } from "vitest";
+import { ListReplySchema, type PaneInfo } from "../gen/foo_pb.ts";
+import { HostModel } from "./host.ts";
+import { hits, keyOf, matches, needing, nextNeeding } from "./rank.ts";
+
+const leaf = (id: number) => ({ weight: 1, kind: { case: "pane" as const, value: id } });
+const across = (ids: number[]) =>
+  ids.length === 1 ? leaf(ids[0]!) : { weight: 1, kind: { case: "split" as const, value: { split: 900 + ids[0]!, children: ids.map(leaf) } } };
+
+interface Told {
+  program?: string;
+  cwd?: string;
+  rang?: boolean;
+  secret?: boolean;
+}
+
+/** Each session is its tabs, each tab its panes; it takes its first pane's number. */
+function host(sessions: number[][][], names: Record<number, string> = {}, told: Record<number, Told> = {}) {
+  const model = new HostModel(() => "h");
+  const panes = sessions.flat(2).map((pane) => {
+    const { program = "bash", cwd = "/home/ann", rang, secret } = told[pane] ?? {};
+    return { pane, name: "shell", title: "", cwd, asksSecret: !!secret, status: { program, ...(rang && { attention: { atMs: 5n } }) } } as unknown as PaneInfo;
+  });
+  const list = sessions.map((tabs) => ({ session: tabs[0]![0]!, name: names[tabs[0]![0]!] ?? "", tabs: tabs.map((p) => ({ tab: p[0]!, root: across(p) })) }));
+  model.listed(create(ListReplySchema, { panes, sessions: list }), "i", 3, "/home/ann");
+  return model;
+}
+
+const view = { host: "atlas", seen: () => undefined };
+const found = (model: HostModel, query = "", recent: number[] = [], sessions = false) =>
+  hits(model, query, recent, { ...view, sessions }).map(keyOf);
+
+it("matches every word, whatever its case and accents", () => {
+  expect(matches("REPORT  cafe", "Café quarterly report")).toBe(true);
+  expect(matches("Café", "cafe")).toBe(true);
+  expect(matches("report monday", "report")).toBe(false);
+  expect(matches("  ", "anything")).toBe(true);
+});
+
+it("lists what needs you first, a password above all, then the latest used, and the current pane last", () => {
+  const model = host([[[1]], [[2]], [[3]], [[4]], [[5]]], {}, { 4: { rang: true }, 5: { secret: true } });
+  expect(found(model, "", [1, 3])).toEqual(["s5", "s4", "s3", "s2", "s1"]);
+  // The current one is last although it asks.
+  expect(found(model, "", [4, 2])).toEqual(["s5", "s2", "s1", "s3", "s4"]);
+});
+
+it("lists a session's tabs and panes under it, the current one at the end", () => {
+  const model = host([[[1, 2], [3]], [[4, 5]], [[6]]]);
+  expect(found(model, "", [1])).toEqual(["s4", "p4", "p5", "s6", "s1", "t3", "t1", "p2", "p1"]);
+  expect(found(model, "", [1], true)).toEqual(["s4", "s6", "s1"]);
+});
+
+it("finds by name, host, folder and state", () => {
+  const model = host([[[1]], [[2, 3]]], { 1: "Orders", 2: "Deploy" }, { 1: { cwd: "/home/ann/work/api" }, 3: { program: "htop", rang: true } });
+  expect(found(model, "orders")).toEqual(["s1"]);
+  expect(found(model, "work/api")).toEqual(["s1"]);
+  expect(found(model, "needs you")).toEqual(["s2", "p3"]);
+  expect(found(model, "deploy htop")).toEqual(["p3"]);
+  expect(found(model, "atlas").length).toBe(4);
+  expect(found(model, "zebra")).toEqual([]);
+});
+
+it("counts the sessions that need you and walks their panes in the list's order, round", () => {
+  const model = host([[[1]], [[2, 3]], [[4]]], {}, { 1: { rang: true }, 3: { rang: true }, 2: { rang: true } });
+  expect(needing(model, view.seen).value).toBe(2);
+  const next = (from: number) => nextNeeding(model, view.seen, from)?.pane;
+  expect([next(0), next(1), next(2), next(3), next(4)]).toEqual([1, 2, 3, 1, 1]);
+  expect(nextNeeding(host([[[1]]]), view.seen, 1)).toBeUndefined();
+});
+
+it("ranks and matches 500 panes in under 2 ms", () => {
+  const model = host(Array.from({ length: 125 }, (_, i) => [[i * 4 + 1, i * 4 + 2], [i * 4 + 3, i * 4 + 4]]));
+  const recent = [7, 300, 12];
+  expect(found(model, "atlas", recent).length).toBe(875);
+  // The best of several: a busy machine slows some.
+  const times = Array.from({ length: 200 }, () => {
+    const start = performance.now();
+    hits(model, "atlas bash", recent, view);
+    return performance.now() - start;
+  });
+  expect(Math.min(...times)).toBeLessThan(2);
+});

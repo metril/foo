@@ -11,7 +11,7 @@ export const REPEAT_MS = 500;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "OS"]);
 /** Keys that go from one item to the next, and where the items are. */
 const WALKS = /^(Arrow(Up|Down|Left|Right)|Tab|PageUp|PageDown|Home|End)$/;
-const LISTS = ".sidebar, [role=menu], .tabs, dialog";
+const LISTS = ".sidebar, .activity, [role=menu], .tabs, dialog";
 const FIELD = "input, textarea";
 
 /**
@@ -168,8 +168,9 @@ export function install(workspace: Workspace): () => void {
       if (event.isComposing || event.key === "Process" || event.key === "Unidentified") return void (composing = true);
       if (event.key === "Dead") {
         tail = true;
-        // `"` on a layout that composes with it.
-        return resolve(event.shiftKey && event.code === "Quote" ? "splitDown" : undefined, event.timeStamp);
+        // `"` on a layout that composes with it, and a Mac's Option with a letter.
+        const meant = event.shiftKey && event.code === "Quote" ? "splitDown" : event.altKey ? afterPrefix(event, mac) : undefined;
+        return resolve(meant, event.timeStamp);
       }
       if (prefix) {
         end();
