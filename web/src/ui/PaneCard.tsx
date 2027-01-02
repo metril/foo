@@ -28,12 +28,14 @@ interface Props {
   workspace: Workspace;
   host: { name: string; user: string } | undefined;
   terminals: Terminals;
+  /** Said here while this pane has the focus and nothing else is to be said. */
+  note?: string;
 }
 
 const percent = (part: number) => `${part * 100}%`;
 
 /** One for each pane that has a terminal: give it the pane's number as its key. */
-export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
+export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props) {
   const { arrangement, model, streams } = workspace;
   const ref = useRef<HTMLDivElement>(null);
   const [made, setMade] = useState<{ stream: PaneStream; view: TerminalView }>();
@@ -163,7 +165,9 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
       ? PREFIX
       : said?.pane === pane
         ? said.text
-        : "";
+        : focused
+          ? (note ?? "")
+          : "";
   // Not the commands' own `enabled`, which would draw every card for any pane's change.
   const arranges = workspace.online.value && model.layouts.value;
   const button = (id: CommandId, icon: IconName, extra = "") =>
@@ -183,6 +187,8 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
         class={focused ? "pane focused" : "pane"}
         aria-label={view.name}
         data-pane={pane}
+        // For the keyboard when it must not be in the terminal.
+        tabIndex={-1}
         data-drop={over && "pane" in over && over.pane === pane ? over.edge : undefined}
         onFocusIn={() => arrangement.focus(pane, false)}
       >
@@ -213,6 +219,18 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
           )}
           {button("splitRight", "splitRight", "split")}
           {button("splitDown", "splitDown", "split")}
+          {workspace.own ? (
+            <button class="dock" title={`${commands.undock.label} (${shown("undock")})`} onClick={() => commands.undock.run(pane)}>
+              <Icon name="dock" />
+              <span>{commands.undock.label}</span>
+            </button>
+          ) : (
+            workspace.online.value && (
+              <button class="icon undock" aria-label={commands.undock.label} title={`${commands.undock.label} (${shown("undock")})`} onClick={() => commands.undock.run(pane)}>
+                <Icon name="undock" />
+              </button>
+            )
+          )}
           {button("closePane", "close")}
         </header>
         <div class={`term ${made?.stream.state.value ?? ""}`}>

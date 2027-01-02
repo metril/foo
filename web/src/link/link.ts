@@ -93,6 +93,8 @@ export class Link {
   private stream?: FooClient;
   /** A link's code or a typed password, until the host has answered it. */
   private credential?: Credential;
+  /** Called for the other pages of this browser: logged out, or in with a link or a password. */
+  tell: (what: "logout" | "login") => void = () => {};
   /** The host that answers. */
   hostId = "";
   /** The ID of the key last sent to it. */
@@ -172,7 +174,22 @@ export class Link {
     this.say({ t: "start" });
   }
 
+  /** Another page of this browser has logged in: its key is this one's too. */
+  loggedIn(): void {
+    if (this.state.value === "login") this.connect();
+  }
+
+  /** Another page of this browser has logged out, and told the host. */
+  loggedOut(): void {
+    if (this.state.value === "login" || this.state.value === "blocked") return;
+    this.drop();
+    this.credential = undefined;
+    this.busy.value = false;
+    this.toLogin("");
+  }
+
   logout(): void {
+    this.tell("logout");
     // Only a logged-in connection can be told.
     const told = this.onlineSince !== undefined && this.socket?.readyState === WebSocket.OPEN;
     if (told) this.say({ t: "logout" });
@@ -185,9 +202,13 @@ export class Link {
 
   /** Reads `#code=` and takes it out of the address at once. */
   private takeCode(): boolean {
-    const code = new URLSearchParams(location.hash.slice(1)).get("code");
+    const asked = new URLSearchParams(location.hash.slice(1));
+    const code = asked.get("code");
     if (code === null) return false;
-    history.replaceState(null, "", location.pathname + location.search);
+    // What says which pane or tab this window is for stays.
+    asked.delete("code");
+    const rest = asked.toString();
+    history.replaceState(null, "", location.pathname + location.search + (rest && `#${rest}`));
     this.credential = { code };
     return true;
   }
@@ -331,6 +352,7 @@ export class Link {
         // Kept as first saved: by the form, before this host had a name here.
         const unnamed = this.credential?.password !== undefined && !this.host.value;
         const login = remembered(this.hostId)?.login ?? loginName(unnamed ? undefined : { name, user });
+        if (this.credential) this.tell("login");
         this.credential = undefined;
         this.busy.value = false;
         this.error.value = "";

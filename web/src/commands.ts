@@ -6,7 +6,7 @@ import { peek, prefs, setPrefs } from "./list.ts";
 import { isShell } from "./model/programs.ts";
 import { nextNeeding } from "./model/rank.ts";
 import { panesOf, sessionView } from "./model/status.ts";
-import { beside, border, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
+import { beside, border, find, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
 import type { Workspace } from "./workspace.ts";
 
 export const PREFIX = "Ctrl+B";
@@ -41,7 +41,7 @@ export type CommandId =
   | "newSession" | "endSession" | "renameSession" | "prevSession" | "nextSession" | "lastSession" | "takeOut" | "toList" | "toggleList" | SessionKey
   | "newTab" | "closeTab" | "renameTab" | "nextTab" | "prevTab" | "lastTab" | TabKey
   | "splitRight" | "splitDown" | "closePane" | "zoom" | "movePane" | "toTab" | "toSession" | "swapPrev" | "swapNext"
-  | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys"
+  | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys" | "undock" | "reopen"
   | "picker" | "pickSession" | "filter" | "activity" | "nextNeeds";
 
 export type Group = "Find" | "Sessions" | "Tabs" | "Panes" | "Move" | "Resize" | "Other";
@@ -136,11 +136,11 @@ export function bind(to: Workspace, isMac = /Mac|iP(hone|ad)/.test(navigator.pla
 }
 
 /** Says it in the pane's header, for a while. */
-export function say(pane: number, text: string): void {
+export function say(pane: number, text: string, ms = SAID_MS): void {
   const { said } = ui;
   const now = { pane, text };
   said.value = now;
-  setTimeout(() => said.peek() === now && (said.value = undefined), SAID_MS);
+  setTimeout(() => said.peek() === now && (said.value = undefined), ms);
 }
 
 // What commands are about.
@@ -149,6 +149,8 @@ const focused = (pane?: number) => pane ?? workspace.arrangement.focused.value;
 const online = () => workspace.online.value;
 const layouts = () => online() && workspace.model.layouts.value;
 const known = (pane: number) => workspace.model.panes.value.has(pane);
+/** One that is there and not in another window. */
+const visible = (pane: number) => known(pane) && workspace.shows(pane);
 
 /** Where a pane is, with its tab's tree. */
 export function where(pane: number): { session: Session; tab: Tab; root: Node; panes: number[] } | undefined {
@@ -159,14 +161,16 @@ export function where(pane: number): { session: Session; tab: Tab; root: Node; p
     }
   }
 }
-const here = (pane?: number) => where(focused(pane));
+/** As `where`, with only what this page draws of the tab. */
+function here(pane?: number): ReturnType<typeof where> {
+  const id = focused(pane);
+  const at = where(id);
+  const root = at && prune(at.tab.root!, visible);
+  return at && root && visible(id) ? { ...at, root, panes: panesOf(root) } : undefined;
+}
 const current = () => {
   const entry = workspace.arrangement.current();
   return entry && workspace.model.sessions.value.find((s) => s.session === entry.session);
-};
-const tabAt = () => {
-  const tab = workspace.arrangement.current()?.tab;
-  return current()?.tabs.findIndex((t) => t.tab === tab) ?? -1;
 };
 const show = (tab: Tab | undefined) => tab && workspace.arrangement.show({ session: current()!.session, tab: tab.tab });
 const round = <T>(list: readonly T[], at: number) => list[(at + list.length) % list.length];
@@ -177,7 +181,7 @@ function onScreen(): Map<number, Rect> {
   const rects = new Map<number, Rect>();
   shown.forEach((entry, i) => {
     const tab = workspace.model.sessions.value.find((s) => s.session === entry.session)?.tabs.find((t) => t.tab === entry.tab);
-    const root = tab && prune(tab.root!, known);
+    const root = tab && prune(tab.root!, visible);
     if (root) for (const [pane, r] of layout(root).panes) rects.set(pane, { ...r, x: (i + r.x) / shown.length, w: r.w / shown.length });
   });
   return rects;
@@ -334,10 +338,16 @@ function resize(way: Way, cells: number): Def {
     const cell = down ? size.heightPx / size.rows : size.widthPx / size.cols;
     const span = at.span * (down ? area.height : area.width / arrangement.shown.peek().length);
     if (!span) return;
-    const weights = workspace.weightsOf(at.split) ?? at.children.map((c) => c.weight || 1);
-    const least = (i: number) => smallest(at.children[i]!, down, LEAF) / span;
+    // A weight for every child the host has, of which some may be in other windows.
+    const all = find(where(id)!.tab.root!, at.split);
+    const places = at.children.map((child) => all.findIndex((other) => panesOf(other).includes(panesOf(child)[0]!)));
+    const weights = workspace.weightsOf(at.split) ?? all.map((c) => c.weight || 1);
+    const sum = weights.reduce((a, b) => a + b, 0);
+    const total = places.reduce((a, place) => a + weights[place]!, 0) / sum;
+    const least = (i: number) => (smallest(at.children[i]!, down, LEAF) / span) * total;
     const sign = way === "left" || way === "up" ? -1 : 1;
-    workspace.resize(at.split, shifted(weights, at.index, (sign * cells * cell) / span, [least(at.index), least(at.index + 1)]));
+    const sides: [number, number] = [places[at.index]!, places[at.index + 1]!];
+    workspace.resize(at.split, shifted(weights, sides, ((sign * cells * cell) / span) * total, [least(at.index), least(at.index + 1)]));
   };
   const more = cells > 1;
   const keys = [after(ARROWS[way], more ? { alt: true } : { ctrl: true })];
@@ -357,7 +367,8 @@ function swapped(label: string, key: string, by: number): Def {
 
 function otherSession(label: string, key: string, by: number): Def {
   const next = () => {
-    const all = workspace.model.sessions.value;
+    // Those wholly in other windows are passed over: stepping is not choosing.
+    const all = workspace.model.sessions.value.filter((s) => s.session === current()?.session || workspace.here(s.session));
     const at = all.findIndex((s) => s.session === current()?.session);
     return all.length > 1 ? round(all, at + by) : undefined;
   };
@@ -378,11 +389,12 @@ function otherTab(label: string, key: string, tab: () => Tab | undefined): Def {
   return { label, group: "Tabs", keys: [after(key)], enabled: () => !!tab(), run: () => void show(tab()) };
 }
 const nextTab = (by: number) => () => {
-  const tabs = current()?.tabs;
-  return tabs && tabs.length > 1 ? round(tabs, tabAt() + by) : undefined;
+  const chosen = workspace.arrangement.current()?.tab;
+  const tabs = current()?.tabs.filter((t) => t.tab === chosen || !workspace.away({ tab: t.tab }));
+  return tabs && tabs.length > 1 ? round(tabs, tabs.findIndex((t) => t.tab === chosen) + by) : undefined;
 };
 
-const lastSession = () => workspace.arrangement.order.value.find((id) => id !== current()?.session);
+const lastSession = () => workspace.arrangement.order.value.find((id) => id !== current()?.session && workspace.here(id));
 
 const split = (label: string, down: boolean, keys: Shortcut[]) =>
   pane(label, "Panes", keys, (id) => layouts() && here(id), (id) => void workspace.split(id, down));
@@ -492,7 +504,7 @@ const DEFS: Record<CommandId, Def> = {
     arrangement.focus(id);
     if (arrangement.zoomed.peek()) arrangement.zoom();
     const { session, tab } = here(id)!;
-    const base = prune(tab.root!, known)!;
+    const base = prune(tab.root!, visible)!;
     ui.moving.value = { pane: id, session: session.session, tab: tab.tab, base, tree: base, moves: [] };
   }),
   toTab: pane("Move to a new tab", "Panes", [after("!")], (id) => layouts() && (here(id)?.panes.length ?? 0) > 1, (id) => {
@@ -537,12 +549,29 @@ const DEFS: Record<CommandId, Def> = {
     const box = document.querySelector(`.pane[data-pane="${id}"] header`)?.getBoundingClientRect();
     ui.menu.value = { pane: id, x: (box?.left ?? 0) + 8, y: box?.bottom ?? 0 };
   }),
+  undock: {
+    // The same button and key both ways.
+    get label() {
+      return workspace?.own ? "Dock back" : "Open in its own window";
+    },
+    group: "Panes", keys: [everywhere("KeyO"), { code: "KeyU", meta: true, alt: true, mac: true }],
+    enabled: (p) => !!workspace.own || (online() && known(focused(p))),
+    run: (p) => void (workspace.own ? workspace.own.dock() : workspace.undock({ pane: focused(p) })),
+  },
+  reopen: {
+    label: "Reopen windows", group: "Other", keys: [],
+    enabled: () => !!workspace.windows?.closed.value.length, run: () => workspace.reopen(),
+  },
   keys: { label: "Keyboard shortcuts", group: "Other", keys: [after("?")], enabled: () => true, run: () => void (ui.dialog.value = { kind: "keys" }) },
 };
 
 export const commands = Object.fromEntries(
-  Object.entries(DEFS).map(([id, def]) => [id, { id: id as CommandId, ...def }]),
+  Object.entries(DEFS).map(([id, def]) => [id, Object.assign(def, { id: id as CommandId })]),
 ) as Record<CommandId, Command>;
+
+/** What makes sense for one tab with no list: all a window of its own offers. */
+const ALONE = /^(split|resize|swap|closePane|zoom|movePane|left|right|up|down|nextPane|lastPane|paste|password|menu|keys|undock)/;
+export const offered = (id: CommandId) => !workspace?.own || ALONE.test(id);
 
 /**
  * The clipboard's text goes to the pane, if the browser gives it. With the
@@ -574,7 +603,7 @@ const ours = (key: Shortcut, isMac: boolean) => (key.mac === undefined || key.ma
 
 /** The command of a chord. */
 export function shortcut(event: KeyboardEvent, isMac: boolean): CommandId | undefined {
-  return all.find((command) =>
+  return all.find((command) => offered(command.id) &&
     command.keys.some(
       (k) =>
         !k.prefix && ours(k, isMac) && k.code === event.code && !!k.ctrl === event.ctrlKey && !!k.alt === event.altKey &&
@@ -594,12 +623,12 @@ export function afterPrefix(
   if (!arrow && altKey && !ctrlKey) {
     // A Mac's Option makes another character of the letter, so its key says which.
     const letter = /^Key([A-Z])$/.exec(code ?? "")?.[1]?.toLowerCase();
-    const held = all.find((command) => command.keys.some((k) => k.prefix && k.alt && (k.key === key || k.key === letter)));
+    const held = all.find((command) => offered(command.id) && command.keys.some((k) => k.prefix && k.alt && (k.key === key || k.key === letter)));
     if (held) return held.id;
   }
   // AltGr is Ctrl and Alt on some systems, and a Mac's Option is Alt.
   if (!arrow && ((ctrlKey && !altKey) || (!isMac && altKey && !ctrlKey))) return;
-  return all.find((command) =>
+  return all.find((command) => offered(command.id) &&
     command.keys.some((k) => k.prefix && k.key === key && (arrow ? !!k.ctrl === ctrlKey && !!k.alt === altKey : !k.alt)),
   )?.id;
 }

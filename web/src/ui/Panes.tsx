@@ -8,18 +8,23 @@ import type { Node, Session, Tab } from "../gen/foo_pb.ts";
 import { steady, tabView } from "../model/status.ts";
 import { find, type Gap, layout, prune, type Rect, reweigh, shifted, smallest } from "../model/tree.ts";
 import type { Workspace } from "../workspace.ts";
+import { Icon } from "./icons.tsx";
+import { useMenu } from "./Menu.tsx";
 import { PaneCard, type Terminals } from "./PaneCard.tsx";
 import { Rename } from "./Rename.tsx";
+import { windowItem } from "./rows.tsx";
 
 interface Props {
   workspace: Workspace;
   host: { name: string; user: string } | undefined;
   terminals: Terminals;
+  /** Said in the focused header: a window of its own has no host block to say it. */
+  note?: string;
 }
 
 const percent = (part: number) => `${part * 100}%`;
 
-export function Panes({ workspace, host, terminals }: Props) {
+export function Panes({ workspace, host, terminals, note }: Props) {
   const { arrangement, model } = workspace;
   const area = useRef<HTMLDivElement>(null);
   const shown = arrangement.shown.value;
@@ -38,7 +43,7 @@ export function Panes({ workspace, host, terminals }: Props) {
     let previews = false;
     if (moving?.tab === entry.tab && full) {
       // Another client changed the tab: what was tried no longer fits it.
-      if (prune(full, (pane) => model.panes.value.has(pane)) === moving.base) (root = moving.tree), (previews = true);
+      if (prune(full, (pane) => model.panes.value.has(pane) && workspace.shows(pane)) === moving.base) (root = moving.tree), (previews = true);
       else queueMicrotask(() => ui.moving.peek() === moving && (ui.moving.value = undefined));
     }
     const placed = layout(root, previews || !full ? root : full);
@@ -48,7 +53,7 @@ export function Panes({ workspace, host, terminals }: Props) {
 
   return (
     <>
-      {bars.some(({ session }) => session && (session.tabs.length > 1 || session.tabs.some((t) => renaming && "tab" in renaming && !renaming.list && renaming.tab === t.tab))) && (
+      {!workspace.own && bars.some(({ session }) => session && (session.tabs.length > 1 || session.tabs.some((t) => renaming && "tab" in renaming && !renaming.list && renaming.tab === t.tab))) && (
         <div class="bars">
           {bars.map(({ entry, session }) => (
             <nav key={entry.session} class="tabs" aria-label="Tabs">
@@ -62,7 +67,7 @@ export function Panes({ workspace, host, terminals }: Props) {
       {/* The key has the server's instance: one that numbers anew gets cards of its own. */}
       <div class="panes" ref={area}>
         {arrangement.mounted.value.map((pane) => (
-          <PaneCard key={`${model.key.value}.${pane}`} pane={pane} rect={rects.get(pane)} workspace={workspace} host={host} terminals={terminals} />
+          <PaneCard key={`${model.key.value}.${pane}`} note={note} pane={pane} rect={rects.get(pane)} workspace={workspace} host={host} terminals={terminals} />
         ))}
         {workspace.online.value && gaps.map(({ gap, full, at }) => (
           <GapLine key={`${gap.split}.${gap.index}`} workspace={workspace} gap={gap} full={full} at={at} of={shown.length} area={area} />
@@ -185,6 +190,7 @@ function TabName({ workspace, session, tab, number, chosen }: {
     [tab, home],
   ).value;
   const renaming = ui.renaming.value;
+  const { opener, menu } = useMenu();
   if (!view) return null;
   if (renaming && "tab" in renaming && !renaming.list && renaming.tab === tab.tab) {
     return (
@@ -199,9 +205,21 @@ function TabName({ workspace, session, tab, number, chosen }: {
       />
     );
   }
+  const away = workspace.away({ tab: tab.tab });
+  const its = opener(() => [windowItem(workspace, { tab: tab.tab })]);
   return (
-    <button aria-current={chosen ? "true" : undefined} onClick={() => arrangement.show({ session: session.session, tab: tab.tab })}>
-      <span class="number">{number}</span> {view.name}
-    </button>
+    <>
+      <button
+        aria-current={chosen ? "true" : undefined}
+        aria-label={away ? `${number} ${view.name}, own window` : undefined}
+        title={away ? "own window" : undefined}
+        onClick={() => arrangement.show({ session: session.session, tab: tab.tab })}
+        {...its}
+      >
+        <span class="number">{number}</span> {view.name}
+        {away && <Icon name="undock" />}
+      </button>
+      {menu}
+    </>
   );
 }

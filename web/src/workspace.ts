@@ -1,8 +1,8 @@
 // The page's sessions: the model of the host, what of it is on screen and
 // streaming, and what the person asks of the server. Nothing here polls.
 import { create, equals, type MessageInitShape } from "@bufbuild/protobuf";
-import { batch, effect, signal, untracked } from "@preact/signals";
-import { Arrangement } from "./arrangement.ts";
+import { batch, computed, effect, signal, untracked } from "@preact/signals";
+import { Arrangement, type Target as Shown } from "./arrangement.ts";
 import { SAID_MS, say, ui } from "./commands.ts";
 import {
   CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, MoveSessionSchema, type Node, type PaneStatus,
@@ -14,8 +14,11 @@ import { Seen } from "./model/seen.ts";
 import { panesOf } from "./model/status.ts";
 import type { Move } from "./model/tree.ts";
 import { Streams } from "./streams.ts";
+import { type Bus, type Env, type Out, Own, Windows } from "./windows.ts";
 import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 
+/** How long a header says that a window was not opened or not raised. */
+const WINDOW_MS = 5_000;
 /** Hidden this long, the page stops streaming; away this long, another may have taken over. */
 const AWAY_MS = 10_000;
 /** The most typing held for a pane that is not there yet. */
@@ -109,6 +112,14 @@ export class Workspace {
     },
   };
 
+  /** The windows this page knows of; none in a window of its own. */
+  windows?: Windows;
+  /** What this window is, if it is the window of one pane or tab. */
+  own?: Own;
+  /** The host's list has been heard, so that what it lacks is gone. */
+  private told = false;
+  /** This window has been left, so that it is no longer taken to be in use. */
+  private blurred = false;
   private link?: Followed;
   private client?: FooClient;
   /** The instance of the server last connected to; "" below version 3. */
@@ -125,8 +136,128 @@ export class Workspace {
   constructor() {
     this.arrangement.onDrawn = () => this.look();
     this.streams.released = () => this.arrangement.update();
-    this.streams.may = () => !document.hidden && document.hasFocus() && !this.superseded;
+    // A window of its own was just opened to be used, before it may say it has the focus.
+    this.streams.may = () => !document.hidden && (document.hasFocus() || (!!this.own && !this.blurred)) && !this.superseded;
     this.streams.foreign = () => (this.superseded = true);
+    this.arrangement.shows = (pane) => this.shows(pane);
+    this.arrangement.elsewhere = (target) => this.raiseInstead(target);
+  }
+
+  /** As the main page: panes and tabs can be given windows of their own. Before `follow`. */
+  openWindows(env: Env, bus: Bus): Windows {
+    const { sessions, panes, key } = this.model;
+    const tabs = () => sessions.value.flatMap((s) => s.tabs);
+    this.windows = new Windows(env, bus, {
+      // A host below version 3 tells no instance.
+      scope: computed(() => key.value || (panes.value.size ? (this.link?.hostId ?? "") : "")),
+      has: (what) => ("pane" in what ? panes.value.has(what.pane) : tabs().some((t) => t.tab === what.tab)),
+      ofTab: (tab) => panesOf(tabs().find((t) => t.tab === tab)?.root),
+      tabOf: (pane) => tabs().find((t) => panesOf(t.root).includes(pane))?.tab,
+    });
+    this.windows.refused = () => this.notice("Your browser kept its window behind.");
+    return this.windows;
+  }
+
+  /** As the window of one pane or tab. Before `follow`. */
+  beOwn(what: Out, env: Env, bus: Bus): Own {
+    this.arrangement.saves = { prefix: "foo.own.shown", lasting: false };
+    return (this.own = new Own(what, env, bus));
+  }
+
+  /** Whether the pane is this page's to show. */
+  shows(pane: number): boolean {
+    if (this.own) return this.own.shows(pane, this.model.panes.value.get(pane)?.tab);
+    return !this.windows?.hidden.value.has(pane);
+  }
+
+  /** Whether anything of the session is shown here, were it chosen. */
+  here(session: number): boolean {
+    return this.panesIn({ session }).some((pane) => this.shows(pane));
+  }
+
+  private panesIn({ session, tab, pane }: Partial<Shown>): number[] {
+    if (pane !== undefined) return [pane];
+    const tabs = this.model.sessions.value.flatMap((s) => (session === undefined || s.session === session ? s.tabs : []));
+    return tabs.flatMap((t) => (tab === undefined || t.tab === tab ? panesOf(t.root) : []));
+  }
+
+  /** Whether every pane of this is in other windows. */
+  away(what: Partial<Shown>): boolean {
+    const hidden = this.windows?.hidden.value;
+    const panes = hidden?.size ? this.panesIn(what) : [];
+    return panes.length > 0 && panes.every((pane) => hidden!.has(pane));
+  }
+
+  /** Opens it in a window of its own; in the event that asks, or the browser blocks it. */
+  undock(what: Out): boolean {
+    const windows = this.windows;
+    if (!windows) return false;
+    const panes = this.panesIn(what);
+    // So that the keyboard goes on from them, as from panes that end.
+    for (const pane of panes) this.arrangement.ending(pane);
+    const opened = windows.undock(what);
+    for (const pane of panes) this.arrangement.spared(pane);
+    if (!opened) {
+      const focused = this.arrangement.focused.peek();
+      this.notice("Your browser blocked the window.", panes.includes(focused) ? focused : panes[0]);
+      return false;
+    }
+    // Typing on its way must not land at a password that was not asked for.
+    const now = this.arrangement.focused.peek();
+    if (now && this.asks(now)) {
+      this.arrangement.take(now);
+      document.querySelector<HTMLElement>(`.pane[data-pane="${now}"]`)?.focus();
+    }
+    return true;
+  }
+
+  /** Closes whatever windows have panes of this. */
+  dockBack(what: Partial<Shown>): void {
+    for (const pane of this.panesIn(what)) {
+      const held = this.windows?.holding(pane);
+      if (held) this.windows!.dock(held);
+    }
+  }
+
+  /** The windows a reload found closed, as many as the browser lets open. */
+  reopen(): void {
+    for (const what of this.windows?.closed.peek() ?? []) {
+      if (!this.undock(what)) return;
+    }
+  }
+
+  /** What is chosen and is wholly in another window has that brought forward. */
+  private raiseInstead(target: Shown): boolean {
+    if (!this.away(target)) return false;
+    const what = this.panesIn(target).map((pane) => this.windows!.holding(pane))[0];
+    if (what) this.windows!.raise(what);
+    // The keyboard stays where it was, and not nowhere.
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) this.arrangement.focus(this.arrangement.focused.peek());
+    });
+    return true;
+  }
+
+  /** Said briefly in a header, or with no pane in the host block. */
+  private notice(text: string, pane = this.arrangement.focused.peek()): void {
+    if (pane && this.shows(pane)) return say(pane, text, WINDOW_MS);
+    const focused = this.arrangement.focused.peek();
+    if (focused) say(focused, text, WINDOW_MS);
+    else this.sayHost(text);
+  }
+
+  /** A window of its own goes once the host has none of what it was for. */
+  private settle(): void {
+    const { own } = this;
+    if (!own || !this.told) return;
+    const here = [...this.model.panes.peek().keys()].filter((pane) => this.shows(pane));
+    if (!here.length) return own.end();
+    // One that another client moved to another tab goes back to the main page.
+    if ("tab" in own.what) return;
+    const tabOf = (pane: number) => this.model.panes.peek().get(pane)?.tab;
+    const focused = this.arrangement.focused.peek();
+    const kept = tabOf(here.includes(focused) ? focused : here[0]!);
+    for (const pane of here) if (tabOf(pane) !== kept) own.drop(pane);
   }
 
   /**
@@ -143,11 +274,15 @@ export class Workspace {
     this.link = link;
     const visibility = () => this.visibility();
     const blur = () => {
+      this.blurred = true;
+      this.windows?.blurred();
       clearTimeout(this.leaving);
       this.leaving = setTimeout(() => this.streams.away(), AWAY_MS);
     };
     const focus = () => {
+      this.blurred = false;
       clearTimeout(this.leaving);
+      this.windows?.focused();
       this.look();
     };
     document.addEventListener("visibilitychange", visibility);
@@ -158,7 +293,14 @@ export class Workspace {
     addEventListener("pointerdown", this.use, true);
     if (document.hidden) visibility();
     let shown = 0;
+    let elsewhere: ReadonlySet<number> | undefined;
     const stops = [
+      // What other windows hold, or this one, is shown or hidden as it changes.
+      effect(() => {
+        const now = this.own?.panes.value ?? this.windows?.hidden.value;
+        if (elsewhere && now !== elsewhere) untracked(() => this.arrangement.update());
+        elsewhere = now;
+      }),
       effect(() => {
         const client = link.client.value;
         untracked(() => this.connected(client));
@@ -264,8 +406,12 @@ export class Workspace {
     const { cols, rows } = this.streams.of(like)?.size() ?? { cols: 0, rows: 0 };
     const value = create(CreateSchema, { cols, rows, cwd, target: { to } });
     const held = this.hold(this.arrangement.focused.peek());
+    this.own?.splitting();
     const reply = await this.asked("Couldn't open a shell", client.request({ case: "create", value }));
-    if (reply?.case === "createReply") this.reveal(reply.value.pane);
+    if (reply?.case === "createReply") {
+      this.own?.add(reply.value.pane);
+      this.reveal(reply.value.pane);
+    } else this.own?.tell();
     this.give(held, reply?.case === "createReply" ? reply.value.pane : undefined);
   }
 
@@ -305,7 +451,8 @@ export class Workspace {
         if (reply.value.result === CloseReply_Result.KEPT) {
           spare();
           this.keeping = true;
-          this.takeOut(reply.value.session);
+          if (this.own) this.handBack(pane);
+          else this.takeOut(reply.value.session);
           this.keeping = false;
         }
         return pane;
@@ -318,6 +465,12 @@ export class Workspace {
     if (!gone.has(focused)) return this.give(held, undefined);
     this.held.gone = gone;
     this.passOn();
+  }
+
+  /** A pane that a close kept leaves this window, and the window goes with its last. */
+  private handBack(pane: number): void {
+    this.own!.drop(pane);
+    if (![...this.model.panes.peek().keys()].some((other) => other !== pane && this.shows(other))) this.own!.dock();
   }
 
   /** True if the input is kept for the pane the keyboard is going to. */
@@ -409,7 +562,7 @@ export class Workspace {
   takeOut(session: number): void {
     const shown = this.arrangement.shown.peek();
     if (!shown.some((entry) => entry.session === session)) return;
-    const next = shown.length > 1 ? undefined : this.arrangement.order.peek().find((id) => id !== session);
+    const next = shown.length > 1 ? undefined : this.arrangement.order.peek().find((id) => id !== session && this.here(id));
     if (next === undefined) this.arrangement.leave(session);
     else this.arrangement.show({ session: next });
   }
@@ -590,6 +743,7 @@ export class Workspace {
 
   private clear(keyboard = true): void {
     this.looked.clear();
+    this.told = false;
     batch(() => {
       this.model.clear();
       this.arrangement.clear(keyboard);
@@ -601,6 +755,9 @@ export class Workspace {
     if (!client) return;
     batch(() => {
       this.model.listed(reply, client.instance, client.version, client.home);
+      this.told = true;
+      this.own?.listed(this.model.key.peek() || (this.link?.hostId ?? ""));
+      this.settle();
       this.arrangement.update();
     });
     if (this.wanted) {
@@ -618,6 +775,7 @@ export class Workspace {
     else if (kind.case === "resized") this.streams.of(pane)?.resized(kind.value.cols, kind.value.rows);
     batch(() => {
       this.model.event(event);
+      this.settle();
       this.arrangement.update();
     });
     // The pane it goes to may have begun to ask for a password.

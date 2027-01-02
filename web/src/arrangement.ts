@@ -77,6 +77,12 @@ export class Arrangement {
   asking = false;
   /** Called once what is shown has been worked out. */
   onDrawn = () => {};
+  /** Whether a pane is this page's to show: not one that is in another window. */
+  shows = (_pane: number) => true;
+  /** Raises another window instead, if that is where the target is; see `Windows`. */
+  elsewhere = (_target: Target) => false;
+  /** Under what it is saved, and whether for the next new page as well. */
+  saves = { prefix: SAVED, lasting: true };
 
   private slots: Slot[] = [];
   private active = 0;
@@ -124,7 +130,7 @@ export class Arrangement {
   lastTab(): number | undefined {
     const current = this.current();
     const tabs = this.tabsOf(current?.session);
-    return this.tabsUsed.find((tab) => tab !== current?.tab && tabs.some((t) => t.tab === tab));
+    return this.tabsUsed.find((tab) => tab !== current?.tab && tabs.some((t) => t.tab === tab && prune(t.root!, (p) => this.known(p))));
   }
 
   /** Runs `move` as one that was asked for, see `asking`. */
@@ -150,6 +156,7 @@ export class Arrangement {
   }
 
   private showNow(target: Target, keyboard: boolean): void {
+    if (this.elsewhere(target)) return;
     this.left = false;
     this.whole.value = 0;
     if (!this.place(target)) return void (this.next = { ...target, keyboard });
@@ -159,6 +166,7 @@ export class Arrangement {
   }
 
   beside(session: number): void {
+    if (this.elsewhere({ session })) return;
     const other = this.slots[this.active];
     if (!other || this.slots.some((slot) => slot.session === session)) return this.show({ session });
     const slot = this.slot(session);
@@ -331,6 +339,8 @@ export class Arrangement {
    */
   private stays(pane: number): boolean {
     const keeps = !!this.streams.of(pane)?.keeps();
+    // Gone to another window: nothing holds it here.
+    if (this.model.panes.peek().has(pane) && !this.shows(pane)) return false;
     if (!this.known(pane)) return keeps;
     if (!this.typing(pane)) return keeps;
     const placed = this.model.sessions.peek().some((s) => s.tabs.some((t) => panesOf(t.root).includes(pane)));
@@ -371,7 +381,7 @@ export class Arrangement {
   }
 
   private known(pane: number): boolean {
-    return this.model.panes.peek().has(pane);
+    return this.model.panes.peek().has(pane) && this.shows(pane);
   }
 
   private tabsOf(session: number | undefined) {
@@ -487,18 +497,19 @@ export class Arrangement {
 
   private load(): void {
     const key = this.model.key.peek();
-    const name = key ? `${SAVED}.${key}` : SAVED;
+    const { prefix } = this.saves;
+    const name = key ? `${prefix}.${key}` : prefix;
     if (name === this.name) return;
     this.name = name;
     this.saved = "";
     let saved: Saved = {};
     try {
       // This page's own, as another may have saved since; a new page has none.
-      const value: unknown = JSON.parse(sessionStorage.getItem(name) ?? localStorage.getItem(name) ?? "{}");
+      const value: unknown = JSON.parse(this.stores().map((storage) => storage.getItem(name)).find((held) => held !== null) ?? "{}");
       if (value && typeof value === "object") saved = value;
       // Of this host's other instances nothing is of use any more.
-      const host = `${SAVED}.${key.slice(0, key.lastIndexOf(".") + 1)}`;
-      for (const storage of key ? [sessionStorage, localStorage] : []) {
+      const host = `${prefix}.${key.slice(0, key.lastIndexOf(".") + 1)}`;
+      for (const storage of key ? this.stores() : []) {
         for (const other of Object.keys(storage)) if (other.startsWith(host) && other !== name) storage.removeItem(other);
       }
     } catch {
@@ -520,6 +531,10 @@ export class Arrangement {
     this.slots = this.slots.flatMap((slot) => this.slot(slot.session, undefined, slot.tab) ?? []);
   }
 
+  private stores(): Storage[] {
+    return this.saves.lasting ? [sessionStorage, localStorage] : [sessionStorage];
+  }
+
   private save(): void {
     if (!this.name || !this.slots.length) return;
     const live = new Set(this.model.sessions.peek().flatMap((s) => s.tabs.map((t) => t.tab)));
@@ -532,8 +547,7 @@ export class Arrangement {
     if (value === this.saved) return;
     this.saved = value;
     try {
-      sessionStorage.setItem(this.name, value);
-      localStorage.setItem(this.name, value);
+      for (const storage of this.stores()) storage.setItem(this.name, value);
     } catch {
       // Only remembering it is lost.
     }

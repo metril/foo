@@ -1,0 +1,308 @@
+import { signal } from "@preact/signals";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Bus, type Env, type Out, outOf, Own, type Popup, Windows } from "./windows.ts";
+
+interface Page {
+  session: Map<string, string>;
+  closed: boolean;
+  focused: boolean;
+  env: Env;
+  bus: Bus;
+  gone(): void;
+}
+
+/** The channel, the locks and the windows of one browser. */
+function browser() {
+  const ends: { onmessage: ((e: { data: unknown }) => void) | null; closed?: boolean }[] = [];
+  const held = new Map<string, { exclusive: boolean; waiting: { shared: boolean; run(): void }[] }>();
+  const popups: (Omit<Popup, "closed"> & { closed: boolean; name: string; url: string })[] = [];
+  const state = { block: false, locks: true };
+
+  const channel = () => {
+    const end: (typeof ends)[number] & { postMessage(data: unknown): void } = {
+      onmessage: null,
+      postMessage(data: unknown) {
+        for (const other of ends) if (other !== end && !other.closed) queueMicrotask(() => other.onmessage?.({ data: structuredClone(data) }));
+      },
+    };
+    ends.push(end);
+    return end;
+  };
+
+  /** What a page holds goes with it. */
+  function locks() {
+    const mine: (() => void)[] = [];
+    const api = {
+      request(name: string, options: { mode?: "shared" | "exclusive" }, run: () => unknown) {
+        const lock = held.get(name) ?? { exclusive: false, waiting: [] };
+        held.set(name, lock);
+        const shared = options.mode === "shared";
+        const go = () => {
+          if (!shared) {
+            lock.exclusive = true;
+            mine.push(() => {
+              lock.exclusive = false;
+              for (const next of lock.waiting.splice(0)) next.run();
+            });
+          }
+          queueMicrotask(run);
+        };
+        if (lock.exclusive) lock.waiting.push({ shared, run: go });
+        else go();
+        return Promise.resolve();
+      },
+      query: async () => ({ held: [...held].filter(([, l]) => l.exclusive).map(([name]) => ({ name, mode: "exclusive" })) }),
+    };
+    return { api, release: () => mine.splice(0).forEach((free) => free()) };
+  }
+
+  function page(session = new Map<string, string>()): Page {
+    const end = channel();
+    const lock = locks();
+    const self: Page = {
+      session,
+      closed: false,
+      focused: true,
+      env: {
+        locks: state.locks ? (lock.api as never) : undefined,
+        storage: {
+          getItem: (k: string) => session.get(k) ?? null,
+          setItem: (k: string, v: string) => void session.set(k, v),
+          removeItem: (k: string) => void session.delete(k),
+        },
+        open: (url: string, name: string) => {
+          if (state.block) return null;
+          const held = popups.find((p) => p.name === name && !p.closed);
+          if (held) return held;
+          const popup = { name, url, closed: false, location: { href: url || "about:blank" }, focus: vi.fn(), close: vi.fn(() => void (popup.closed = true)) };
+          popups.push(popup);
+          return popup;
+        },
+        hasFocus: () => self.focused,
+        close: () => self.gone(),
+        focus: vi.fn(),
+        box: () => ({ x: 5, y: 6, w: 700, h: 400 }),
+      },
+      bus: new Bus(end),
+      /** As a closed or a crashed window: nothing more is said. */
+      gone() {
+        self.closed = true;
+        end.closed = true;
+        lock.release();
+      },
+    };
+    return self;
+  }
+  return { page, popups, state };
+}
+
+const KEY = "h.1";
+const panes = new Map([[1, 10], [2, 10], [3, 30]]);
+function main(world: ReturnType<typeof browser>, session?: Map<string, string>) {
+  const at = world.page(session);
+  const scope = signal(KEY);
+  const windows = new Windows(at.env, at.bus, {
+    scope,
+    has: (what: Out) => ("pane" in what ? panes.has(what.pane) : [...panes.values()].includes(what.tab)),
+    ofTab: (tab) => [...panes].filter(([, t]) => t === tab).map(([p]) => p),
+    tabOf: (pane) => panes.get(pane),
+  });
+  return { ...at, at, windows, scope, hidden: () => [...windows.hidden.value] };
+}
+
+function child(world: ReturnType<typeof browser>, what: Out, session?: Map<string, string>) {
+  const at = world.page(session);
+  const own = new Own(what, at.env, at.bus);
+  own.listed(KEY);
+  return { ...at, at, own };
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+it("reads which pane or tab a page is for", () => {
+  expect(outOf("#pane=3")).toEqual({ pane: 3 });
+  expect(outOf("#tab=12&code=abc")).toEqual({ tab: 12 });
+  for (const hash of ["", "#code=abc", "#pane=0", "#pane=x", "#pane=-1", "#pane=1.5"]) expect(outOf(hash)).toBeUndefined();
+});
+
+it("opens a window for a pane, and docks it once the window has gone", async () => {
+  const world = browser();
+  const a = main(world);
+  expect(a.windows.undock({ pane: 1 })).toBe(true);
+  expect(a.hidden()).toEqual([1]);
+  expect(a.windows.out.value).toEqual([{ pane: 1 }]);
+  expect(world.popups.map((p) => p.url)).toEqual([expect.stringMatching(/#pane=1$/)]);
+  const c = child(world, { pane: 1 });
+  await settle();
+  world.popups[0]!.closed = true;
+  c.gone();
+  await settle();
+  expect(a.hidden()).toEqual([]);
+});
+
+it("moves nothing when the browser blocks the window", () => {
+  const world = browser();
+  const a = main(world);
+  world.state.block = true;
+  expect(a.windows.undock({ pane: 1 })).toBe(false);
+  expect(a.hidden()).toEqual([]);
+});
+
+it("keeps a pane out while its window reloads", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  const c = child(world, { pane: 1 });
+  await settle();
+  c.gone();
+  await wait(500);
+  expect(a.hidden()).toEqual([1]);
+  child(world, { pane: 1 }, c.session);
+  await wait(5000);
+  expect(a.hidden()).toEqual([1]);
+});
+
+it("hides in a second page what is open elsewhere, and docks in both", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  const c = child(world, { pane: 1 });
+  await settle();
+  const b = main(world);
+  await settle();
+  expect([a.hidden(), b.hidden()]).toEqual([[1], [1]]);
+  c.own.dock();
+  await settle();
+  expect([a.hidden(), b.hidden(), c.at.closed]).toEqual([[], [], true]);
+});
+
+it("keeps open windows out after a reload, and offers to reopen the rest", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  a.windows.undock({ pane: 3 });
+  child(world, { pane: 1 });
+  const other = child(world, { pane: 3 });
+  await settle();
+  // The page goes, then one window, then the page is back.
+  a.gone();
+  other.gone();
+  world.popups[1]!.closed = true;
+  const again = main(world, a.session);
+  expect(again.hidden()).toEqual([1, 3]);
+  await settle();
+  expect(again.hidden()).toEqual([1]);
+  expect(again.windows.closed.value).toEqual([{ pane: 3 }]);
+  again.windows.reopen();
+  expect([again.hidden(), again.windows.closed.value]).toEqual([[1, 3], []]);
+  const third = main(world, new Map(again.session));
+  third.windows.dismiss();
+  expect(third.windows.closed.value).toEqual([]);
+});
+
+it("asks over the channel where there are no locks", async () => {
+  const world = browser();
+  world.state.locks = false;
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  const c = child(world, { pane: 1 });
+  await settle();
+  // A crash says nothing: only a question finds it.
+  c.gone();
+  await wait(60_000);
+  expect(a.hidden()).toEqual([1]);
+  a.windows.raise({ pane: 1 });
+  await wait(1000);
+  expect(a.hidden()).toEqual([]);
+});
+
+it("docks what a reload no longer finds, where there are no locks", async () => {
+  const world = browser();
+  world.state.locks = false;
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  const again = main(world, new Map(a.session));
+  expect(again.hidden()).toEqual([1]);
+  await wait(1000);
+  expect([again.hidden(), again.windows.closed.value]).toEqual([[], [{ pane: 1 }]]);
+});
+
+it("hides what a window splits off, from before the host tells of it", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 3 });
+  const c = child(world, { pane: 3 });
+  await settle();
+  c.own.splitting();
+  await settle();
+  panes.set(4, 30);
+  a.scope.value = "";
+  a.scope.value = KEY;
+  expect(a.hidden()).toEqual([3, 4]);
+  c.own.add(4);
+  await settle();
+  expect(a.hidden()).toEqual([3, 4]);
+  panes.delete(4);
+});
+
+it("raises a window, and says when the browser would not", async () => {
+  const world = browser();
+  const a = main(world);
+  const refused = vi.fn();
+  a.windows.refused = refused;
+  a.windows.undock({ pane: 1 });
+  const c = child(world, { pane: 1 });
+  await settle();
+  c.at.focused = false;
+  expect(a.windows.raise({ pane: 1 })).toBe(true);
+  expect(world.popups[0]!.focus).toHaveBeenCalled();
+  await wait(1000);
+  expect(refused).toHaveBeenCalledOnce();
+  c.at.focused = true;
+  a.windows.raise({ pane: 1 });
+  await wait(1000);
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it("takes no message of another shape, and says nothing secret", async () => {
+  const world = browser();
+  const a = main(world);
+  const other = world.page();
+  for (const message of [null, 1, { t: "here" }, { t: "here", key: KEY, what: { pane: "1" }, panes: [1] }, { t: "here", key: KEY, what: { pane: 1 }, panes: "1" }]) {
+    other.bus.post(message as never);
+  }
+  await settle();
+  expect(a.hidden()).toEqual([]);
+});
+
+it("says in a second window of a pane that it is open in another", async () => {
+  const world = browser();
+  const first = child(world, { pane: 1 });
+  await settle();
+  const second = child(world, { pane: 1 });
+  await settle();
+  expect([first.own.state.value, second.own.state.value]).toEqual(["open", "elsewhere"]);
+  first.gone();
+  await settle();
+  expect(second.own.state.value).toBe("open");
+});
+
+it("is gone once the host numbers its panes anew", async () => {
+  const world = browser();
+  const first = child(world, { pane: 1 });
+  await settle();
+  first.own.listed("h.2");
+  expect(first.own.state.value).toBe("gone");
+});
+
+it("stays gone if the pane was never there", async () => {
+  const world = browser();
+  const a = main(world);
+  const c = child(world, { pane: 9 });
+  c.own.end();
+  await settle();
+  expect([c.own.state.value, a.hidden()]).toEqual(["gone", []]);
+});

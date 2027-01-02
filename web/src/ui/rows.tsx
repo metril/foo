@@ -8,6 +8,7 @@ import type { Session, Tab } from "../gen/foo_pb.ts";
 import type { Link } from "../link/link.ts";
 import { peek, prefs, setPrefs, SIDES } from "../list.ts";
 import { Ages, paneView, panesOf, sessionView, type State, steady, tabView } from "../model/status.ts";
+import type { Out } from "../windows.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useLeave } from "./leave.ts";
@@ -44,6 +45,13 @@ const agesOf = (workspace: Workspace) => {
   if (!held) ages.set(workspace, (held = new Ages(() => workspace.model.clock())));
   return held;
 };
+
+/** To a window of its own, or back from it. */
+export function windowItem(workspace: Workspace, what: Out): MenuItem {
+  return workspace.away(what)
+    ? { label: "Dock back", run: () => workspace.dockBack(what) }
+    : { label: "Open in its own window", run: () => void workspace.undock(what) };
+}
 
 /** One signal for each row, made anew when what it was made with changes. */
 export function useViews(workspace: Workspace) {
@@ -128,8 +136,10 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
   }
   // A pane asks since a time, which says how long it has waited.
   const words = kind === "pane" && now.state === "needs" && now.since ? `${now.words} ${agesOf(workspace).of(now.since)}` : now.words;
+  const away = workspace.away(kind === "session" ? { session: id } : kind === "tab" ? { tab: id } : { pane: id });
+  const said = away ? [words, "own window"].filter(Boolean).join(" · ") : words;
   const dir = same ? (now.folder.split("/").filter(Boolean).at(-1) ?? now.folder) : "";
-  const tip = [now.name, now.folder, bar ? words : ""].filter(Boolean).join("\n");
+  const tip = [now.name, now.folder, bar ? said : ""].filter(Boolean).join("\n");
   return (
     <button
       class={`row ${now.state}${drop ? " drop" : ""}${line ? ` line-${line}` : ""}`}
@@ -140,15 +150,17 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
       aria-current={current ? "true" : undefined}
       aria-selected={current ? "true" : undefined}
       aria-expanded={expanded}
-      aria-label={dir || (bar && words) ? [now.name, dir, words].filter(Boolean).join(", ") : undefined}
+      aria-label={dir || (bar && said) ? [now.name, dir, said].filter(Boolean).join(", ") : undefined}
       tabIndex={stop ? 0 : -1}
       title={tip}
       style={bar ? undefined : indent(level)}
     >
       <Icon name={now.icon} />
+      {/* A bar has no room for words. */}
+      {bar && away && <span class="away"><Icon name="undock" /></span>}
       <span class="name" dir="auto">{now.name}</span>
       {dir && <span class="folder" dir="auto">{dir}</span>}
-      {!bar && words && <span class="state">{words}</span>}
+      {!bar && said && <span class="state">{said}</span>}
     </button>
   );
 }
@@ -327,9 +339,10 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
         if (key !== "host") break;
         return [{ label: "Log out", run: () => link.logout() }, command("newSession"), command("keys"), ...listItems()];
       case "s":
-        return [...renames("Rename"), { label: "End session", run: () => endSession(id) }, ...listItems()];
+        return [...(workspace.away({ session: id }) ? [{ label: "Dock back", run: () => workspace.dockBack({ session: id }) }] : []), ...renames("Rename"), { label: "End session", run: () => endSession(id) }, ...listItems()];
       case "t":
         return [
+          windowItem(workspace, { tab: id }),
           ...renames("Rename tab"),
           ...(layouts()
             ? [{ label: "Close tab", run: () => void workspace.close(...panesOf(holding(id)?.tabs.find((t) => t.tab === id)?.root)) }]
@@ -337,7 +350,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
           ...listItems(),
         ];
       case "p":
-        return [...(layouts() ? [{ label: "Close pane", run: () => void workspace.close(id) }] : []), ...listItems()];
+        return [windowItem(workspace, { pane: id }), ...(layouts() ? [{ label: "Close pane", run: () => void workspace.close(id) }] : []), ...listItems()];
     }
     return [command("newSession"), command("keys"), ...listItems()];
   };

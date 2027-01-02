@@ -1,6 +1,6 @@
 // The page once logged in: the sessions, and the shown ones' panes.
 import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { bind, closeActivity, closeFilter, type Command, commands, type CommandId, giveBack, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
+import { bind, closeActivity, closeFilter, type Command, commands, type CommandId, giveBack, type Group, keysOf, mac, offered, shown, ui, where } from "../commands.ts";
 import { install } from "../keys.ts";
 import type { Link } from "../link/link.ts";
 import { loadPrefs, peek, prefs } from "../list.ts";
@@ -8,6 +8,7 @@ import { needing } from "../model/rank.ts";
 import { sessionView, steady } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Activity } from "./Activity.tsx";
+import { Icon } from "./icons.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import type { Terminals } from "./PaneCard.tsx";
 import { EndDialog } from "./EndDialog.tsx";
@@ -92,12 +93,8 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
     <div class={`window ${side}`}>
       {seenList && <List link={link} workspace={workspace} over={over} needs={needs} />}
       <main>
-        {link.outdated.value && (
-          <p class="card error" role="alert">
-            This page and the Foo server on the host are too far apart in version. Restart the server with{" "}
-            <code>foo server stop</code> and <code>foo server start</code>. The programs in your sessions keep running.
-          </p>
-        )}
+        <Outdated link={link} />
+        <Reopen workspace={workspace} />
         <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
       {!onSide && ui.activity.value && <Activity workspace={workspace} panel={side as "top" | "bottom"} />}
@@ -109,6 +106,37 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   );
 }
 
+export function Outdated({ link }: { link: Link }) {
+  if (!link.outdated.value) return null;
+  return (
+    <p class="card error" role="alert">
+      This page and the Foo server on the host are too far apart in version. Restart the server with{" "}
+      <code>foo server stop</code> and <code>foo server start</code>. The programs in your sessions keep running.
+    </p>
+  );
+}
+
+/** What a reload found closed is opened again by a press, without which browsers block it. */
+function Reopen({ workspace }: { workspace: Workspace }) {
+  const { arrangement } = workspace;
+  if (!workspace.windows?.closed.value.length) return null;
+  const done = (what: () => void) => () => {
+    what();
+    // The button may be gone with the keyboard.
+    const focused = arrangement.focused.peek();
+    if (focused) arrangement.focus(focused);
+    else queueMicrotask(() => document.querySelector<HTMLElement>(".sidebar .row")?.focus());
+  };
+  return (
+    <div class="reopen" onPointerDown={(event) => event.preventDefault()}>
+      <button onClick={done(() => workspace.reopen())}>Reopen windows</button>
+      <button class="icon" aria-label="Dismiss" title="Dismiss" onClick={done(() => workspace.windows!.dismiss())}>
+        <Icon name="close" />
+      </button>
+    </div>
+  );
+}
+
 const item = (id: CommandId, pane: number): MenuItem => ({
   label: id === "toggleList" ? `${prefs.peek().hidden ? "Show" : "Hide"} sessions` : commands[id].label,
   hint: shown(id),
@@ -116,27 +144,27 @@ const item = (id: CommandId, pane: number): MenuItem => ({
 });
 
 /** The menu of a pane: every command that can work there. */
-function PaneMenu() {
+export function PaneMenu() {
   const open = ui.menu.value;
   // What had the keyboard, before the menu takes it.
   const from = useMemo(() => document.activeElement as HTMLElement | null, [open]);
   if (!open || !where(open.pane)) return null;
   const { pane, x, y } = open;
-  const list = (...ids: CommandId[]) => ids.filter((id) => commands[id].enabled(pane)).map((id) => item(id, pane));
+  const list = (...ids: CommandId[]) => ids.filter((id) => offered(id) && commands[id].enabled(pane)).map((id) => item(id, pane));
   const group = (label: string, ...ids: CommandId[]): MenuItem[] => {
     const items = list(...ids);
     return items.length ? [{ label, items }] : [];
   };
   const of = (group: Group) => Object.values(commands).filter((c) => c.group === group).map((c) => c.id);
   const items: MenuItem[] = [
-    ...list("splitRight", "splitDown", "zoom", "paste", "password", "closePane"),
+    ...list("splitRight", "splitDown", "zoom", "undock", "paste", "password", "closePane"),
     ...group("Arrange", "movePane", "toTab", "toSession", "swapPrev", "swapNext"),
     ...group("Resize", ...of("Resize")),
     ...group("Go to pane", ...of("Move")),
     ...group("Tabs", ...of("Tabs")),
     ...group("Sessions", ...of("Sessions")),
     ...group("Find", ...of("Find")),
-    ...list("toggleList", "keys"),
+    ...list("toggleList", "reopen", "keys"),
   ];
   const close = () => {
     ui.menu.value = undefined;
@@ -149,7 +177,7 @@ function PaneMenu() {
 const GROUPS: Group[] = ["Find", "Panes", "Move", "Resize", "Tabs", "Sessions", "Other"];
 
 /** What can be pressed, made from the commands, with this platform's keys. */
-function Keys({ workspace }: { workspace: Workspace }) {
+export function Keys({ workspace }: { workspace: Workspace }) {
   const ref = useRef<HTMLDialogElement>(null);
   const close = () => void (ui.dialog.value = undefined);
   useLayoutEffect(() => {
@@ -164,17 +192,18 @@ function Keys({ workspace }: { workspace: Workspace }) {
   const prefix = mac ? "⌃B" : "Ctrl+B";
   // A host that keeps no layout has only its sessions to go between.
   const arranges = !!workspace.model.layouts.value;
+  const alone = !!workspace.own;
   const works = (c: Command) =>
-    arranges || c.group === "Find" || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession");
+    offered(c.id) && (arranges || c.group === "Find" || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession"));
   const rows = (group: Group) => {
     const listed = Object.values(commands)
       .filter((c) => c.group === group && (c.keys.length || c.id === "movePane") && !/^(tab|session)\d/.test(c.id) && works(c))
       // It has no key: it is in the pane's menu.
       .map((c): [string, string[]] => [c.label, c.id === "movePane" ? [`${keysOf("menu")[0]}, Arrange`] : keysOf(c.id)]);
-    if (group === "Find") listed.push(["Filter, in the list", ["/"]]);
+    if (group === "Find" && !alone) listed.push(["Filter, in the list", ["/"]]);
     // Ten rows would say no more than one.
-    if (group === "Sessions") listed.push(["Session by number", [`${shown("session1")} … ${shown("session9")}`]]);
-    if (group === "Tabs" && arranges) listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);
+    if (group === "Sessions" && !alone) listed.push(["Session by number", [`${shown("session1")} … ${shown("session9")}`]]);
+    if (group === "Tabs" && arranges && !alone) listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);
     if (group === "Other") listed.push([`Send ${prefix} to the program`, [`${prefix} ${prefix}`]]);
     return listed;
   };

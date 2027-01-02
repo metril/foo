@@ -1359,3 +1359,77 @@ dialog.picker {
     display: none;
   }
 }
+
+/* Windows of their own. */
+.window.single main {
+  padding: 8px;
+}
+
+.pane:focus-visible {
+  outline-offset: -3px;
+}
+
+button.dock {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--raised);
+}
+
+button.dock svg,
+.tabs svg,
+.bar .away svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tabs svg,
+.bar .away svg {
+  margin-left: 5px;
+  vertical-align: -2px;
+}
+
+.bar .away {
+  display: flex;
+  flex: none;
+}
+
+.bar .away svg {
+  margin: 0;
+}
+
+.reopen {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+
+.reopen > button:first-child {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+}
+
+.single .status {
+  margin: auto;
+}
+
+/* What the header says comes before splitting. */
+@container (width < 600px) {
+  .pane header:has(.mode:not(:empty)) button.split {
+    display: none;
+  }
+}
+
+@container (width < 150px) {
+  .pane header button.undock {
+    display: none;
+  }
+}

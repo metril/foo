@@ -809,13 +809,14 @@ it("offers in a pane's header what works: nothing to split or close below versio
   const { draw, stream } = fake(pane(1));
   draw();
   await vi.waitFor(() => expect(stream()).toBeDefined());
-  expect(labels()).toEqual([]);
+  // A window of its own asks nothing of the host.
+  expect(labels()).toEqual(["Open in its own window"]);
   expect([after("%"), after("z"), after("?")]).toEqual([true, true, true]);
   expect($("dialog h1").textContent).toBe("Keyboard shortcuts");
   act(() => render(null, document.body));
 
   const { server } = await arranged([[1, 2]]);
-  expect(labels()).toEqual(["Split right", "Split down", "Close pane"]);
+  expect(labels()).toEqual(["Split right", "Split down", "Open in its own window", "Close pane"]);
   expect(focused().querySelector("header button")!.getAttribute("title")).toBe("Split right (Ctrl+Shift+D)");
   act(() => focused().querySelector<HTMLButtonElement>("header button[aria-label='Close pane']")!.click());
   expect(server.all("close").map((c) => c.pane)).toEqual([1]);

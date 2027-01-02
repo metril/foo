@@ -8,6 +8,8 @@ const PATHS = {
   filter: "M8 1.8a6.2 6.2 0 1 0 0 12.4 6.2 6.2 0 0 0 0-12.4zM5 6.3h6M6 8.5h4M7 10.7h2",
   splitRight: "M2.5 3h11v10h-11zM8 3v10",
   splitDown: "M2.5 3h11v10h-11zM2.5 8h11",
+  undock: "M9.5 2.5h4v4M13.5 2.5L8 8M7 4H3v9h9V9",
+  dock: "M8.5 3.5v4h4M8.5 7.5l5-5M7 4H3v9h9V9",
   close: "M4.5 4.5l7 7M11.5 4.5l-7 7",
   chevronRight: "M6 4l4 4-4 4",
   chevronDown: "M4 6l4 4 4-4",
