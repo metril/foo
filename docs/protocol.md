@@ -197,6 +197,15 @@ restarted server drops the panes that have gone, or that it cannot reach, and
 gives those it does not know of sessions of their own: a pane out of reach at
 one start is a new session once a later server adopts it.
 
+The layout, `instance` and the next number are lost with the runtime directory,
+and rewritten when the server stops. Without linger it is in `/tmp`, where
+systemd ages out files after 10 days: the server and each pane's holder hold a
+shared `flock` on the directory, which makes `systemd-tmpfiles` skip it. With
+neither alive, as after a `kill -9` of a server with no panes, 10 quiet days
+lose all three, and the next start begins afresh under a new `instance`. A pane
+started by an older Foo holds no lock: left for 10 days without a server, it may
+lose its socket too, and then no server can reach it.
+
 ## Pane status
 Version 3. `PaneInfo.status` says what a pane is doing, and `Event.status`
 sends it whole on each change to every client, attached or not. It is absent

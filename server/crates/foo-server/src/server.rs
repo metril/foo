@@ -232,13 +232,29 @@ impl Server {
     pub(crate) fn persist_numbers(&self, spare: u32) -> io::Result<()> {
         let next = self.next_number.get();
         if next > self.saved_number.get() {
-            let after = next.saturating_add(spare);
-            let new = self.config.runtime_dir.join("next.new");
-            write_private(&new, after.to_string().as_bytes())?;
-            std::fs::rename(new, self.config.runtime_dir.join("next"))?;
-            self.saved_number.set(after);
+            self.write_number(next.saturating_add(spare))?;
         }
         Ok(())
+    }
+
+    fn write_number(&self, after: u32) -> io::Result<()> {
+        let new = self.config.runtime_dir.join("next.new");
+        write_private(&new, after.to_string().as_bytes())?;
+        std::fs::rename(new, self.config.runtime_dir.join("next"))?;
+        self.saved_number.set(after);
+        Ok(())
+    }
+
+    /// Write all that a later server reads, changed or not: what was written
+    /// long ago may have been cleared away while no one used it.
+    fn save_for_restart(&self) {
+        self.save_layout();
+        let number = self.next_number.get().max(self.saved_number.get());
+        if let Err(e) = arrange::save_instance(&self.config.runtime_dir, &self.instance)
+            .and_then(|()| self.write_number(number))
+        {
+            eprintln!("cannot save what a restart reads: {e}");
+        }
     }
 
     pub async fn create(self: &Rc<Self>, create: pb::Create) -> Result<u32, Refusal> {
@@ -441,10 +457,16 @@ impl Server {
     }
 }
 
-type Prepared = (std::fs::File, std::os::unix::net::UnixListener, String);
+struct Prepared {
+    /// Held for as long as the server runs.
+    locks: [std::fs::File; 2],
+    listener: std::os::unix::net::UnixListener,
+    instance: String,
+}
 
 fn prepare(config: &Config) -> io::Result<Prepared> {
     paths::private_dir(&config.runtime_dir)?;
+    let kept = foo_hold::keep_from_cleanup(&config.runtime_dir)?;
     paths::private_dir(&config.runtime_dir.join("panes"))?;
     let lock = std::fs::OpenOptions::new()
         .write(true)
@@ -469,7 +491,11 @@ fn prepare(config: &Config) -> io::Result<Prepared> {
         .map_err(|e| io::Error::other(format!("{}: {e}", socket.display())))?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-    Ok((lock, listener, instance))
+    Ok(Prepared {
+        locks: [lock, kept],
+        listener,
+        instance,
+    })
 }
 
 async fn run(server: Rc<Server>, listener: UnixListener, ready: impl FnOnce()) -> io::Result<()> {
@@ -502,6 +528,7 @@ async fn run(server: Rc<Server>, listener: UnixListener, ready: impl FnOnce()) -
             _ = interrupt.recv() => break,
         }
     }
+    server.save_for_restart();
     // With what is still owed to the clients.
     for pane in server.panes.borrow().values() {
         pane.save();
@@ -524,7 +551,14 @@ pub fn serve(config: Config, ready: impl FnOnce(Result<(), String>)) -> ExitCode
             .build()?;
         Ok((prepared, runtime))
     });
-    let ((lock, listener, instance), runtime) = match started {
+    let (
+        Prepared {
+            locks,
+            listener,
+            instance,
+        },
+        runtime,
+    ) = match started {
         Ok(started) => started,
         Err(e) => {
             report(Err(e.to_string()));
@@ -552,7 +586,7 @@ pub fn serve(config: Config, ready: impl FnOnce(Result<(), String>)) -> ExitCode
         run(server, listener, || report(Ok(()))).await
     });
     let _ = std::fs::remove_file(socket);
-    drop(lock);
+    drop(locks);
     // Holders being started must not delay the exit.
     runtime.shutdown_background();
     match result {

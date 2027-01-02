@@ -21,6 +21,16 @@ pub fn user_name(uid: u32) -> Option<OsString> {
     }
 }
 
+/// Holds a shared lock on the runtime directory for as long as the file is
+/// open. systemd-tmpfiles then ages out nothing below it (tmpfiles.d(5)),
+/// which in `/tmp` it would after 10 days.
+pub fn keep_from_cleanup(runtime_dir: &Path) -> io::Result<fs::File> {
+    let dir = fs::File::open(runtime_dir)?;
+    // Waits, should a cleanup be at work on it.
+    rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockShared)?;
+    Ok(dir)
+}
+
 /// Whether the user's service manager, and what it runs, survives logout.
 pub(crate) fn has_linger() -> bool {
     user_name(rustix::process::getuid().as_raw())

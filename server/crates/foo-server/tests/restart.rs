@@ -410,3 +410,69 @@ fn a_pane_out_of_reach_keeps_its_number_when_the_saved_one_is_lost() {
         .expect("a session of its own");
     assert!(moved.session > third && moved.session > second);
 }
+
+#[test]
+fn a_graceful_stop_writes_what_a_restart_reads() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    c.create("exec cat");
+    let names = ["layout", "instance", "next"];
+    let read = |fx: &Fixture| names.map(|n| std::fs::read(fx.runtime().join(n)).ok());
+    let before = read(&fx);
+    // Gone, as after a cleanup of /tmp.
+    for name in names {
+        std::fs::remove_file(fx.runtime().join(name)).unwrap();
+    }
+    unsafe { libc::kill(fx.pid() as i32, libc::SIGTERM) };
+    fx.wait_exit();
+    assert_eq!(read(&fx), before);
+}
+
+/// The stock /tmp rule ages files out after 10 days; here after a second.
+#[test]
+fn aging_spares_the_runtime_directory_of_a_server_or_a_pane() {
+    let mut fx = Fixture::new();
+    let mut c = fx.connect();
+    let pane = c.create("exec cat");
+    let config = fx.dir.join("tmpfiles.conf");
+    let rule = format!("e {} - - - 1s\n", fx.dir.display());
+    std::fs::write(&config, rule).unwrap();
+    // Outside the runtime directory, to show that the cleaning ran.
+    let old = fx.dir.join("old");
+    let clean = || {
+        std::fs::write(&old, "").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let run = std::process::Command::new("systemd-tmpfiles")
+            .arg("--clean")
+            .arg(&config)
+            .status();
+        match run {
+            Ok(status) => assert!(status.success()),
+            // No systemd here, so nothing ages anything.
+            Err(e) => return assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+        }
+        assert!(!old.exists(), "nothing was cleaned");
+    };
+    let kept = [
+        "layout".into(),
+        "instance".into(),
+        "next".into(),
+        "server.sock".into(),
+        format!("panes/{pane}/hold.sock"),
+        format!("panes/{pane}/lock"),
+        "shell/bash/foo.bash".into(),
+        "shell/zsh/.zshenv".into(),
+        "shell/fish/fish/vendor_conf.d/foo.fish".into(),
+    ];
+    let check = |fx: &Fixture| {
+        for name in &kept {
+            assert!(fx.runtime().join(name).exists(), "{name}");
+        }
+    };
+    clean();
+    check(&fx);
+    // With no server, the pane's holder keeps them.
+    fx.kill_server();
+    clean();
+    check(&fx);
+}

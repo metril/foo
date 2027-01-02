@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 pub use client::{Client, Event};
 pub use holder::run;
-pub use paths::{default_runtime_dir, user_name};
+pub use paths::{default_runtime_dir, keep_from_cleanup, user_name};
 pub use proto::{Hello, Status, WinSize};
 pub use ring::CAPACITY as RING_CAPACITY;
 pub use spawn::{HoldHandle, SpawnError, spawn};

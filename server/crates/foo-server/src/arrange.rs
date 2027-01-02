@@ -81,10 +81,14 @@ pub fn instance(runtime_dir: &Path) -> io::Result<String> {
     let mut random = [0; 16];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
     let id = format!("{:032x}", u128::from_be_bytes(random));
+    save_instance(runtime_dir, &id)?;
+    Ok(id)
+}
+
+pub fn save_instance(runtime_dir: &Path, id: &str) -> io::Result<()> {
     let new = runtime_dir.join("instance.new");
     write_private(&new, id.as_bytes())?;
-    std::fs::rename(new, path)?;
-    Ok(id)
+    std::fs::rename(new, runtime_dir.join("instance"))
 }
 
 impl Server {
