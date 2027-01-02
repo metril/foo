@@ -156,7 +156,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     return () => clearTimeout(timer);
   }, [hold]);
   const shift = useRef(false);
-  /** A drag's release is not a click. */
+  /** Until the click of a drag's release, which is not one. */
   const dragged = useRef(false);
 
   // A row that a new order moves in the document loses the keyboard by that.
@@ -385,9 +385,11 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     onClick: (event: MouseEvent) => {
       // The second press of a double-click: the rows may not be where they were.
       if (event.detail > 1) return;
+      // A drag's release. The keyboard's click counts no press, and is not it.
+      if (event.detail && dragged.current) return void (dragged.current = false);
       const row = itemOf(event.target);
       const key = (first.current = row?.dataset.key);
-      if (!row || dragged.current || row.classList.contains("naming")) return;
+      if (!row || row.classList.contains("naming")) return;
       if (/^[stp]/.test(key!)) {
         const was = before.current ?? { current, at };
         setHold({ current: was.current, rows: [was.at, key] });

@@ -314,3 +314,26 @@ it("holds the idle row's folding too, with more than six sessions", () => {
   expect(names()).toEqual(["atlas", "s5", "8 idle"]);
   vi.useRealTimers();
 });
+
+it("ignores the click of a drag's release, and no click of the keyboard's after it", () => {
+  const { workspace } = page([[[1]], [[2]], [[3]]]);
+  const show = vi.spyOn(workspace.arrangement, "show");
+  const pointer = (to: EventTarget, type: string, clientY: number, buttons: number) =>
+    act(() => void to.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, clientY })));
+  document.elementFromPoint ??= () => null;
+  const drag = () => {
+    pointer(row("s2"), "pointerdown", 0, 1);
+    pointer(window, "pointermove", 40, 1);
+    pointer(window, "pointerup", 40, 0);
+  };
+  drag();
+  mouse(row("s2"), "click", 1);
+  expect(show.mock.calls).toEqual([]);
+  // Return and Space click with no press to count.
+  mouse(row("s2"), "click", 0);
+  expect(show.mock.calls).toEqual([[{ session: 2 }]]);
+  // Released where no click follows.
+  drag();
+  mouse(row("s3"), "click", 0);
+  expect(show.mock.calls).toEqual([[{ session: 2 }], [{ session: 3 }]]);
+});
