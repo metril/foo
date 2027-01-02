@@ -1,6 +1,7 @@
 // What is on screen: the sessions shown and their tabs, the focused pane, who is
 // to be given the keyboard, and the panes that keep their terminal. It is drawn
-// from the model, and saved so that a reload comes back to it.
+// from the model, and saved so that a reload comes back to it: for this page in
+// sessionStorage, and for the next new one in localStorage.
 import { equals } from "@bufbuild/protobuf";
 import { batch, computed, type ReadonlySignal, signal } from "@preact/signals";
 import { type Node, NodeSchema, type Session } from "./gen/foo_pb.ts";
@@ -342,11 +343,14 @@ export class Arrangement {
     this.saved = "";
     let saved: Saved = {};
     try {
-      const value: unknown = JSON.parse(localStorage.getItem(name) ?? "{}");
+      // This page's own, as another may have saved since; a new page has none.
+      const value: unknown = JSON.parse(sessionStorage.getItem(name) ?? localStorage.getItem(name) ?? "{}");
       if (value && typeof value === "object") saved = value;
       // Of this host's other instances nothing is of use any more.
       const host = `${SAVED}.${key.slice(0, key.lastIndexOf(".") + 1)}`;
-      if (key) for (const other of Object.keys(localStorage)) if (other.startsWith(host) && other !== name) localStorage.removeItem(other);
+      for (const storage of key ? [sessionStorage, localStorage] : []) {
+        for (const other of Object.keys(storage)) if (other.startsWith(host) && other !== name) storage.removeItem(other);
+      }
     } catch {
       // Spoilt, or refused: it starts afresh.
     }
@@ -377,6 +381,7 @@ export class Arrangement {
     if (value === this.saved) return;
     this.saved = value;
     try {
+      sessionStorage.setItem(this.name, value);
       localStorage.setItem(this.name, value);
     } catch {
       // Only remembering it is lost.

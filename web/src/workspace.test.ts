@@ -17,6 +17,7 @@ beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
   localStorage.clear();
+  sessionStorage.clear();
 });
 afterEach(() => {
   stops.splice(0).forEach((stop) => stop());
@@ -707,4 +708,21 @@ it("a page without focus leaves its panes as they are when its window changes", 
   vi.mocked(document.hasFocus).mockReturnValue(true);
   press();
   expect(resizes(all.server)).toEqual(["1 60x24", "2 60x24"]);
+});
+
+it("comes back to its own arrangement, not another page's; a new page takes the last", () => {
+  const first = setup();
+  first.list(4, 5, 6);
+  first.ws.arrangement.show({ session: 5 });
+  // Another page of this browser saved since.
+  localStorage.setItem("foo.shown", JSON.stringify({ slots: [[6, 6]] }));
+  const reloaded = setup();
+  reloaded.list(4, 5, 6);
+  expect(reloaded.shown()).toBe(5);
+
+  sessionStorage.clear();
+  localStorage.setItem("foo.shown", JSON.stringify({ slots: [[6, 6]] }));
+  const fresh = setup();
+  fresh.list(4, 5, 6);
+  expect(fresh.shown()).toBe(6);
 });

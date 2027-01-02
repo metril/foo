@@ -57,6 +57,7 @@ const key = (target: Element, init: KeyboardEventInit) =>
 let stops: (() => void)[] = [];
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   // happy-dom draws no dialogs.
   HTMLDialogElement.prototype.showModal ??= function () {};
 });
