@@ -31,7 +31,8 @@ if [ "${1:-}" != e2e ]; then
 fi
 shift
 [ -x "$root/build/dist/foo" ] || { echo "no build/dist/foo; run scripts/build-server.sh" >&2; exit 1; }
-node_run
+# The tests import the protocol, which is generated and not in git.
+node_run gen
 docker build --quiet -t foo-web-e2e "$root/web/e2e" >/dev/null
 
 # The container has no way in and publishes nothing.
