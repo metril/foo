@@ -134,6 +134,9 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
 const itemOf = (target: EventTarget | null) => (target as Element | null)?.closest?.<HTMLElement>("[data-key]") ?? undefined;
 const idOf = (key: string) => Number(key.slice(1));
 
+/** The row that had the keyboard in a list as it gave way to the other kind. */
+let carried: string | undefined;
+
 /** The keys, the mouse and the menu of the list `nav`, and who has its keyboard. */
 export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: boolean; over: boolean }) {
   const { arrangement, model } = workspace;
@@ -185,6 +188,18 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   // A hidden list that is asked for takes the keyboard.
   useLayoutEffect(() => {
     if (over && !ui.renaming.peek()) nav.current!.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }, []);
+
+  // A side and a bar are two lists: the keyboard goes from the one to the other.
+  useLayoutEffect(() => {
+    const list = nav.current!;
+    if (carried !== undefined) (find(carried) ?? list.querySelector<HTMLElement>('[tabindex="0"]'))?.focus();
+    carried = undefined;
+    return () => {
+      if (!list.contains(document.activeElement)) return;
+      carried = itemOf(document.activeElement)?.dataset.key ?? "";
+      queueMicrotask(() => (carried = undefined));
+    };
   }, []);
 
   const layouts = () => workspace.online.peek() && model.layouts.peek();

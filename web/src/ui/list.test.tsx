@@ -337,3 +337,21 @@ it("ignores the click of a drag's release, and no click of the keyboard's after 
   mouse(row("s3"), "click", 0);
   expect(show.mock.calls).toEqual([[{ session: 2 }], [{ session: 3 }]]);
 });
+
+it("carries the keyboard over between a side and a bar, to the same row or else the Tab stop", async () => {
+  page(nine, { names: named });
+  const side = (to: "left" | "top") => act(() => setPrefs({ side: to }));
+  click(row("idle"));
+  focus("s4");
+  side("top");
+  await settle();
+  expect([at(), !!document.activeElement!.closest(".bar")]).toEqual(["s4", true]);
+  side("left");
+  await settle();
+  expect(at()).toBe("s4");
+  // A row a bar has none of.
+  focus("idle");
+  side("top");
+  await settle();
+  expect(at()).toBe("s1");
+});
