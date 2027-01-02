@@ -54,6 +54,8 @@ async function choose(page: Page, side: string): Promise<void> {
 
 /** Inside the window, and nothing in it spills out of it or over another part. */
 async function sound(page: Page, selector: string, parts: string): Promise<void> {
+  // Firefox tells old places for what `content-visibility` skips until the next frame.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0))));
   const faults = await page.locator(selector).evaluate((box, parts) => {
     const faults: string[] = [];
     const out = box.getBoundingClientRect();
