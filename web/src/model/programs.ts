@@ -1,0 +1,55 @@
+// What is known of programs by their names: the icon for one, whether it is a
+// coding agent, and whether it waits for a person.
+import type { IconName } from "../ui/icons.tsx";
+
+const ICONS: Partial<Record<IconName, string>> = {
+  agent: "claude codex aider gemini opencode",
+  editor: "vi vim nvim nano emacs hx helix micro",
+  database: "psql mysql mariadb sqlite3 redis-cli mongosh",
+  monitor: "htop top btop atop iotop",
+  script: "python python3 node ruby deno bun perl",
+  service: "nginx caddy httpd",
+  log: "journalctl tail less",
+  deploy: "terraform kubectl ansible-playbook",
+};
+const KINDS = new Map(
+  Object.entries(ICONS).flatMap(([kind, programs]) => programs.split(" ").map((p) => [p, kind as IconName])),
+);
+
+const AGENTS = new Set(ICONS.agent!.split(" "));
+
+/** In front, one of these has nothing to do until a person does: "idle", not "working". */
+const INTERACTIVE = new Set(
+  [
+    // Shells, as the server knows them.
+    "sh bash zsh fish dash ksh mksh ash csh tcsh nu xonsh pwsh",
+    // Prompts of languages and databases.
+    "python ipython node deno bun irb pry ghci lua julia r scala erl iex clojure",
+    "psql mysql mariadb sqlite3 redis-cli mongosh",
+    // Elsewhere, and what holds other programs.
+    "ssh mosh mosh-client telnet tmux screen zellij",
+    // Pagers and editors.
+    "less more most man vi vim nvim nano emacs hx helix micro kak",
+    ICONS.agent,
+  ]
+    .join(" ")
+    .split(" "),
+);
+
+export function programIcon(name: string, title: string): IconName {
+  const words = title.split(" ");
+  // Programs put their name first, or last as vim does.
+  for (const word of [name, words[0]!, words.at(-1)!]) {
+    const kind = KINDS.get(word.slice(word.lastIndexOf("/") + 1).toLowerCase());
+    if (kind) return kind;
+  }
+  return "shell";
+}
+
+export const isAgent = (program: string) => AGENTS.has(program);
+
+export function isInteractive(program: string): boolean {
+  // "tmux: client" is how tmux names itself, and "python3.12" is python.
+  const name = program.toLowerCase().split(":")[0]!;
+  return INTERACTIVE.has(name) || INTERACTIVE.has(name.replace(/[\d.]+$/, ""));
+}

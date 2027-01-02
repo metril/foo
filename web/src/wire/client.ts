@@ -2,7 +2,7 @@
 // input, and the acknowledgements of docs/protocol.md.
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
-  type Attached, ClientMessageSchema, type ClientMessage, type Event, type PaneInfo, type PolicyRequest,
+  type Attached, ClientMessageSchema, type ClientMessage, type Event, type ListReply, type PolicyRequest,
   ServerMessageSchema, type ServerMessage,
 } from "../gen/foo_pb.ts";
 import { CONTROL, encodeFrame, FrameReader, INPUT, OUTPUT, SNAPSHOT } from "./frames.ts";
@@ -23,7 +23,7 @@ export class FooError extends Error {
  * promise that it settles runs. Payloads are not copied.
  */
 export interface ClientEvents {
-  list?(panes: PaneInfo[]): void;
+  list?(reply: ListReply): void;
   event?(event: Event): void;
   /** A reply to `attach`, or a pane restarted by the server. */
   attached?(attached: Attached): void;
@@ -49,6 +49,8 @@ interface Owed {
 export class FooClient {
   /** 0 until greeted. */
   version = 0;
+  /** The same while the host does not reuse numbers; "" below version 3. */
+  instance = "";
   private readonly reader = new FrameReader((type, channel, payload) => this.frame(type, channel, payload));
   private readonly waiting = new Map<number, Waiting>();
   private readonly owed = new Map<number, Owed>();
@@ -144,8 +146,8 @@ export class FooClient {
       const error = new FooError(body.value.code, body.value.message);
       return waiting ? waiting.reject(error) : this.on.error?.(error);
     }
-    if (body.case === "helloReply") this.version = body.value.version;
-    else if (body.case === "listReply") this.on.list?.(body.value.panes);
+    if (body.case === "helloReply") ({ version: this.version, instance: this.instance } = body.value);
+    else if (body.case === "listReply") this.on.list?.(body.value);
     else if (body.case === "attached") {
       // What was owed belongs to the stream before.
       this.forget(body.value.pane);

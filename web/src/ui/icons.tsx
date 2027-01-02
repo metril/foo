@@ -24,28 +24,3 @@ export function Icon({ name }: { name: IconName }) {
     </svg>
   );
 }
-
-const PROGRAMS: Partial<Record<IconName, string>> = {
-  agent: "claude codex aider gemini opencode",
-  editor: "vi vim nvim nano emacs hx helix micro",
-  database: "psql mysql mariadb sqlite3 redis-cli mongosh",
-  monitor: "htop top btop atop iotop",
-  script: "python python3 node ruby deno bun perl",
-  service: "nginx caddy httpd",
-  log: "journalctl tail less",
-  deploy: "terraform kubectl ansible-playbook",
-};
-const KINDS = new Map(
-  Object.entries(PROGRAMS).flatMap(([kind, programs]) => programs.split(" ").map((p) => [p, kind as IconName])),
-);
-
-/** From the program's name, as far as the pane's name or title tells it. */
-export function programIcon(name: string, title: string): IconName {
-  const words = title.split(" ");
-  // Programs put their name first, or last as vim does.
-  for (const word of [name, words[0]!, words.at(-1)!]) {
-    const kind = KINDS.get(word.slice(word.lastIndexOf("/") + 1).toLowerCase());
-    if (kind) return kind;
-  }
-  return "shell";
-}

@@ -1,8 +1,8 @@
 // The page once logged in: the sessions, and the shown one's pane.
 import { useLayoutEffect } from "preact/hooks";
 import type { Link } from "../link/link.ts";
+import { sessionName } from "../model/status.ts";
 import type { Sessions } from "../sessions.ts";
-import { sessionName } from "./names.ts";
 import { PaneCard, type Terminals } from "./PaneCard.tsx";
 import { SessionList } from "./SessionList.tsx";
 

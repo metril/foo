@@ -29,7 +29,7 @@ export class Sessions {
   readonly gone = signal<PaneInfo | undefined>(undefined);
   /** What the link's client is to call. */
   readonly events: ClientEvents = {
-    list: (panes) => this.listed(panes),
+    list: ({ panes }) => this.listed(panes),
     event: (event) => this.event(event),
     attached: (attached) => this.of(attached.pane)?.attached(attached),
     output: (pane, bytes) => this.of(pane)?.output(bytes),

@@ -278,6 +278,9 @@ it("greets each new stream and hands out the client", async () => {
   };
   socket.say({ t: "server", up: true });
   expect(link.serverUp.value).toBe(true);
+  let hello: unknown;
+  new FrameReader((_, __, payload) => (hello = fromBinary(ClientMessageSchema, payload).body.value)).push(socket.sent.at(-1) as Uint8Array);
+  expect(hello).toMatchObject({ minVersion: 1, maxVersion: 3 });
   answer();
   await until(() => link.client.value);
   expect(link.client.value!.version).toBe(2);

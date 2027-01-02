@@ -1,0 +1,145 @@
+// The host's sessions and panes as it told them. A signal, and each object in
+// it, changes only when what it holds does, so that little is drawn again.
+import { create, type DescMessage, equals, type MessageShape } from "@bufbuild/protobuf";
+import { batch, type ReadonlySignal, type Signal, signal } from "@preact/signals";
+import {
+  type Event, type ListReply, type PaneInfo, PaneInfoSchema, type PaneStatus, type Session, SessionSchema,
+} from "../gen/foo_pb.ts";
+
+/** The version from which the host keeps sessions. */
+const LAYOUTS = 3;
+
+/** What is held, if it says the same as `next`. */
+function kept<D extends DescMessage>(schema: D, held: MessageShape<D> | undefined, next: MessageShape<D>): MessageShape<D> {
+  return held && equals(schema, held, next) ? held : next;
+}
+
+/** Below version 3 each pane is a session of its own. */
+const madeUp = (pane: number): Session =>
+  create(SessionSchema, { session: pane, tabs: [{ tab: pane, root: { weight: 1, kind: { case: "pane", value: pane } } }] });
+
+const same = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+
+function set<T>(held: Signal<readonly T[]>, next: readonly T[]): void {
+  if (!same(held.peek(), next)) held.value = next;
+}
+
+export class HostModel {
+  private readonly allSessions = signal<readonly Session[]>([]);
+  private readonly allPanes = signal<ReadonlyMap<number, PaneInfo>>(new Map());
+  private readonly hasLayouts = signal(false);
+  private readonly hostKey = signal("");
+  /** In order. */
+  readonly sessions: ReadonlySignal<readonly Session[]> = this.allSessions;
+  readonly panes: ReadonlySignal<ReadonlyMap<number, PaneInfo>> = this.allPanes;
+  readonly layouts: ReadonlySignal<boolean> = this.hasLayouts;
+  /** What is saved about this host goes under this; "" until known. */
+  readonly key: ReadonlySignal<string> = this.hostKey;
+
+  /** The order last told: it may name a session that is told only after it. */
+  private order: readonly number[] = [];
+  /** The host's clock less the local monotonic one. */
+  private ahead = Date.now() - performance.now();
+
+  constructor(private readonly hostId: () => string) {}
+
+  listed(reply: ListReply, instance: string, version: number): void {
+    const layouts = version >= LAYOUTS;
+    if (reply.nowMs) this.ahead = Number(reply.nowMs) - performance.now();
+    batch(() => {
+      this.hasLayouts.value = layouts;
+      this.hostKey.value = layouts && instance ? `${this.hostId()}.${instance}` : "";
+
+      const panes = this.allPanes.peek();
+      const next = new Map(reply.panes.map((p) => [p.pane, kept(PaneInfoSchema, panes.get(p.pane), p)]));
+      if (next.size !== panes.size || [...next].some(([id, p]) => panes.get(id) !== p)) this.allPanes.value = next;
+
+      const sessions = new Map(this.allSessions.peek().map((s) => [s.session, s]));
+      const told = layouts ? reply.sessions : reply.panes.map((p) => madeUp(p.pane));
+      this.order = [];
+      set(this.allSessions, told.map((s) => kept(SessionSchema, sessions.get(s.session), s)));
+    });
+  }
+
+  event({ pane, kind }: Event): void {
+    switch (kind.case) {
+      case "created":
+        batch(() => {
+          this.put(kind.value);
+          if (!this.hasLayouts.peek()) this.session(madeUp(pane));
+        });
+        return;
+      case "exited": {
+        const panes = new Map(this.allPanes.peek());
+        batch(() => {
+          if (panes.delete(pane)) this.allPanes.value = panes;
+          if (!this.hasLayouts.peek()) this.closed(pane);
+        });
+        return;
+      }
+      case "title":
+        return this.change(pane, { title: kind.value });
+      case "cwd":
+        return this.change(pane, { cwd: kind.value });
+      case "renamed":
+        return this.change(pane, { name: kind.value });
+      case "asksSecret":
+        return this.change(pane, { asksSecret: kind.value });
+      case "status":
+        this.atLeast(kind.value);
+        return this.change(pane, { status: kind.value });
+      case "session":
+        return this.session(kind.value);
+      case "sessionClosed":
+        return this.closed(kind.value);
+      case "order":
+        this.order = kind.value.sessions;
+        return this.sort([...this.allSessions.peek()]);
+    }
+  }
+
+  /** The host's time now. */
+  clock(): number {
+    return this.ahead + performance.now();
+  }
+
+  /**
+   * A status cannot be of the future. Without this, a look taken just after it
+   * arrived could count as older than what it saw.
+   */
+  private atLeast({ attention, agent, command }: PaneStatus): void {
+    for (const at of [attention?.atMs, agent?.atMs, command?.startedMs, command?.endedMs]) {
+      if (at !== undefined) this.ahead = Math.max(this.ahead, Number(at) - performance.now());
+    }
+  }
+
+  private put(info: PaneInfo): void {
+    const panes = this.allPanes.peek();
+    const next = kept(PaneInfoSchema, panes.get(info.pane), info);
+    if (next !== panes.get(info.pane)) this.allPanes.value = new Map(panes).set(info.pane, next);
+  }
+
+  private change(pane: number, part: Partial<PaneInfo>): void {
+    const info = this.allPanes.peek().get(pane);
+    if (info) this.put({ ...info, ...part });
+  }
+
+  private session(session: Session): void {
+    const sessions = [...this.allSessions.peek()];
+    const at = sessions.findIndex((s) => s.session === session.session);
+    if (at < 0) sessions.push(session);
+    else sessions[at] = kept(SessionSchema, sessions[at], session);
+    this.sort(sessions);
+  }
+
+  private closed(session: number): void {
+    set(this.allSessions, this.allSessions.peek().filter((s) => s.session !== session));
+  }
+
+  /** Those the order does not name stay where they are, at the end. */
+  private sort(sessions: Session[]): void {
+    const at = new Map(this.order.map((id, i) => [id, i]));
+    const place = (s: Session) => at.get(s.session) ?? this.order.length;
+    set(this.allSessions, sessions.sort((a, b) => place(a) - place(b)));
+  }
+}

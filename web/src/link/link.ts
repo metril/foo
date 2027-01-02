@@ -409,7 +409,7 @@ export class Link {
   private greet(socket: WebSocket): void {
     const client = new FooClient((bytes) => socket.send(bytes as Uint8Array<ArrayBuffer>), this.events);
     this.stream = client;
-    const hello = create(HelloSchema, { minVersion: 1, maxVersion: 2, clientId: "foo-web", compression: true });
+    const hello = create(HelloSchema, { minVersion: 1, maxVersion: 3, clientId: "foo-web", compression: true });
     client.request({ case: "hello", value: hello }).then(
       () => {
         if (this.stream !== client) return;

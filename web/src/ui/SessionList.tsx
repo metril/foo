@@ -2,10 +2,11 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { PaneInfo } from "../gen/foo_pb.ts";
 import type { Link } from "../link/link.ts";
+import { programIcon } from "../model/programs.ts";
+import { folder, sessionName } from "../model/status.ts";
 import type { Sessions } from "../sessions.ts";
-import { Icon, programIcon } from "./icons.tsx";
+import { Icon } from "./icons.tsx";
 import { useMenu } from "./Menu.tsx";
-import { folder, sessionName } from "./names.ts";
 
 interface EndProps {
   name: string;

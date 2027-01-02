@@ -2,12 +2,13 @@
 import { computed, useSignal } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { PaneInfo } from "../gen/foo_pb.ts";
+import { programIcon } from "../model/programs.ts";
+import { folder, sessionName } from "../model/status.ts";
 import { PaneStream } from "../pane.ts";
 import { SecretPrompt } from "../secret.ts";
 import type { Sessions } from "../sessions.ts";
 import type { CreateView } from "../term/view.ts";
-import { Icon, programIcon } from "./icons.tsx";
-import { folder, sessionName } from "./names.ts";
+import { Icon } from "./icons.tsx";
 import { PasswordField } from "./PasswordField.tsx";
 
 export interface Terminals {
