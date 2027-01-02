@@ -65,22 +65,26 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
     return of && views.tab(of);
   };
   const all = entries.map((entry) => ({ entry, key: keyOf(entry), view: viewOf(entry) }));
-  // Filtered and ranked as the words or the rows change, not as a state does: a
-  // row that is found stays, where it is.
+  // Ranked as the words change, and only then: a row that is found keeps its
+  // place, so that none moves under the highlight, and what is new goes last.
+  const ranked = useRef<{ query: string; keys: string[] }>(undefined);
   const found = useMemo(() => {
     const find = finder(query);
-    return new Map(
-      all
-        .flatMap(({ entry, key, view }) => {
-          const now = view?.peek();
-          const rank = now && find(now, entry.where);
-          return rank === undefined ? [] : [[key, rank] as const];
-        })
-        .sort((a, b) => a[1] - b[1]),
-    );
+    const kept = ranked.current?.query === query ? ranked.current.keys : [];
+    const held = new Set(kept);
+    const fresh = all
+      .flatMap(({ entry, key, view }) => {
+        const now = held.has(key) ? undefined : view?.peek();
+        const rank = now && find(now, entry.where);
+        return rank === undefined ? [] : [[key, rank] as const];
+      })
+      .sort((a, b) => a[1] - b[1])
+      .map(([key]) => key);
+    ranked.current = { query, keys: [...kept, ...fresh] };
+    return ranked.current.keys;
   }, [query, entries]);
   const byKey = new Map(all.map((row) => [row.key, row]));
-  const rows = [...found.keys()].flatMap((key) => {
+  const rows = found.flatMap((key) => {
     const row = byKey.get(key);
     return row?.view?.peek() ? [row] : [];
   });
@@ -275,7 +279,8 @@ function HitRow({ of, view, depth, where, dir, holder, same, chosen, number, ove
       class={`hit ${now.state}`}
       role="option"
       aria-selected={chosen}
-      aria-label={[now.name, path || holder, now.words].filter(Boolean).join(", ")}
+      // A row indented under its session says which, folder or none.
+      aria-label={[now.name, path, where ? "" : holder, now.words].filter(Boolean).join(", ")}
       style={depth ? { paddingLeft: `${12 + 22 * depth}px` } : undefined}
       // Only where the pointer moves: a list that scrolls under it changes nothing.
       onPointerMove={() => chosen || over(of)}

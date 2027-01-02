@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 import { closeFilter, commands, shown, ui } from "../commands.ts";
 import { Icon } from "./icons.tsx";
 
-/** `found`: the keys of what the words found, among the rows that hold it. */
+/** `found`: the keys of what the words found, the best first. */
 export function Filter({ found }: { found?: ReadonlySet<string> }) {
   const open = ui.filter.value;
   return (
@@ -45,7 +45,11 @@ function Field({ query, found }: { query: string; found?: ReadonlySet<string> })
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") closeFilter(true);
     else if (event.key === "ArrowDown") rows()[0]?.focus();
-    else if (event.key === "Enter") rows().find((row) => found?.has(row.dataset.key!))?.click();
+    else if (event.key === "Enter") {
+      const shown = new Map(rows().map((row) => [row.dataset.key!, row]));
+      const best = [...(found ?? [])].find((key) => shown.has(key));
+      if (best) shown.get(best)!.click();
+    }
     else return;
     event.preventDefault();
   };

@@ -456,3 +456,68 @@ it("still says it is reconnecting, and what the host says is wrong, while Activi
   });
   expect($(".sidebar .said").textContent).toBe("Reconnecting…");
 });
+
+const listed = (workspace: Workspace, sessions: Record<number, string>) =>
+  act(() =>
+    workspace.events.list!(
+      create(ListReplySchema, {
+        panes: Object.keys(sessions).map((id) => info(Number(id))),
+        sessions: Object.entries(sessions).map(([id, name]) => ({ session: Number(id), name, tabs: [{ tab: Number(id), root: leaf(Number(id)) }] })),
+        nowMs: 1_000_000n,
+      }),
+    ),
+  );
+
+it("ranks again only as the words change: a new row goes last, and the highlight stays", () => {
+  const { workspace } = page(three, { 1: "web", 2: "build tests", 3: "docs" });
+  run("picker");
+  type(field(), "build");
+  expect([hitNames(), chosen()]).toEqual([["build tests"], "build tests"]);
+  listed(workspace, { 1: "web", 2: "build tests", 3: "docs", 4: "build" });
+  expect([hitNames(), chosen()]).toEqual([["build tests", "build"], "build tests"]);
+  type(field(), "buil");
+  type(field(), "build");
+  expect(hitNames()).toEqual(["build", "build tests"]);
+});
+
+it("opens by Return in the filter the best-ranked match, and moves no row", async () => {
+  const { workspace } = page(three, { 1: "web", 2: "old api", 3: "api" });
+  run("filter");
+  type(filter(), "api");
+  expect(rowNames()).toEqual(["web", "old api", "api"]);
+  press("Enter");
+  await settle();
+  expect([workspace.arrangement.focused.value, rowNames()]).toEqual([3, ["web", "old api", "api"]]);
+});
+
+it("names a nested pane's session in its label also when it shows a folder", () => {
+  page([[1], [2, 3]], names);
+  run("picker");
+  expect($("#hit-p3 .sub").textContent).toBe("api");
+  expect($("#hit-p3").getAttribute("aria-label")).toMatch(/, api, orders$/);
+});
+
+it("lets a list brought up go although a press in it is never reported as released", async () => {
+  act(() => setPrefs({ hidden: true }));
+  page(three, names);
+  const down = (on: Element) => act(() => void on.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+  // FakeView's terminal takes no keyboard of the document's: something outside does.
+  const out = document.createElement("button");
+  const leave = () => act(async () => out.focus());
+  // The window is left during the press.
+  run("toList");
+  down($(".sidebar"));
+  act(() => void dispatchEvent(new Event("blur")));
+  document.body.append(out);
+  await leave();
+  expect($(".sidebar")).toBeNull();
+  // The keyboard goes during the press, and the next press is elsewhere.
+  run("toList");
+  down($(".sidebar"));
+  await leave();
+  expect($(".sidebar")).toBeTruthy();
+  down($(".panes"));
+  await settle();
+  expect($(".sidebar")).toBeNull();
+  out.remove();
+});
