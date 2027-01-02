@@ -273,3 +273,46 @@ it("opens a program's link only for web addresses, with the modifier key, unatta
     ["HTTP://example.com/b", "_blank", "noopener,noreferrer"],
   ]);
 });
+
+/** An input method's events, as a browser that is behind delivers them: before any timer. */
+function ime(textarea: HTMLTextAreaElement) {
+  const key = (keyCode: number, name = "Process") =>
+    textarea.dispatchEvent(Object.defineProperty(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }), "keyCode", { value: keyCode }));
+  const composed = (type: string, data: string) =>
+    textarea.dispatchEvent(Object.defineProperty(new CompositionEvent(type, { bubbles: true }), "data", { value: data }));
+  const compose = (word: string) => {
+    key(229);
+    composed("compositionstart", "");
+    textarea.value += word;
+    composed("compositionupdate", word);
+    composed("compositionend", word);
+  };
+  return { key, compose };
+}
+
+it("sends each composed word once when only some of the timers ran before the next", () => {
+  const { textarea, sent } = view();
+  const { compose } = ime(textarea);
+  const due: (() => void)[] = [];
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void) => due.push(run)) as unknown as typeof setTimeout);
+  compose("日本");
+  // The first, which looks for what a key left without composing, and no more.
+  due.shift()!();
+  compose("語");
+  while (due.length) due.shift()!();
+  expect(sent.join("")).toBe("日本語");
+});
+
+it("loses no composed word to a key that follows at once, nor what the word's commit brings", async () => {
+  const { textarea, sent } = view();
+  const { key, compose } = ime(textarea);
+  const timers = () => new Promise((done) => setTimeout(done));
+  compose("日本");
+  key(13, "Enter");
+  await timers();
+  compose("語");
+  // A mark that the commit of the word adds, after its end.
+  textarea.value += "。";
+  await timers();
+  expect(sent.join("")).toBe("日本\r語。");
+});

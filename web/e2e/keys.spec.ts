@@ -146,6 +146,25 @@ test("an input method's letter after the prefix is the command, and no more of i
   expect(await got(host, page)).toBe("日本語done\n");
 });
 
+// A slow page may hear what is typed before the timers that follow it run.
+test("words composed on a slow page arrive once each", async ({ page, context, host, faults, browserName }) => {
+  test.skip(browserName !== "chromium", "only Chromium can be given an input method");
+  await typed(host, page, faults);
+  const cdp = await context.newCDPSession(page);
+  const key = (type: "rawKeyDown" | "keyUp", name: string, code: number) =>
+    cdp.send("Input.dispatchKeyEvent", { type, key: name, code: "KeyZ", windowsVirtualKeyCode: code });
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 20 });
+  const words = ["日本", "語", "中文", "한글", "かな", "漢字"];
+  for (const word of [...words, ...words]) {
+    await key("rawKeyDown", "Process", 229);
+    await cdp.send("Input.imeSetComposition", { text: "a", selectionStart: 1, selectionEnd: 1 });
+    await key("keyUp", "a", 65);
+    await cdp.send("Input.insertText", { text: word });
+  }
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  expect(await got(host, page)).toBe(`${words.join("").repeat(2)}done\n`);
+});
+
 test("the prefix twice gives the program one Ctrl+B", async ({ page, host, faults }) => {
   await typed(host, page, faults);
   await tmux(page, "Control+b");

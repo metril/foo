@@ -83,6 +83,20 @@ export const createView: CreateView = (el, on) => {
     return false;
   });
 
+  // Composed text is sent as its composition ends. xterm.js reads it from the
+  // textarea a timer later, and a busy page hears more typing before that: it
+  // then sends a word twice, or not at all. Taken out of the textarea here,
+  // after xterm.js has heard the end, there is nothing left for it to send, but
+  // what is typed on after it.
+  el.addEventListener("compositionend", ({ data }) => {
+    const textarea = term.textarea!;
+    const at = textarea.value.lastIndexOf(data);
+    // Not there: xterm.js has sent it already, for a key that ended it.
+    if (!data || at < 0) return;
+    textarea.value = textarea.value.slice(0, at) + textarea.value.slice(at + data.length);
+    term.input(data);
+  });
+
   const encoder = new TextEncoder();
   const paste = (text: string) => term.paste(text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
   // Pastes are taken over, without control characters but tab and the ends of
