@@ -129,6 +129,23 @@ impl Layout {
         self.sessions.iter().find(|s| s.session == id)
     }
 
+    /// The panes of a session, in the order of its tabs.
+    pub fn panes_of(&self, session: u32) -> Option<Vec<u32>> {
+        fn add(node: &pb::Node, into: &mut Vec<u32>) {
+            match &node.kind {
+                Some(Kind::Pane(p)) => into.push(*p),
+                Some(Kind::Split(s)) => s.children.iter().for_each(|c| add(c, into)),
+                None => {}
+            }
+        }
+        let mut panes = Vec::new();
+        let tabs = &self.session(session)?.tabs;
+        tabs.iter()
+            .filter_map(|t| t.root.as_ref())
+            .for_each(|r| add(r, &mut panes));
+        Some(panes)
+    }
+
     pub fn sessions(&self) -> &[pb::Session] {
         &self.sessions
     }

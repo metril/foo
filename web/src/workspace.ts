@@ -4,7 +4,7 @@ import { create, equals, type MessageInitShape } from "@bufbuild/protobuf";
 import { batch, effect, signal, untracked } from "@preact/signals";
 import { Arrangement } from "./arrangement.ts";
 import {
-  CloseReply_Result, CloseSchema, CreateSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
+  CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
   PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, type TargetSchema,
 } from "./gen/foo_pb.ts";
 import type { Link } from "./link/link.ts";
@@ -171,19 +171,34 @@ export class Workspace {
     if (reply?.case === "createReply") this.arrangement.show({ session: reply.value.pane, pane: reply.value.pane });
   }
 
-  /** Ends every pane of a session. */
-  async end(session: number): Promise<void> {
+  /**
+   * Ends every pane of a session. Without `force`, a version 3 host ends none
+   * if any is busy, and those are returned.
+   */
+  async end(session: number, force = true): Promise<readonly number[]> {
     const client = this.client;
     const tabs = this.model.sessions.peek().find((s) => s.session === session)?.tabs;
-    if (!client || !tabs) return;
-    const requests = tabs.flatMap((tab) => panesOf(tab.root)).map((pane) => {
-      this.arrangement.ending(pane);
-      return client.request({ case: "kill", value: create(KillSchema, { pane }) }).catch((error: unknown) => {
-        this.arrangement.spared(pane);
+    if (!client || !tabs) return [];
+    const panes = tabs.flatMap((tab) => panesOf(tab.root));
+    // Before they go: the view is not to follow them.
+    for (const pane of panes) this.arrangement.ending(pane);
+    const spare = (pane: number) => this.arrangement.spared(pane);
+    const failure = "Couldn't end the session";
+    if (this.model.layouts.peek()) {
+      const value = create(EndSessionSchema, { session, force });
+      const reply = await this.asked(failure, client.request({ case: "endSession", value }));
+      const busy = reply?.case === "endSessionReply" ? reply.value.busy : [];
+      if (!reply || busy.length) panes.forEach(spare);
+      return busy;
+    }
+    const requests = panes.map((pane) =>
+      client.request({ case: "kill", value: create(KillSchema, { pane }) }).catch((error: unknown) => {
+        spare(pane);
         throw error;
-      });
-    });
-    await this.asked("Couldn't end the session", Promise.all(requests));
+      }),
+    );
+    await this.asked(failure, Promise.all(requests));
+    return [];
   }
 
   /** A shell beside the pane, or below it, in its folder. */

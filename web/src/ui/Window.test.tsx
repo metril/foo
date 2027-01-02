@@ -484,7 +484,7 @@ async function arranged(...sessions: number[][][]) {
   draw();
   await vi.waitFor(() => expect(views.length).toBe(sessions[0]![0]!.length));
   await vi.waitFor(() => expect(server.all("attach").length).toBe(views.length));
-  const answer = (kind: "close" | "create" | "place" | "setWeights" | "rename", body: object, at = -1) =>
+  const answer = (kind: "close" | "endSession" | "create" | "place" | "setWeights" | "rename", body: object, at = -1) =>
     act(async () => {
       server.say(body as never, server.all(kind).at(at)!.id);
       await new Promise((done) => setTimeout(done));
@@ -758,23 +758,32 @@ it("moves a pane in the Move mode: drawn at once, sent on Return, forgotten on E
   expect(inputs(server)).toEqual([]);
 });
 
-it("asks before ending a session only if something in it runs", async () => {
-  const { server, event } = await arranged([[1]]);
+it("ends a session as the host says: at once if nothing is busy, else naming what runs and by force", async () => {
+  const { server, event, answer } = await arranged([[1]]);
   const end = () => {
     after(">");
     for (const name of ["Sessions", "End session"]) {
       act(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent!.startsWith(name))!.click());
     }
   };
+  const asked = () => server.all("endSession").map((r) => [r.session, r.force]);
+  const busy = (panes: number[]) => answer("endSession", { case: "endSessionReply", value: { busy: panes } });
+  // What the page knows of the program does not decide: the host does.
   event(1, { case: "status", value: { program: "htop" } });
   end();
-  expect($("dialog").textContent).toContain("The program in it will be closed.");
-  expect(server.all("kill")).toEqual([]);
+  expect([asked(), $("dialog")]).toEqual([[[1, false]], null]);
+  await busy([]);
+  expect($("dialog")).toBeNull();
+  end();
+  await busy([1]);
+  expect($("dialog p").textContent).toBe("End htop? Still running: htop.");
   press("Escape", {}, $("dialog"));
   act(() => void $("dialog")?.dispatchEvent(new Event("close")));
-  event(1, { case: "status", value: { program: "bash" } });
+  expect(asked()).toEqual([[1, false], [1, false]]);
   end();
-  expect([$("dialog"), server.all("kill").map((k) => k.pane)]).toEqual([null, [1]]);
+  await busy([1]);
+  act(() => $<HTMLButtonElement>("dialog .primary").click());
+  expect([$("dialog"), asked().at(-1), server.all("kill")]).toEqual([null, [1, true], []]);
 });
 
 it("lets go of a name being changed when another client takes its pane away", async () => {
@@ -806,7 +815,7 @@ it("asks nothing before ending an idle session from its row", async () => {
   const { server } = await arranged([[1]]);
   press("F10", { shiftKey: true }, rows()[0]!);
   act(() => document.querySelector<HTMLElement>("[role=menuitem]")!.click());
-  expect([$("dialog"), server.all("kill").map((k) => k.pane)]).toEqual([null, [1]]);
+  expect([$("dialog"), server.all("endSession").map((r) => r.force), server.all("kill")]).toEqual([null, [false], []]);
 });
 
 it("says once in the header that the browser will not paste", async () => {

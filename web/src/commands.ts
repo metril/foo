@@ -4,7 +4,6 @@ import { type Signal, signal } from "@preact/signals";
 import type { Node, Session, Tab } from "./gen/foo_pb.ts";
 import { panesOf, sessionView } from "./model/status.ts";
 import { beside, border, layout, type Move, prune, type Rect, shifted, smallest, swap } from "./model/tree.ts";
-import { isShell } from "./model/programs.ts";
 import type { Workspace } from "./workspace.ts";
 
 export const PREFIX = "Ctrl+B";
@@ -69,7 +68,7 @@ export interface Ui {
   /** A pane being dragged by its header, and what it is over. */
   drag: Signal<{ pane: number; over?: Over } | undefined>;
   menu: Signal<{ pane: number; x: number; y: number } | undefined>;
-  dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean } | undefined>;
+  dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean; running: string } | undefined>;
   renaming: Signal<{ session: number } | { tab: number } | undefined>;
   /** Said in a pane's header. */
   said: Signal<{ pane: number; text: string } | undefined>;
@@ -140,28 +139,20 @@ function onScreen(): Map<number, Rect> {
   return rects;
 }
 
-/** A shell with nothing in front of it loses nothing by ending. */
-function running(pane: number): boolean {
-  const info = workspace.model.panes.value.get(pane);
-  if (!info) return false;
-  const { status, name } = info;
-  // Below version 3 nothing says.
-  if (!status) return true;
-  const { command, program } = status;
-  if (command && command.endedMs === undefined) return true;
-  const front = program || (name === "shell" ? "" : name);
-  return front !== "" && !isShell(front);
-}
-
-/** Ends every pane of a session, asking first if that would stop something. */
+/** Ends every pane of a session, asking first if the host says that would stop something. */
 export function endSession(id: number): void {
-  const session = workspace.model.sessions.peek().find((s) => s.session === id);
-  if (!session) return;
-  const panes = session.tabs.flatMap((tab) => panesOf(tab.root));
-  if (!panes.some(running)) return void workspace.end(id);
   const info = (pane: number) => workspace.model.panes.peek().get(pane);
-  const name = sessionView(session, info, (pane) => workspace.seen.at(pane), "", focused())?.name ?? "";
-  ui.dialog.value = { kind: "end", session: id, name, several: panes.length > 1 };
+  const ask = (busy: readonly number[]) => {
+    const session = workspace.model.sessions.peek().find((s) => s.session === id);
+    if (!session) return;
+    const name = sessionView(session, info, (pane) => workspace.seen.at(pane), "", focused())?.name ?? "";
+    const several = session.tabs.flatMap((tab) => panesOf(tab.root)).length > 1;
+    const programs = busy.map((pane) => info(pane)?.status?.program || info(pane)?.name).filter(Boolean);
+    ui.dialog.value = { kind: "end", session: id, name, several, running: [...new Set(programs)].join(", ") };
+  };
+  // Below version 3 nothing says, so it always asks.
+  if (!workspace.model.layouts.peek()) return ask([]);
+  void workspace.end(id, false).then((busy) => busy.length && ask(busy));
 }
 
 const toFocused = () => workspace.arrangement.focus(workspace.arrangement.focused.peek());

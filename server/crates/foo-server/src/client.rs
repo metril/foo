@@ -734,6 +734,10 @@ impl Client {
                 Ok(reply) => self.reply(id, Reply::CloseReply(reply)),
                 Err((code, text)) => self.error(id, code, &text),
             },
+            Request::EndSession(end) => match server.end_session(&end) {
+                Ok(reply) => self.reply(id, Reply::EndSessionReply(reply)),
+                Err((code, text)) => self.error(id, code, &text),
+            },
             Request::Report(report) => self.arranged(id, server.report(report)),
             // The Mac applies what it allows; nothing here waits for it.
             Request::PolicyReply(_) => {}

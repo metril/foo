@@ -29,6 +29,7 @@ message ClientMessage {
     MoveSession move_session = 16;
     Close close = 17;
     Report report = 18;
+    EndSession end_session = 19;
   }
 }
 
@@ -48,6 +49,7 @@ message ServerMessage {
     Done done = 9;
     // Version 3.
     CloseReply close_reply = 10;
+    EndSessionReply end_session_reply = 11;
   }
 }
 
@@ -181,6 +183,19 @@ message CloseReply {
   Result result = 1;
   // Where a kept pane is now.
   uint32 session = 2;
+}
+
+// Ends every pane of a session, unless one is busy: anything but an idle shell,
+// as `Close` has it. Answered by EndSessionReply. Version 3.
+message EndSession {
+  uint32 session = 1;
+  // End them all, busy or not.
+  bool force = 2;
+}
+
+message EndSessionReply {
+  // The busy panes, in which case nothing was ended; else empty.
+  repeated uint32 busy = 1;
 }
 
 message Ack {

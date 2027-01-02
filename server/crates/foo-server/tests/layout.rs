@@ -490,3 +490,33 @@ fn a_return_just_sent_keeps_the_shell() {
     assert_eq!(close(&mut c, shell).0, Closed::Ended);
     c.exit(shell);
 }
+
+fn end_session(c: &mut Client, session: u32, force: bool) -> Vec<u32> {
+    match c.request(Request::EndSession(pb::EndSession { session, force })) {
+        Reply::EndSessionReply(r) => r.busy,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_session_with_a_busy_pane_is_ended_only_by_force() {
+    let fx = Fixture::new();
+    let mut c = fx.connect();
+    let first = c.create("exec cat");
+    let second = c.create_at(&["cat"], To::Session(first));
+    let away = c.create("exec cat");
+    settle();
+    assert_eq!(end_session(&mut c, first, false), [first, second]);
+    assert_eq!(c.list().len(), 3);
+    assert_eq!(end_session(&mut c, first, true), Vec::<u32>::new());
+    c.exit(first);
+    c.exit(second);
+    assert_eq!(c.list()[0].pane, away);
+    assert_eq!(
+        c.refused(Request::EndSession(pb::EndSession {
+            session: 999,
+            force: true
+        })),
+        "no_such_session"
+    );
+}

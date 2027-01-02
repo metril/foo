@@ -118,7 +118,9 @@ copy it. Browsers also restrict the clipboard there.
 ## Closing a pane
 Closing ends an idle shell, and its `&` jobs end with it. A pane running
 anything, one with a stopped (Ctrl-Z) program, or one sent a Return within the
-last second is kept, in a session of its own.
+last second is kept, in a session of its own. "End session" ends every pane:
+the page asks first, naming what runs, if the host finds one that a close would
+keep. With a server older than this it always asks.
 
 ## Shell integration
 A login shell started by Foo marks its prompts and commands (OSC 133) and

@@ -188,6 +188,10 @@ reported, if still a folder, else the home directory.
   is `KEPT`, in a new session right
   after its old one, or where it is if it was that session's only pane.
   `CloseReply.session` is where it is. `Kill` ends any pane.
+- `EndSession` ends every pane of a session, deciding and acting in one step.
+  Without `force`, if any pane is one `Close` would keep, nothing is ended and
+  `EndSessionReply.busy` names those panes. Otherwise, and with `force`, all
+  are ended and `busy` is empty.
 
 Each change is saved in `<runtime>/layout` and then told to every client of
 version 3, with pane 0: `Event.session` for each session that is new or has

@@ -178,6 +178,14 @@ public nonisolated struct Foo_V1_ClientMessage: Sendable {
     set {body = .report(newValue)}
   }
 
+  public var endSession: Foo_V1_EndSession {
+    get {
+      if case .endSession(let v)? = body {return v}
+      return Foo_V1_EndSession()
+    }
+    set {body = .endSession(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -201,6 +209,7 @@ public nonisolated struct Foo_V1_ClientMessage: Sendable {
     case moveSession(Foo_V1_MoveSession)
     case close(Foo_V1_Close)
     case report(Foo_V1_Report)
+    case endSession(Foo_V1_EndSession)
 
   }
 
@@ -292,6 +301,14 @@ public nonisolated struct Foo_V1_ServerMessage: Sendable {
     set {body = .closeReply(newValue)}
   }
 
+  public var endSessionReply: Foo_V1_EndSessionReply {
+    get {
+      if case .endSessionReply(let v)? = body {return v}
+      return Foo_V1_EndSessionReply()
+    }
+    set {body = .endSessionReply(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -306,6 +323,7 @@ public nonisolated struct Foo_V1_ServerMessage: Sendable {
     case done(Foo_V1_Done)
     /// Version 3.
     case closeReply(Foo_V1_CloseReply)
+    case endSessionReply(Foo_V1_EndSessionReply)
 
   }
 
@@ -737,6 +755,36 @@ public nonisolated struct Foo_V1_CloseReply: Sendable {
     ]
 
   }
+
+  public init() {}
+}
+
+/// Ends every pane of a session, unless one is busy: anything but an idle shell,
+/// as `Close` has it. Answered by EndSessionReply. Version 3.
+public nonisolated struct Foo_V1_EndSession: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var session: UInt32 = 0
+
+  /// End them all, busy or not.
+  public var force: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Foo_V1_EndSessionReply: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The busy panes, in which case nothing was ended; else empty.
+  public var busy: [UInt32] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 }
@@ -1541,7 +1589,7 @@ fileprivate nonisolated let _protobuf_package = "foo.v1"
 
 nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ClientMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}hello\0\u{1}list\0\u{1}create\0\u{1}attach\0\u{1}detach\0\u{1}resize\0\u{1}focus\0\u{1}kill\0\u{1}ack\0\u{3}policy_reply\0\u{3}send_secret\0\u{1}place\0\u{3}set_weights\0\u{1}rename\0\u{3}move_session\0\u{1}close\0\u{1}report\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}hello\0\u{1}list\0\u{1}create\0\u{1}attach\0\u{1}detach\0\u{1}resize\0\u{1}focus\0\u{1}kill\0\u{1}ack\0\u{3}policy_reply\0\u{3}send_secret\0\u{1}place\0\u{3}set_weights\0\u{1}rename\0\u{3}move_session\0\u{1}close\0\u{1}report\0\u{3}end_session\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1771,6 +1819,19 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
           self.body = .report(v)
         }
       }()
+      case 19: try {
+        var v: Foo_V1_EndSession?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .endSession(let m) = current {v = m; self.body = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .endSession(v)
+        }
+      }()
       default: break
       }
     }
@@ -1853,6 +1914,10 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
       guard case .report(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
     }()
+    case .endSession?: try {
+      guard case .endSession(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -1868,7 +1933,7 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Foo_V1_ServerMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}hello_reply\0\u{3}list_reply\0\u{3}create_reply\0\u{1}attached\0\u{1}event\0\u{3}policy_request\0\u{1}error\0\u{1}done\0\u{3}close_reply\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}hello_reply\0\u{3}list_reply\0\u{3}create_reply\0\u{1}attached\0\u{1}event\0\u{3}policy_request\0\u{1}error\0\u{1}done\0\u{3}close_reply\0\u{3}end_session_reply\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1994,6 +2059,19 @@ nonisolated extension Foo_V1_ServerMessage: SwiftProtobuf.Message, SwiftProtobuf
           self.body = .closeReply(v)
         }
       }()
+      case 11: try {
+        var v: Foo_V1_EndSessionReply?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .endSessionReply(let m) = current {v = m; self.body = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .endSessionReply(v)
+        }
+      }()
       default: break
       }
     }
@@ -2043,6 +2121,10 @@ nonisolated extension Foo_V1_ServerMessage: SwiftProtobuf.Message, SwiftProtobuf
     case .closeReply?: try {
       guard case .closeReply(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 10)
+    }()
+    case .endSessionReply?: try {
+      guard case .endSessionReply(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
     }()
     case nil: break
     }
@@ -2779,6 +2861,71 @@ nonisolated extension Foo_V1_CloseReply: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension Foo_V1_CloseReply.Result: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0RESULT_UNSPECIFIED\0\u{1}ENDED\0\u{1}KEPT\0")
+}
+
+nonisolated extension Foo_V1_EndSession: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".EndSession"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}session\0\u{1}force\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.session) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.force) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.session != 0 {
+      try visitor.visitSingularUInt32Field(value: self.session, fieldNumber: 1)
+    }
+    if self.force != false {
+      try visitor.visitSingularBoolField(value: self.force, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_EndSession, rhs: Foo_V1_EndSession) -> Bool {
+    if lhs.session != rhs.session {return false}
+    if lhs.force != rhs.force {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Foo_V1_EndSessionReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".EndSessionReply"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}busy\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedUInt32Field(value: &self.busy) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.busy.isEmpty {
+      try visitor.visitPackedUInt32Field(value: self.busy, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_EndSessionReply, rhs: Foo_V1_EndSessionReply) -> Bool {
+    if lhs.busy != rhs.busy {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }
 
 nonisolated extension Foo_V1_Ack: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

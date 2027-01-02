@@ -573,7 +573,7 @@ it("comes back to the session, tab, pane and beside after a reload", async () =>
 it("ends every pane of a session", async () => {
   const { ws, server } = await host(session(1, [1, 2], [3]), session(4, [4]));
   void ws.end(1);
-  expect(server.all("kill").map((k) => k.pane)).toEqual([1, 2, 3]);
+  expect(server.all("endSession")).toMatchObject([{ session: 1, force: true }]);
 });
 
 const status = (atMs: bigint) => ({ agent: { state: Agent_State.DONE, atMs } });
@@ -782,7 +782,7 @@ it("leaves the keyboard on the list when another client makes a session after th
   expect([shown(), ws.arrangement.take(2)]).toEqual([2, false]);
 });
 
-it.each(["the kill is refused", "logged out"])("forgets that the person was ending a pane once %s", async (how) => {
+it.each(["the end is refused", "logged out"])("forgets that the person was ending a pane once %s", async (how) => {
   const { ws, made, event, server, settle, shown } = await host(session(1, [1, 2]));
   ws.arrangement.take(1);
   if (how === "logged out") {
@@ -793,10 +793,7 @@ it.each(["the kill is refused", "logged out"])("forgets that the person was endi
     ws.arrangement.take(1);
   } else {
     void ws.end(1);
-    await vi.waitFor(() => expect(server.all("kill")).toHaveLength(2));
-    for (const m of server.sent) {
-      if ("body" in m && m.body.case === "kill") server.say({ case: "error", value: { code: "busy", message: "busy" } }, m.id);
-    }
+    server.say({ case: "error", value: { code: "busy", message: "busy" } }, server.all("endSession")[0]!.id);
     await new Promise((done) => setTimeout(done));
   }
   // Ended by itself, with the keyboard elsewhere: it passes nothing on.

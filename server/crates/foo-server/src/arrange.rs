@@ -10,6 +10,7 @@ use prost::Message;
 
 use crate::front::has_stopped;
 use crate::layout::{Bad, Change, Layout};
+use crate::pane::Pane;
 use crate::server::{Server, event, write_private};
 
 /// The first protocol version that knows of sessions.
@@ -251,17 +252,29 @@ impl Server {
             .map_err(|bad| refusal(bad, ("no_such_session", format!("session {}", to.session))))
     }
 
+    /// End every pane of a session, or none and name the busy ones.
+    pub fn end_session(&self, end: &pb::EndSession) -> Result<pb::EndSessionReply, Refusal> {
+        let panes: Vec<u32> = (self.layout.borrow().panes_of(end.session))
+            .ok_or_else(|| ("no_such_session", format!("session {}", end.session)))?;
+        // One that has just gone has nothing left to lose.
+        let panes = panes.into_iter().filter_map(|pane| self.pane(pane));
+        let panes: Vec<_> = panes.collect();
+        let busy: Vec<u32> = match end.force {
+            true => Vec::new(),
+            false => panes.iter().filter(|p| !idle(p)).map(|p| p.id).collect(),
+        };
+        if busy.is_empty() {
+            panes.iter().for_each(|pane| pane.terminate());
+        }
+        Ok(pb::EndSessionReply { busy })
+    }
+
     /// End an idle shell. Anything else is kept, in a session of its own.
     pub fn close(&self, pane: u32) -> Result<pb::CloseReply, Refusal> {
         use pb::close_reply::Result as Closed;
         let missing = || ("no_such_pane", format!("pane {pane}"));
         let found = self.pane(pane).ok_or_else(missing)?;
-        let idle = found.look().is_some_and(|f| f.shell)
-            && !found.command_open()
-            && !found.just_entered()
-            // Ending the shell would end a suspended editor with it.
-            && !has_stopped(found.program_pid);
-        if idle {
+        if idle(&found) {
             found.terminate();
             return Ok(pb::CloseReply {
                 result: Closed::Ended.into(),
@@ -284,6 +297,15 @@ impl Server {
             session,
         })
     }
+}
+
+/// An idle shell, which loses nothing by ending.
+fn idle(pane: &std::rc::Rc<Pane>) -> bool {
+    pane.look().is_some_and(|f| f.shell)
+        && !pane.command_open()
+        && !pane.just_entered()
+        // Ending the shell would end a suspended editor with it.
+        && !has_stopped(pane.program_pid)
 }
 
 fn first_pane(session: &pb::Session) -> Option<u32> {

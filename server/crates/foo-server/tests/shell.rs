@@ -1228,3 +1228,48 @@ fn close_ends_an_idle_shell_and_keeps_a_running_command() {
         }
     });
 }
+
+#[test]
+fn end_session_asks_for_what_close_would_keep() {
+    each(|kind, path| {
+        let host = Host::new(kind, path);
+        let end = |t: &mut Term| {
+            let session = t.pane;
+            let request = Request::EndSession(pb::EndSession {
+                session,
+                force: false,
+            });
+            match t.c.request(request) {
+                Reply::EndSessionReply(r) => r.busy,
+                other => panic!("{other:?}"),
+            }
+        };
+        // Longer than a Return keeps a shell from counting as idle.
+        let settle = || std::thread::sleep(std::time::Duration::from_millis(1100));
+        let mut t = host.open();
+        t.sync();
+        settle();
+        // A command just started, with nothing yet to show for it.
+        t.send("\r");
+        assert_eq!(end(&mut t), [t.pane], "{kind:?} just entered");
+        // A program stopped behind the prompt.
+        t.send("sleep 100\r");
+        let pane = t.pane;
+        t.c.until("the program", |c| {
+            let sleeping =
+                |e: &pb::Event| matches!(&e.kind, Some(Event::Status(s)) if s.program == "sleep");
+            c.events()
+                .any(|e| e.pane == pane && sleeping(e))
+                .then_some(())
+        });
+        t.send("\x1a");
+        t.sync();
+        settle();
+        assert_eq!(end(&mut t), [t.pane], "{kind:?} stopped");
+        t.send("kill -KILL %1\r");
+        t.sync();
+        settle();
+        assert_eq!(end(&mut t), Vec::<u32>::new(), "{kind:?} idle");
+        t.c.exit(pane);
+    });
+}
