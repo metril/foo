@@ -121,7 +121,7 @@ fn ls_new_and_kill_print_safely_and_stable_json() {
         json!({"panes": [{
             "pane": 1, "session": 1, "tab": 1, "name": "a[2Jb", "title": "",
             "cwd": fx.dir.to_str().unwrap(), "cols": 80, "rows": 24,
-            "session_name": null, "tab_name": null, "status": null,
+            "session_name": "a[2Jb", "tab_name": null, "status": null,
         }]})
     );
     assert_eq!(fx.json(&["kill", "a[2Jb"]), json!({"killed": 1}));
@@ -725,7 +725,8 @@ fn ls_shows_names_and_status() {
     let panes = fx.json(&["ls"])["panes"].clone();
     assert_eq!(panes[0]["session_name"], "web");
     assert_eq!(panes[0]["tab_name"], "logs");
-    assert_eq!(panes[1]["session_name"], Value::Null);
+    // The name given to `foo new` is typed for the session too.
+    assert_eq!(panes[1]["session_name"], "p");
     let mut status = panes[0]["status"].clone();
     assert!(status["agent"]["at_ms"].as_u64().unwrap() > 0);
     status["agent"]["at_ms"].take();
@@ -811,4 +812,33 @@ fn a_pane_knows_nothing_of_the_terminal_the_server_was_started_in() {
     assert!(env.contains("\nFOO_PANE=1\n"), "{env}");
     assert!(env.contains("\nKITTY_CONFIG_DIRECTORY=mine\n"), "{env}");
     assert_eq!(reported(&fx), (json!("waiting"), json!("hi")));
+}
+
+#[test]
+fn a_new_name_is_the_sessions_and_still_means_one_pane() {
+    use pb::client_message::Body;
+    let fx = Fixture::new();
+    fx.json(&["new", "build", "--", "sleep", "1000"]);
+    fx.json(&["new", "--", "sleep", "1000"]);
+    let panes = fx.json(&["ls"])["panes"].clone();
+    assert_eq!(panes[0]["session_name"], "build");
+    // A name taken from the command is not typed.
+    assert_eq!(panes[1]["session_name"], Value::Null);
+    // Another pane in the session does not make the name ambiguous.
+    let joins = |name: &str| {
+        ask(
+            &fx,
+            Body::Create(pb::Create {
+                name: name.into(),
+                argv: vec!["sleep".into(), "1000".into()],
+                target: Some(pb::Target {
+                    to: Some(pb::target::To::Session(1)),
+                }),
+                ..Default::default()
+            }),
+        );
+    };
+    joins("logs");
+    assert_eq!(fx.json(&["ls"])["panes"][2]["session_name"], "build");
+    assert_eq!(fx.json(&["kill", "build"]), json!({"killed": 1}));
 }

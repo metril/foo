@@ -333,10 +333,17 @@ impl Server {
         let (stream, hello) = result?;
         // The target may have gone while the shell started: then the pane
         // gets a session of its own.
+        // A name given for a new session is typed: no agent's replaces it.
+        let typed = &create.name;
         let update = self.update(|layout, ids| {
+            let target = create.target.as_ref();
+            let name = match target.and_then(|t| t.to.as_ref()) {
+                None | Some(To::NewSession(_)) => typed.clone(),
+                _ => String::new(),
+            };
             layout
-                .add(id, String::new(), create.target.as_ref(), ids)
-                .or_else(|_| layout.add(id, String::new(), None, ids))
+                .add(id, name, target, ids)
+                .or_else(|_| layout.add(id, typed.clone(), None, ids))
         });
         let (session, tab) = self.layout.borrow().find(id).unwrap_or((id, id));
         let info = pb::PaneInfo {

@@ -160,7 +160,8 @@ shell, a zero size 80x24. Names and titles are at most 256 bytes and paths
 exit status, or 128 plus the signal; it follows the pane's last output.
 
 `Create.target` says where the pane goes; without one it is a new session at
-the end. A target that cannot be used is an error; one that has gone by the
+the end. A `Create.name` given for a pane that makes a session is the session's
+name too, as if typed. A target that cannot be used is an error; one that has gone by the
 time the program has started puts the pane in a session of its own. An empty
 `cwd` is the folder that the program of the pane it goes beside (or of the
 first pane of the session it joins) is in, else the one that pane last
@@ -268,7 +269,7 @@ or `FOO_SCROLLBACK_LINES`).
 | `foo server status` | exit 3 when not running, 1 when running but not answering |
 | `foo server install [--service]`, `uninstall` | under the home directory only |
 | `foo new [NAME] [--cwd DIR] [-- CMD...]` | starts the server if needed |
-| `foo ls`, `foo kill PANE` | `PANE` is a number, or a name: a pane's own, or the one typed for a session of one pane. A name of several panes kills none |
+| `foo ls`, `foo kill PANE` | `PANE` is a number, or a name: a pane's own, or the one typed for a session of one pane. A session with its one pane's name, as `foo new NAME` makes, still means that pane. A name of several panes kills none |
 | `foo agent working \| waiting [TEXT] \| done [--stdin]`, `foo name [TEXT]` | sends `Report` for the pane in `FOO_PANE`; see [agents.md](agents.md) |
 | `foo connect`, `foo version` | |
 | `foo web start` | start it detached if needed, and print a login link |

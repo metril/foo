@@ -481,7 +481,8 @@ fn new(args: &Args, name: Option<&str>) -> Result<Output, Failure> {
 }
 
 /// `pane` is a number, or a name that means exactly one pane: its own, or the
-/// one typed for its session.
+/// one typed for its session. A session that has its one pane's name, as `foo
+/// new` makes them, still means that pane.
 fn kill(pane: &str) -> Result<Output, Failure> {
     let mut conn = open()?;
     let id = match pane.parse::<u32>() {
@@ -494,12 +495,21 @@ fn kill(pane: &str) -> Result<Output, Failure> {
                 .filter(|s| s.name == pane)
                 .map(|s| s.session)
                 .collect();
-            let named: Vec<u32> = list
+            let own: Vec<_> = list.panes.iter().filter(|p| p.name == pane).collect();
+            let mut named: Vec<u32> = list
                 .panes
                 .iter()
                 .filter(|p| p.name == pane || sessions.contains(&p.session))
                 .map(|p| p.pane)
                 .collect();
+            if let [only] = own[..]
+                && list
+                    .panes
+                    .iter()
+                    .all(|p| !sessions.contains(&p.session) || p.session == only.session)
+            {
+                named = vec![only.pane];
+            }
             match named.as_slice() {
                 // An empty name is no name.
                 [id] if !pane.is_empty() => *id,
