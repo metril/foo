@@ -177,11 +177,13 @@ export function PaneMenu() {
 /** In copy mode, as tmux's. */
 const COPY_KEYS: [string, string[]][] = [
   ["Move", ["← ↑ ↓ →", "h j k l"]],
-  ["By word; in the line", ["w b e", "0 ^ $"]],
-  ["Page; half a page", ["Page Up", "Page Down", "Ctrl+U Ctrl+D"]],
-  ["Top; bottom", ["g G"]],
-  ["Select; whole lines", ["Space v", "V"]],
-  ["Copy and leave", ["Return", "y"]],
+  ["By word; blanks only", ["w b e", "W B E"]],
+  ["In the line", ["0 ^ $"]],
+  ["Page; half; line", ["Page Up/Down", "Ctrl+U/D", "J K"]],
+  ["Top; bottom; paragraph", ["g G", "{ }"]],
+  ["On screen", ["H M L"]],
+  ["Select; lines; other end", ["Space v", "V", "o"]],
+  ["Copy and leave; to line's end", ["Return y", "D"]],
   ["Search; again", ["/ ?", "n N"]],
   ["Leave", ["q", "Esc"]],
 ];
@@ -195,6 +197,10 @@ export function Keys({ workspace }: { workspace: Workspace }) {
     const from = document.activeElement as HTMLElement | null;
     const dialog = ref.current!;
     dialog.showModal();
+    // Not the button at its foot, which would scroll it there: the keys that
+    // scroll are for the whole of it.
+    dialog.focus();
+    dialog.scrollTop = 0;
     return () => {
       dialog.close();
       giveBack(from);
@@ -226,10 +232,16 @@ export function Keys({ workspace }: { workspace: Workspace }) {
       ref={ref}
       onClose={() => ref.current && close()}
       aria-labelledby="keys-title"
+      tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
+        const { key, repeat, target, currentTarget } = event;
+        const button = currentTarget.querySelector("button")!;
+        // Between itself and its one button, not out to the browser's.
+        if (key === "Tab") (target === button ? currentTarget : button).focus();
+        // On the button, Return presses it.
+        else if (key === "Escape" || (key === "Enter" && target === currentTarget && !repeat)) close();
+        else return;
         event.preventDefault();
-        close();
       }}
     >
       <h1 id="keys-title">Keyboard shortcuts</h1>
@@ -253,7 +265,7 @@ export function Keys({ workspace }: { workspace: Workspace }) {
         ))}
       </div>
       <div class="actions">
-        <button autofocus onClick={close}>Close</button>
+        <button onClick={close}>Close</button>
       </div>
     </dialog>
   );

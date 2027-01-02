@@ -287,3 +287,39 @@ test("a narrow header cuts the folder before the name, and the host's name is re
     for (const ratio of ratios) expect(ratio, colorScheme).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+test("the key list opens at its top, scrolls by keys, and keeps the keyboard", async ({ page, host, faults }) => {
+  await shell(host, page, faults);
+  const dialog = page.getByRole("dialog");
+  const scrolled = () => dialog.evaluate((el) => el.scrollTop);
+  await tmux(page, "?");
+  await expect(page.getByRole("heading", { name: "Keyboard shortcuts" })).toBeInViewport({ ratio: 1 });
+  expect(await scrolled()).toBe(0);
+  // All of it at 1280 by 720.
+  expect(await dialog.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.setViewportSize({ width: 480, height: 320 });
+  await tmux(page, "?");
+  await expect(page.getByRole("heading", { name: "Keyboard shortcuts" })).toBeInViewport({ ratio: 1 });
+  expect(await scrolled()).toBe(0);
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(scrolled).toBeGreaterThan(0);
+  await page.keyboard.press("PageDown");
+  await expect.poll(scrolled).toBeGreaterThan(150);
+  for (const key of ["PageUp", "PageUp", "ArrowUp"]) await page.keyboard.press(key);
+  await expect.poll(scrolled).toBe(0);
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => !!document.activeElement?.closest("dialog"))).toBe(true);
+  }
+  await page.keyboard.press("Shift+Tab");
+  expect(await page.evaluate(() => !!document.activeElement?.closest("dialog"))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await tmux(page, "?");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
+});
