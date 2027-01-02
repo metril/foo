@@ -35,7 +35,7 @@
 //! `seq` counts output bytes since the program started. Read sets the position;
 //! the holder then sends everything from there, and new output as it arrives,
 //! until the connection closes. If bytes at the position are gone it sends Gone
-//! and continues from `first_seq`. A Data message already being sent may still
+//! and continues from `first_seq`. Data and Gone already being sent may still
 //! arrive after a new Read. `from_seq` beyond `next_seq` is an error.
 //!
 //! Exited follows the last Data byte (`end_seq`), after Read. It repeats on

@@ -6,7 +6,7 @@ use std::io;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use foo_hold::proto::{self, Reply, Status};
 use foo_hold::{Hello, WinSize};
 use foo_proto::pb;
@@ -95,11 +95,11 @@ struct Hold {
 }
 
 pub struct Io {
-    /// Position of the next byte the holder will send; `MAX` before the
-    /// first `Read`.
+    /// Position of the next byte to take from the holder; `MAX` before the
+    /// first `Read`. What is on the way may answer an earlier `Read`, so only
+    /// positions say what to take: output that has this byte, or a `Gone` past
+    /// it.
     read_pos: u64,
-    /// Set after a `Read`: older data still on the way is ignored.
-    awaiting: Option<u64>,
     /// Position after the newest output known of.
     pub end: u64,
     /// Position after the newest output handed to the clients.
@@ -229,7 +229,6 @@ impl Pane {
             screen: RefCell::new(Some(Rc::new(screen))),
             io: RefCell::new(Io {
                 read_pos: u64::MAX,
-                awaiting: None,
                 end,
                 delivered: end,
                 control: Vec::new(),
@@ -411,7 +410,6 @@ impl Pane {
         if from < io.read_pos && from <= io.end {
             proto::encode_read(&mut io.control, from);
             io.read_pos = from;
-            io.awaiting = Some(from);
             self.write_wake.notify_one();
         }
     }
@@ -434,13 +432,15 @@ impl Pane {
         }
     }
 
-    fn output(&self, seq: u64, bytes: Bytes) {
+    fn output(&self, mut seq: u64, mut bytes: Bytes) {
         let mut io = self.io.borrow_mut();
-        if io.awaiting.is_some_and(|from| from != seq) {
+        let end = seq + bytes.len() as u64;
+        if seq > io.read_pos || end <= io.read_pos {
             return;
         }
-        io.awaiting = None;
-        io.read_pos = seq + bytes.len() as u64;
+        bytes.advance((io.read_pos - seq) as usize);
+        seq = io.read_pos;
+        io.read_pos = end;
         io.end = io.end.max(io.read_pos);
         if let Some(screen) = &*self.screen.borrow() {
             screen.write(seq, bytes.clone());
@@ -461,10 +461,12 @@ impl Pane {
 
     /// Output before `first` is gone from the holder.
     fn gone(&self, first: u64) {
+        if first <= self.io.borrow().read_pos {
+            return;
+        }
         self.release();
         let mut io = self.io.borrow_mut();
         io.read_pos = first;
-        io.awaiting = Some(first);
         io.end = io.end.max(first);
         if let Some(screen) = &*self.screen.borrow() {
             screen.gone(first);
