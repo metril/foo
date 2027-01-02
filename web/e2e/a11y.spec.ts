@@ -119,6 +119,12 @@ function faint(focused: boolean): string[] {
     }
     if (el.tagName === "svg") need(el, "drawing", colour(style.color), ground(el), 3);
     if (el.matches(".eye .dot")) need(el, "dot", colour(style.backgroundColor), ground(el.parentElement), 3);
+    // Which row or tab is the one shown: an edge bar, against both its sides.
+    if (el.matches("button.row[aria-current], button.act[aria-current], .tabs button[aria-current]")) {
+      const [edge] = style.boxShadow.match(/(rgba?|color)\([^)]*\)/) ?? [];
+      if (!edge || !style.boxShadow.includes("inset")) out.push(`no current mark: ${what(el)}`);
+      else for (const bg of [el, el.parentElement]) need(el, "current mark", colour(edge), ground(bg), 3);
+    }
     // Which pane has the keyboard, against both its sides.
     if (el.matches(".pane.focused")) {
       need(el, "focused pane, outside", colour(style.borderTopColor), ground(el.parentElement), 3);
