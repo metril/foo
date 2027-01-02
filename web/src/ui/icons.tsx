@@ -6,6 +6,8 @@ const PATHS = {
   splitRight: "M2.5 3h11v10h-11zM8 3v10",
   splitDown: "M2.5 3h11v10h-11zM2.5 8h11",
   close: "M4.5 4.5l7 7M11.5 4.5l-7 7",
+  chevronRight: "M6 4l4 4-4 4",
+  chevronDown: "M4 6l4 4 4-4",
   shell: "M2.5 3h11v10h-11zM5 6l2 2-2 2M8.5 10.3h2.5",
   agent: "M8 2l1.5 4.5L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1.5z",
   editor: "M3 13l.7-3L10.8 2.9l2.3 2.3L6 12.3zM9.3 4.4l2.3 2.3",

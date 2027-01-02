@@ -1,9 +1,9 @@
-// The context menu of a session row, of a host block and of a pane.
+// The context menu of the list and of a pane.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
 const MARGIN = 8;
 
-export type MenuItem = { label: string; hint?: string } & ({ run(): void; items?: never } | { items: MenuItem[]; run?: never });
+export type MenuItem = { label: string; hint?: string; checked?: boolean } & ({ run(): void; items?: never } | { items: MenuItem[]; run?: never });
 
 interface Open {
   x: number;
@@ -20,14 +20,14 @@ export function useMenu() {
     (open?.from as HTMLElement | null)?.focus();
     setOpen(undefined);
   };
-  const opener = (items: () => MenuItem[]) => {
+  const opener = (items: (at: Element) => MenuItem[]) => {
     const show = (event: Event & { clientX?: number; clientY?: number }) => {
       event.preventDefault();
       const box = (event.target as Element).getBoundingClientRect();
       // From the keyboard there is no pointer to open at.
       const x = event.clientX || box.left + 8;
       const y = event.clientY || box.bottom;
-      setOpen({ x, y, items: items(), from: document.activeElement });
+      setOpen({ x, y, items: items(event.target as Element), from: document.activeElement });
     };
     return {
       onContextMenu: show,
@@ -77,7 +77,8 @@ export function Menu({ x, y, items, close }: Omit<Open, "from"> & { close(): voi
       {(within ?? items).map((item) => (
         <button
           key={item.label}
-          role="menuitem"
+          role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+          aria-checked={item.checked}
           aria-haspopup={item.items ? "menu" : undefined}
           onClick={() => {
             if (item.items) return setInner(item.label);
@@ -86,6 +87,7 @@ export function Menu({ x, y, items, close }: Omit<Open, "from"> & { close(): voi
           }}
         >
           {item.label}
+          {item.checked && <kbd>✓</kbd>}
           {item.hint && <kbd>{item.hint}</kbd>}
           {item.items && <kbd>›</kbd>}
         </button>

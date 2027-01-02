@@ -1,0 +1,284 @@
+// @vitest-environment happy-dom
+// The list of sessions: folding, the keyboard, names, order, and the bar.
+import { create } from "@bufbuild/protobuf";
+import { signal } from "@preact/signals";
+import { options, render } from "preact";
+import { act } from "preact/test-utils";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commands, ui } from "../commands.ts";
+import { ListReplySchema, type PaneInfo } from "../gen/foo_pb.ts";
+import type { Link, LinkState } from "../link/link.ts";
+import { peek, setPrefs } from "../list.ts";
+import type { FooClient } from "../wire/client.ts";
+import { connection, FakeView } from "../testing.ts";
+import { Workspace } from "../workspace.ts";
+import { App } from "./App.tsx";
+
+const leaf = (id: number) => ({ weight: 1, kind: { case: "pane" as const, value: id } });
+const across = (ids: number[]) =>
+  ids.length === 1 ? leaf(ids[0]!) : { weight: 1, kind: { case: "split" as const, value: { split: 900 + ids[0]!, children: ids.map(leaf) } } };
+const info = (pane: number, program = "bash") => ({ pane, name: "shell", cwd: "/home/ann/api", title: "", status: { program } }) as unknown as PaneInfo;
+/** Each session is its tabs, each tab its panes; it takes its first pane's number. */
+type Sessions = number[][][];
+const sessionsOf = (sessions: Sessions, names: Record<number, string> = {}) =>
+  sessions.map((tabs) => ({ session: tabs[0]![0]!, name: names[tabs[0]![0]!] ?? "", tabs: tabs.map((p) => ({ tab: p[0]!, root: across(p) })) }));
+
+let stops: (() => void)[] = [];
+
+function page(sessions: Sessions, { names = {}, version = 3 }: { names?: Record<number, string>; version?: number } = {}) {
+  const workspace = new Workspace();
+  const server = connection(workspace.events);
+  server.client.version = version;
+  const link = {
+    client: signal<FooClient | undefined>(server.client),
+    state: signal<LinkState>("online"),
+    serverUp: signal(true),
+    host: signal({ name: "atlas", user: "ann" }),
+    error: signal(""),
+    typing: signal(false),
+    outdated: signal(false),
+    hostId: "h",
+    startServer: () => {},
+    logout: () => {},
+  };
+  stops.push(workspace.follow(link));
+  const list = { panes: sessions.flat(2).map((id) => info(id)), sessions: sessionsOf(sessions, names), nowMs: 0n };
+  act(() => workspace.events.list!(create(ListReplySchema, list)));
+  const terminals = { createView: () => new FakeView(), loadFont: () => Promise.resolve() };
+  act(() => render(<App link={link as unknown as Link} workspace={workspace} terminals={terminals} />, document.body));
+  const event = (pane: number, kind: object) => act(() => server.say({ case: "event", value: { pane, kind: kind as never } }));
+  const rang = (pane: number) =>
+    event(pane, { case: "status", value: { program: "bash", attention: { atMs: 1n } } });
+  return { workspace, server, link, event, rang };
+}
+
+const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const items = () => [...document.querySelectorAll<HTMLElement>(".sidebar [role=treeitem]")];
+const names = () => items().map((item) => item.querySelector(".name, h1")!.textContent);
+const row = (key: string) => $(`.sidebar [data-key="${key}"]`);
+const at = () => (document.activeElement as HTMLElement).dataset.key;
+const tabStops = () => items().filter((item) => item.tabIndex === 0).map((item) => item.dataset.key);
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init })));
+const click = (el: Element) => act(() => void (el as HTMLElement).click());
+const focus = (key: string) => act(() => row(key).focus());
+const settle = () => act(async () => void (await Promise.resolve()));
+const nine: Sessions = [[[1]], [[2]], [[3]], [[4]], [[5]], [[6]], [[7]], [[8]], [[9]]];
+const named = Object.fromEntries(nine.map((s) => [s[0]![0]!, `s${s[0]![0]!}`]));
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+});
+afterEach(() => {
+  act(() => render(null, document.body));
+  stops.splice(0).forEach((stop) => stop());
+});
+
+it("folds the idle sessions of a long list into one row, but not the shown one or what needs you", () => {
+  const { rang } = page(nine, { names: named });
+  expect(names()).toEqual(["atlas", "s1", "8 idle"]);
+  rang(5);
+  expect(names()).toEqual(["atlas", "s1", "s5", "7 idle"]);
+  expect(row("s5").querySelector(".state")!.textContent).toBe("needs you");
+  click(row("idle"));
+  expect(names()).toEqual(["atlas", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "7 idle"]);
+  expect([row("idle").getAttribute("aria-expanded"), JSON.parse(localStorage.getItem("foo.list")!).idle]).toEqual(["true", true]);
+});
+
+it("leaves six sessions as they are", () => {
+  page(nine.slice(0, 6), { names: named });
+  expect(names()).toEqual(["atlas", "s1", "s2", "s3", "s4", "s5", "s6"]);
+});
+
+it("folds the host to what needs you, and remembers it", () => {
+  const { rang } = page(nine.slice(0, 3), { names: named });
+  rang(3);
+  click(row("host"));
+  expect(names()).toEqual(["atlas", "s3"]);
+  expect(row("host").getAttribute("aria-expanded")).toBe("false");
+  act(() => render(null, document.body));
+  page(nine.slice(0, 3), { names: named });
+  expect(names()).toEqual(["atlas"]);
+});
+
+it("shows the shown session's panes, through a row a tab when it has several", () => {
+  page([[[1, 2]], [[3]]]);
+  expect(items().map((i) => [i.dataset.key, i.getAttribute("aria-level")])).toEqual([["host", "1"], ["s1", "2"], ["p1", "3"], ["p2", "3"], ["s3", "2"]]);
+  act(() => render(null, document.body));
+  page([[[1, 2], [4]]]);
+  expect(items().map((i) => [i.dataset.key, i.getAttribute("aria-level")])).toEqual([
+    ["host", "1"], ["s1", "2"], ["t1", "3"], ["p1", "4"], ["p2", "4"], ["t4", "3"],
+  ]);
+});
+
+it("has one Tab stop, and moves, folds and unfolds with the arrows", () => {
+  page([[[1, 2]], [[3]]]);
+  expect(tabStops()).toEqual(["s1"]);
+  focus("s1");
+  const seen = ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "Home", "End"].map((key) => (press(key), at()));
+  expect(seen).toEqual(["p1", "p2", "s3", "s3", "p2", "host", "s3"]);
+  expect(tabStops()).toEqual(["s3"]);
+  focus("p2");
+  press("ArrowLeft");
+  expect(at()).toBe("s1");
+  press("ArrowLeft");
+  expect([names().length, row("s1").getAttribute("aria-expanded")]).toEqual([3, "false"]);
+  press("ArrowRight");
+  press("ArrowRight");
+  expect(at()).toBe("p1");
+  focus("host");
+  press("Enter");
+  expect(row("host").getAttribute("aria-expanded")).toBe("false");
+  press("ArrowRight");
+  expect(row("host").getAttribute("aria-expanded")).toBe("true");
+});
+
+it("jumps to the next row that starts with a typed letter", () => {
+  page([[[1]], [[2]], [[3]]], { names: { 1: "api", 2: "build", 3: "apple" } });
+  focus("s1");
+  expect(["a", "a", "B"].map((key) => (press(key), at()))).toEqual(["s3", "host", "s2"]);
+});
+
+it("renames in the row with F2, and Return keeps it and gives the row the keyboard", async () => {
+  const { server, workspace } = page([[[1]], [[2]]], { names: { 1: "api" } });
+  const toTerminal = vi.spyOn(workspace.arrangement, "focus");
+  focus("s1");
+  press("F2");
+  const input = $<HTMLInputElement>('[data-key="s1"] input');
+  expect([document.activeElement === input, input.value]).toEqual([true, "api"]);
+  input.value = "web";
+  press("Enter");
+  expect(server.all("rename")).toMatchObject([{ what: { case: "session", value: 1 }, name: "web" }]);
+  expect([at(), toTerminal.mock.calls]).toEqual(["s1", []]);
+});
+
+it("keeps a name being typed, and the keyboard, when another client renames or reorders", async () => {
+  const { event } = page([[[1]], [[2]], [[3]]], { names: { 1: "a", 2: "b", 3: "c" } });
+  focus("s2");
+  press("F2");
+  const input = document.activeElement as HTMLInputElement;
+  input.value = "typed";
+  event(0, { case: "session", value: sessionsOf([[[2]]], { 2: "theirs" })[0] });
+  event(0, { case: "order", value: { sessions: [2, 3, 1] } });
+  await settle();
+  expect([document.activeElement === input, input.value, items().map((i) => i.querySelector(".name, h1")!.textContent)]).toEqual([true, "typed", ["atlas", "c", "a"]]);
+});
+
+it("moves a session and a tab with Alt and the arrows", () => {
+  const { server } = page([[[1], [4]], [[2]], [[3]]]);
+  focus("s2");
+  press("ArrowUp", { altKey: true });
+  press("ArrowDown", { altKey: true });
+  expect(server.all("moveSession")).toMatchObject([{ session: 2, index: 0 }, { session: 2, index: 2 }]);
+  focus("t4");
+  press("ArrowUp", { altKey: true });
+  press("ArrowDown", { altKey: true });
+  expect(server.all("place")).toMatchObject([{ what: { case: "tab", value: 4 }, target: { to: { case: "tabAt", value: { session: 1, index: 0 } } } }]);
+});
+
+it("offers no renaming or reordering below version 3", () => {
+  const { server } = page([[[1]], [[2]]], { version: 2 });
+  focus("s1");
+  press("ArrowDown", { altKey: true });
+  press("F2");
+  act(() => void row("s1").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  press("F10", { shiftKey: true });
+  expect([server.all("moveSession"), $("input.rename"), [...document.querySelectorAll("[role^=menuitem]")].map((i) => i.firstChild!.textContent)]).toEqual([
+    [], null, ["End session", "Sessions on", "Hide sessions"],
+  ]);
+});
+
+it("moves the list from its menu, also from the empty part, and keeps that", () => {
+  page([[[1]]]);
+  act(() => void $(".rows").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+  click([...document.querySelectorAll("[role=menuitem]")].find((i) => i.firstChild!.textContent === "Sessions on")!);
+  click([...document.querySelectorAll("[role=menuitemradio]")].find((i) => i.firstChild!.textContent === "Bottom")!);
+  expect([$(".window").className, !!$(".sidebar.bar.bottom"), JSON.parse(localStorage.getItem("foo.list")!).side]).toEqual(["window bottom", true, "bottom"]);
+});
+
+it("shows a hidden list for as long as the keyboard is in it", async () => {
+  const { workspace } = page([[[1]]]);
+  act(() => commands.toggleList.run());
+  expect($(".sidebar")).toBeNull();
+  act(() => commands.toList.run());
+  await settle();
+  expect([$(".sidebar").classList.contains("over"), at()]).toEqual([true, "s1"]);
+  // The terminal takes it from there.
+  act(() => (document.activeElement as HTMLElement).blur());
+  await settle();
+  expect([$(".sidebar"), peek.value, workspace.arrangement.focused.value]).toEqual([null, false, 1]);
+  // Renaming from the terminal needs it too.
+  act(() => void (ui.renaming.value = { session: 1 }));
+  expect($(".sidebar.over input.rename")).not.toBeNull();
+});
+
+it("names each entry of a bar with its state, and moves along it with left and right", () => {
+  const { rang, server } = page([[[1]], [[2]]], { names: { 1: "api", 2: "build" } });
+  act(() => setPrefs({ side: "top" }));
+  rang(2);
+  expect(items().map((i) => [i.getAttribute("aria-label"), i.title])).toEqual([
+    [null, "atlas"], [null, "api\n~/api"], ["build, needs you", "build\n~/api\nneeds you"],
+  ]);
+  expect($("[role=tree]").getAttribute("aria-orientation")).toBe("horizontal");
+  focus("s1");
+  press("ArrowRight");
+  expect(at()).toBe("s2");
+  press("ArrowLeft", { altKey: true });
+  expect(server.all("moveSession")).toMatchObject([{ session: 2, index: 0 }]);
+});
+
+it("shows a session by its number", () => {
+  const { workspace } = page(nine, { names: named });
+  act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit4", ctrlKey: true, shiftKey: true })));
+  expect(workspace.arrangement.focused.value).toBe(4);
+});
+
+it("draws one row for one event among 60 sessions", () => {
+  const sixty: Sessions = Array.from({ length: 60 }, (_, i) => [[i + 1]]);
+  const { event } = page(sixty);
+  click(row("idle"));
+  let drawn: string[] = [];
+  const hooks = options as unknown as { __r?: (vnode: { type: { name: string }; props: { of?: string } }) => void };
+  const was = hooks.__r;
+  hooks.__r = (vnode) => {
+    if (vnode.type.name === "Row") drawn.push(vnode.props.of!);
+    was?.(vnode);
+  };
+  // Busy: the title spins, which its row shows.
+  event(7, { case: "status", value: { program: "bash", titleByProgram: true } });
+  event(7, { case: "title", value: "one" });
+  drawn = [];
+  event(7, { case: "title", value: "two" });
+  expect(drawn).toEqual(["s7"]);
+  drawn = [];
+  // Nothing a row shows.
+  event(30, { case: "resized", value: { cols: 90, rows: 20 } });
+  expect(drawn).toEqual([]);
+  hooks.__r = was;
+});
+
+it("keeps the idle row in place as the shown session changes, so that a click lands", () => {
+  page(nine, { names: named });
+  click(row("idle"));
+  const order = () => items().map((item) => item.dataset.key);
+  const was = order();
+  focus("s4");
+  click(row("s4"));
+  expect(order()).toEqual(was);
+});
+
+it("folds what the keyboard leaves only once a press is over", async () => {
+  const { rang, event } = page(nine, { names: named });
+  rang(5);
+  focus("s5");
+  // No longer asking, it stays while the keyboard is on it.
+  event(5, { case: "status", value: { program: "bash" } });
+  expect(names()).toContain("s5");
+  act(() => void row("s1").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
+  focus("s1");
+  await settle();
+  expect(names()).toContain("s5");
+  act(() => void dispatchEvent(new PointerEvent("pointerup")));
+  expect(names()).not.toContain("s5");
+});

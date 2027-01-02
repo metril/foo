@@ -1,28 +1,131 @@
-/* The list of sessions and the pane, as in the mockups. */
+/* The list of sessions and the panes, as in the mockups. */
 .window {
   position: fixed;
   inset: 0;
   display: flex;
 }
 
+.window.right {
+  flex-direction: row-reverse;
+}
+
+.window.top {
+  flex-direction: column;
+}
+
+.window.bottom {
+  flex-direction: column-reverse;
+}
+
 .sidebar {
   display: flex;
-  flex-direction: column;
-  flex: 0 0 min(284px, 40%);
-  /* Long folders are cut short rather than widening the list. */
   min-width: 0;
   min-height: 0;
+}
+
+/* On a side: never more than half of the window. */
+.sidebar.left,
+.sidebar.right {
+  position: relative;
+  flex: 0 0 min(var(--list, 284px), 50%);
+  flex-direction: column;
   padding: 12px 10px 10px;
+}
+
+/* A hidden one lies over the panes, which keep their size. */
+.sidebar.over {
+  position: absolute;
+  z-index: 8;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.sidebar.over.left,
+.sidebar.over.right {
+  top: 0;
+  bottom: 0;
+  width: min(var(--list, 284px), 50%);
+}
+
+.sidebar.over.right {
+  right: 0;
+}
+
+.sidebar.over.bar {
+  right: 0;
+  left: 0;
+}
+
+.sidebar.over.bottom {
+  bottom: 0;
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px 10px 6px;
+  box-sizing: content-box;
+}
+
+.rows {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: hidden auto;
+  /* A row brought into sight is not left under the host. */
+  scroll-padding-top: 50px;
+}
+
+.rows > * {
+  flex: none;
+}
+
+/* Between the list and the panes, dragged for the width. */
+.sizer {
+  position: absolute;
+  top: 8px;
+  right: -4px;
+  bottom: 8px;
+  z-index: 6;
+  width: 8px;
+  border-radius: 4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar.right .sizer {
+  right: auto;
+  left: -4px;
+}
+
+.sizer:hover,
+.sizer:focus-visible {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: none;
 }
 
 .host {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 0 6px 0 8px;
+  gap: 10px;
+  min-height: 48px;
+  padding: 0 8px;
   border-radius: 11px;
-  background: color-mix(in srgb, var(--host) 17%, transparent);
+  background: color-mix(in srgb, var(--host) 17%, var(--bg));
+  cursor: pointer;
+  user-select: none;
+}
+
+/* It stays at the top while the sessions scroll under it. */
+.rows .host {
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .host > div {
@@ -30,14 +133,14 @@
   min-width: 0;
 }
 
-.host .tile {
-  width: 28px;
-  height: 28px;
+.host:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .host h1,
 .host p,
-.row span,
+.row .name,
 .pane h2,
 .pane .folder {
   overflow: hidden;
@@ -46,12 +149,13 @@
 }
 
 .host p {
-  color: var(--muted);
+  color: var(--sub);
   font-size: 12px;
-  line-height: 15px;
+  line-height: 16px;
 }
 
-.host .error {
+.host .error,
+.said.error {
   color: var(--warn);
 }
 
@@ -70,27 +174,27 @@ button.icon:hover:enabled {
   background: var(--raised);
 }
 
-.sidebar ul {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-height: 0;
-  overflow: auto;
-  margin-top: 2px;
-  padding: 0;
-  list-style: none;
-}
-
 button.row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: 28px;
+  height: 32px;
   padding: 0 10px 0 12px;
   border-radius: 8px;
   background: none;
   text-align: left;
+  user-select: none;
+  touch-action: pan-y;
+}
+
+/* What a session holds, and the idle ones in one. */
+.rows button.row:not([aria-level="2"]),
+button.row.fold {
+  height: 28px;
+  color: var(--sub);
+  font-weight: 400;
 }
 
 button.row:hover {
@@ -108,33 +212,213 @@ button.row:focus-visible {
 
 .row svg {
   flex: none;
+  width: 16px;
+  height: 16px;
   color: var(--muted);
 }
 
 .row .name {
-  flex: 0 1 auto;
-}
-
-.row .folder {
   flex: 1;
   min-width: 0;
+  text-align: left;
+}
+
+.row .state {
+  flex: none;
   color: var(--muted);
   font-size: 12px;
   font-weight: 400;
 }
 
-.row .state {
-  flex: none;
-  font-size: 12px;
-}
-
-.row.waiting svg,
-.row .state {
+.row.needs svg,
+.row.needs .state,
+.count.needs {
   color: var(--warn);
 }
 
+.row.working svg,
+.row.working .state,
+.count.working {
+  color: var(--working);
+}
+
+.row.done svg,
+.row.done .state,
+.count.done {
+  color: var(--done);
+}
+
+.row.fold svg {
+  color: var(--muted);
+}
+
+.row.naming {
+  display: flex;
+}
+
+/* Where a dragged row would land. */
+.row[class*="line-"]::before {
+  content: "";
+  position: absolute;
+  right: 8px;
+  left: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+
+.row.line-before::before {
+  top: -2px;
+}
+
+.row.line-after::before {
+  bottom: -2px;
+}
+
+/* Along the top or bottom: one line. */
+.sidebar.bar {
+  flex: 0 0 52px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 8px;
+}
+
+.bar .group {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  height: 36px;
+  padding: 0 3px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--host) 17%, transparent);
+}
+
+.bar .host {
+  flex: none;
+  gap: 7px;
+  max-width: 22vw;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 8px 0 0;
+  border-radius: 8px;
+  background: none;
+}
+
+.bar .host h1 {
+  min-width: 0;
+  font-size: 13px;
+}
+
+.bar .tile {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.bar .tile svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* What does not fit wraps to a line out of sight, whole; the line with the
+   keyboard is the one brought into it. */
+.strip {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  min-width: 0;
+  height: 30px;
+  overflow: hidden;
+}
+
+.bar button.row {
+  flex: 0 0 auto;
+  gap: 7px;
+  width: auto;
+  max-width: min(220px, 100%);
+  height: 30px;
+  padding: 0 11px;
+  color: var(--sub);
+  font-weight: 400;
+  touch-action: pan-x;
+}
+
+.bar button.row:hover {
+  background: var(--hover);
+}
+
+.bar button.row[aria-current] {
+  background: var(--chosen);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.bar .row .name {
+  flex: 0 1 auto;
+}
+
+.bar .row svg {
+  width: 15px;
+  height: 15px;
+}
+
+.bar .row.line-before::before,
+.bar .row.line-after::before {
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 2px;
+  height: auto;
+}
+
+.bar .row.line-after::before {
+  right: 0;
+  left: auto;
+}
+
+.bar .row.naming {
+  flex: none;
+}
+
+.count,
+.more {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--raised);
+  text-align: center;
+}
+
+.more {
+  color: var(--muted);
+}
+
+.said {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sidebar .fill {
+  flex: 1;
+  margin-left: -8px;
+}
+
 /* What is no longer current is dimmed. */
-.sidebar.lost ul {
+.sidebar.lost .rows > :not(.host),
+.sidebar.lost .strip {
   opacity: .55;
 }
 
@@ -145,6 +429,23 @@ button.row:focus-visible {
   min-width: 0;
   min-height: 0;
   padding: 8px 8px 8px 0;
+}
+
+.window.right main {
+  padding: 8px 0 8px 8px;
+}
+
+.window.top main {
+  padding: 0 8px 8px;
+}
+
+.window.bottom main {
+  padding: 8px 8px 0;
+}
+
+/* With no list beside them, the panes keep their distance from the edge. */
+.window main:only-of-type:first-child {
+  padding: 8px;
 }
 
 /* The tabs of each session shown, over its half. */
@@ -443,6 +744,13 @@ button.zoomed {
   }
 }
 
+/* A sliver keeps its name before its icon. */
+@container (width < 150px) {
+  .pane header > svg {
+    display: none;
+  }
+}
+
 /* The host is in the list too; the name and the prefix are not. */
 @container (width < 300px) {
   .pane .chip {
@@ -509,7 +817,8 @@ button.row.drop {
   font-size: 12px;
 }
 
-.tabs input.rename {
+/* Inside its box, as the list, the bar and the tabs would cut an outline off. */
+input.rename {
   outline-offset: -2px;
 }
 
@@ -521,7 +830,7 @@ input.rename {
   font-size: 13px;
 }
 
-li > input.rename {
+.rows .naming input.rename {
   width: 100%;
 }
 

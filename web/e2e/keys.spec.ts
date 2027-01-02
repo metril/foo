@@ -105,29 +105,15 @@ test("a held arrow or Tab goes on through a menu and the session list", async ({
 
   await page.keyboard.press("Shift+Alt+S");
   await expect(rows.nth(1)).toBeFocused();
-  // No arrow moves between rows yet, but each repeat reaches them.
-  await page.evaluate(() => {
-    for (const row of document.querySelectorAll(".row")) {
-      row.addEventListener("keydown", (event) => {
-        if ((event as KeyboardEvent).key === "ArrowDown") document.body.dataset.downs = `${Number(document.body.dataset.downs ?? 0) + 1}`;
-      });
-    }
-  });
-  await page.keyboard.down("ArrowDown");
-  await rows.nth(0).focus();
+  // Held, an arrow goes on through the rows: up past the first to the host.
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.down("ArrowUp");
+  await page.keyboard.up("ArrowUp");
+  await expect(page.locator(".sidebar .host")).toBeFocused();
   await page.keyboard.down("ArrowDown");
   await page.keyboard.down("ArrowDown");
   await page.keyboard.up("ArrowDown");
-  await expect(page.locator("body")).toHaveAttribute("data-downs", "3");
-  // Held Tab walks from row to row.
-  await page.keyboard.down("Shift");
-  await rows.nth(1).focus();
-  await page.keyboard.down("Tab");
-  await expect(rows.nth(0)).toBeFocused();
-  await page.keyboard.down("Tab");
-  await expect(rows.nth(0)).not.toBeFocused();
-  await page.keyboard.up("Tab");
-  await page.keyboard.up("Shift");
+  await expect(rows.nth(1)).toBeFocused();
 });
 
 test("an input method's letter after the prefix is the command, and no more of it", async ({ page, context, host, faults, browserName }) => {

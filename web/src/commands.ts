@@ -2,6 +2,7 @@
 // tooltips, the key list and the keyboard are all made from this table.
 import { type Signal, signal } from "@preact/signals";
 import type { Node, Session, Tab } from "./gen/foo_pb.ts";
+import { peek, prefs, setPrefs } from "./list.ts";
 import { isShell } from "./model/programs.ts";
 import { panesOf, sessionView } from "./model/status.ts";
 import { beside, border, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
@@ -33,9 +34,10 @@ export type Way = "left" | "right" | "up" | "down";
 type Resize = `resize${"Left" | "Right" | "Up" | "Down"}${"" | "More"}`;
 
 type TabKey = `tab${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
+type SessionKey = `session${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 
 export type CommandId =
-  | "newSession" | "endSession" | "renameSession" | "prevSession" | "nextSession" | "lastSession" | "takeOut" | "toList"
+  | "newSession" | "endSession" | "renameSession" | "prevSession" | "nextSession" | "lastSession" | "takeOut" | "toList" | "toggleList" | SessionKey
   | "newTab" | "closeTab" | "renameTab" | "nextTab" | "prevTab" | "lastTab" | TabKey
   | "splitRight" | "splitDown" | "closePane" | "zoom" | "movePane" | "toTab" | "toSession" | "swapPrev" | "swapNext"
   | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys";
@@ -64,19 +66,26 @@ export interface Moving {
 }
 
 export type Over = { pane: number; edge: Way } | { session: number };
+/** A pane dragged by its header and what it is over, or a row of the list and where it would land. */
+export interface Drag {
+  pane?: number;
+  over?: Over;
+  line?: { key: string; after: boolean };
+}
+/** `list`: in its row of the list. `back`: the keyboard came from there. */
+export type Renaming = ({ session: number } | { tab: number }) & { list?: boolean; back?: boolean };
 
 /** What the page shows for its commands. */
 export interface Ui {
   /** The prefix waits for its key. */
   prefix: Signal<boolean>;
   moving: Signal<Moving | undefined>;
-  /** A pane being dragged by its header, and what it is over. */
-  drag: Signal<{ pane: number; over?: Over } | undefined>;
+  drag: Signal<Drag | undefined>;
   /** A gap being dragged: what puts it back. */
   resizing: Signal<(() => void) | undefined>;
   menu: Signal<{ pane: number; x: number; y: number } | undefined>;
   dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean; why: string } | undefined>;
-  renaming: Signal<{ session: number } | { tab: number } | undefined>;
+  renaming: Signal<Renaming | undefined>;
   /** Said in a pane's header. */
   said: Signal<{ pane: number; text: string } | undefined>;
   /** What each pane's card can be asked for. */
@@ -252,6 +261,16 @@ function otherSession(label: string, key: string, by: number): Def {
   return { label, group: "Sessions", keys: [after(key)], enabled: () => !!next(), run: () => void workspace.arrangement.show({ session: next()!.session }) };
 }
 
+/** ⌘1 to ⌘9: in the list's order. A Mac's browser keeps those in a tab. */
+function numbered(n: number): Def {
+  const at = () => workspace.model.sessions.value[n - 1];
+  const [apple, other] = chord(`Digit${n}`);
+  return {
+    label: `Session ${n}`, group: "Sessions", keys: [...installed([apple!]), other!],
+    enabled: () => !!at(), run: () => workspace.arrangement.show({ session: at()!.session }),
+  };
+}
+
 function otherTab(label: string, key: string, tab: () => Tab | undefined): Def {
   return { label, group: "Tabs", keys: [after(key)], enabled: () => !!tab(), run: () => void show(tab()) };
 }
@@ -293,9 +312,26 @@ const DEFS: Record<CommandId, Def> = {
     enabled: () => true,
     run: () => {
       if (document.activeElement?.closest(".sidebar")) return toFocused();
-      (document.querySelector<HTMLElement>(".row[aria-current]") ?? document.querySelector<HTMLElement>(".host button"))?.focus();
+      const stop = document.querySelector<HTMLElement>('.sidebar [role="treeitem"][tabindex="0"]');
+      // Hidden, it is shown for as long as the keyboard is in it.
+      if (stop) stop.focus();
+      else peek.value = true;
     },
   },
+  toggleList: {
+    label: "Hide or show sessions", group: "Sessions", keys: chord("Slash"),
+    enabled: () => true,
+    run: () => {
+      const hidden = !prefs.peek().hidden;
+      // The keyboard does not go with the list.
+      if (hidden && document.activeElement?.closest(".sidebar")) toFocused();
+      peek.value = false;
+      setPrefs({ hidden });
+    },
+  },
+  ...(Object.fromEntries(
+    Array.from({ length: 9 }, (_, i) => [`session${i + 1}`, numbered(i + 1)]),
+  ) as Record<SessionKey, Def>),
 
   newTab: {
     label: "New tab", group: "Tabs", keys: [after("c"), everywhere("KeyT"), ...installed(chord("KeyT"))],
@@ -437,10 +473,10 @@ export function afterPrefix(
   )?.id;
 }
 
-const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
+const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Slash: "/" };
 
 function written(k: Shortcut, isMac: boolean): string {
-  const name = k.prefix ? (NAMES[k.key!] ?? k.key!) : (NAMES[k.code!] ?? k.code!.replace(/^Key/, ""));
+  const name = k.prefix ? (NAMES[k.key!] ?? k.key!) : (NAMES[k.code!] ?? k.code!.replace(/^(Key|Digit)/, ""));
   const held = isMac
     ? `${k.ctrl ? "⌃" : ""}${k.alt ? "⌥" : ""}${k.shift ? "⇧" : ""}${k.meta ? "⌘" : ""}`
     : `${k.ctrl ? "Ctrl+" : ""}${k.shift ? "Shift+" : ""}${k.alt ? "Alt+" : ""}`;

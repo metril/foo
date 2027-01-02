@@ -107,7 +107,13 @@ copy it. Browsers also restrict the clipboard there.
 - ⇧⌥N new session, ⇧⌥S to the session list and back, ⇧⌥P the password field.
   Installed as an app, Ctrl+Shift+N, T and W (⌘ on a Mac) also make a session,
   make a tab and close a pane; in a browser tab they are the browser's.
-  In the list, right-click or Shift+F10 ends a session.
+- The list of sessions goes on the left, right, top or bottom: right-click it,
+  or Shift+F10 in it. Ctrl+Shift+/ (⌘/) hides it, and ⇧⌥S shows it while the
+  keyboard is in it. The side, width and folding are kept by the browser.
+- In the list: arrows, Home, End and a first letter move; ← → fold; Return shows
+  the session; F2 or a double-click renames; Alt and an arrow, or dragging,
+  reorders. Ctrl+Shift+1 to 9 (⌘1 to 9 on a Mac, installed) shows a session by
+  its place. With more than six, idle sessions fold into one row.
 - Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
 - Without WebGL 2, text after a flag emoji is drawn one cell to the left.
 - A page hidden for 10 s stops receiving output and catches up when shown. An
@@ -184,7 +190,7 @@ goes to whatever is in front. Foo cannot tell a real prompt from a program that
 imitates one; it never fills anything itself.
 
 ## Not there yet
-Splits and tabs, tmux sessions, several hosts in one page, settings,
+tmux sessions, several hosts in one page, settings,
 notifications, and programs setting or reading the clipboard.
 
 ## Testing

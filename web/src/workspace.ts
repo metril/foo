@@ -5,7 +5,7 @@ import { batch, effect, signal, untracked } from "@preact/signals";
 import { Arrangement } from "./arrangement.ts";
 import { SAID_MS, say, ui } from "./commands.ts";
 import {
-  CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
+  CloseReply_Result, CloseSchema, CreateSchema, EndSessionSchema, type Event, KillSchema, ListSchema, type ListReply, MoveSessionSchema, type Node, type PaneStatus,
   PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, SwapSchema, type TargetSchema,
 } from "./gen/foo_pb.ts";
 import type { Link } from "./link/link.ts";
@@ -440,6 +440,19 @@ export class Workspace {
     if (!client) return false;
     const value = create(PlaceSchema, { what: { case: "pane", value: pane }, target: { to } });
     return !!(await this.asked("Couldn't move the pane", client.request({ case: "place", value })));
+  }
+
+  async moveSession(session: number, index: number): Promise<void> {
+    const client = this.client;
+    const value = create(MoveSessionSchema, { session, index });
+    if (client) await this.asked("Couldn't move it", client.request({ case: "moveSession", value }));
+  }
+
+  /** A tab, among those of its session. */
+  async moveTab(tab: number, session: number, index: number): Promise<void> {
+    const client = this.client;
+    const value = create(PlaceSchema, { what: { case: "tab", value: tab }, target: { to: { case: "tabAt", value: { session, index } } } });
+    if (client) await this.asked("Couldn't move the tab", client.request({ case: "place", value }));
   }
 
   /** An empty name goes back to the automatic one. */

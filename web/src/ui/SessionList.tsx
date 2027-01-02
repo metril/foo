@@ -1,163 +1,176 @@
-// The host's block and a row for each of its sessions.
-import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
-import { commands, type CommandId, endSession, shown, ui } from "../commands.ts";
-import type { Session } from "../gen/foo_pb.ts";
+// The list on the left or right: the host's block, then a row for each of its
+// sessions, and below the shown one its tabs and panes.
+import type { ComponentChildren } from "preact";
+import { shown, ui } from "../commands.ts";
 import type { Link } from "../link/link.ts";
-import { sessionView, steady } from "../model/status.ts";
+import { prefs, setPrefs, WIDTH, widthWithin } from "../list.ts";
+import { panesOf } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
-import { useMenu } from "./Menu.tsx";
-import { Rename } from "./Rename.tsx";
+import { Row, useStates, useTree, useViews } from "./rows.tsx";
 
-interface EndProps {
-  /** Given what had the focus when it opened. */
-  from: { current: Element | null };
-  name: string;
-  several: boolean;
-  /** What is busy in it; empty if nothing says. */
-  why: string;
-  /** Returns what takes the focus, if what had it is about to go. */
-  end(): HTMLElement | undefined;
-  cancel(): void;
-}
+/** With more sessions than this, the idle ones fold into one row. */
+const MANY = 6;
 
-function EndDialog({ name, several, why, end, cancel, from: had }: EndProps) {
-  const next = useRef<HTMLElement | undefined>(undefined);
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const from = (had.current = document.activeElement) as HTMLElement | null;
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => {
-      // While it is still modal, nothing outside it can take the focus.
-      dialog.close();
-      (next.current ?? from)?.focus();
-    };
-  }, []);
-  return (
-    <dialog class="card" ref={ref} onClose={cancel} aria-labelledby="end-question">
-      <p id="end-question">
-        {`End ${name}? ${why || `The ${several ? "programs" : "program"} in it will be closed.`}`}
-      </p>
-      <div class="actions">
-        <button class="primary" onClick={() => (next.current = end())}>End</button>
-        <button onClick={cancel} autofocus>Cancel</button>
-      </div>
-    </dialog>
-  );
-}
-
-export function SessionList({ link, workspace }: { link: Link; workspace: Workspace }) {
-  const { arrangement, model } = workspace;
-  const { opener, menu } = useMenu();
-  const dialog = ui.dialog.value;
-  const ending = dialog?.kind === "end" ? dialog : undefined;
-  const done = () => void (ui.dialog.value = undefined);
-  const item = (id: CommandId) => ({ label: commands[id].label, hint: shown(id), run: () => commands[id].run() });
-  const from = useRef<Element | null>(null);
+export function SessionList({ link, workspace, over }: { link: Link; workspace: Workspace; over: boolean }) {
+  const { model } = workspace;
   const host = link.host.value;
   const lost = link.state.value !== "online";
-  const current = arrangement.current()?.session;
+  const { side, width, folded, idle } = prefs.value;
+  const { nav, handlers, menu, at, shut, current, back } = useTree(workspace, link, { bar: false, over });
+  const views = useViews(workspace, host?.user ?? "");
+  const sessions = model.sessions.value;
+  const focused = workspace.arrangement.focused.value;
+  const each = sessions.map((s) => views.session(s, s.session === current ? focused : undefined));
+  const many = sessions.length > MANY;
+  // Read only where it decides something, so that a short list is not drawn for it.
+  const states = useStates(many || folded ? each : [], [sessions, host?.user, current === undefined ? 0 : focused, many || folded]);
+  const renaming = ui.renaming.value;
+  const drag = ui.drag.value;
+
+  const named = (id: number) => renaming && "session" in renaming && renaming.session === id;
+  /** Shown whatever is folded: where the keyboard or a name is. */
+  const kept = (i: number) => {
+    const { session, tabs } = sessions[i]!;
+    return named(session) || at === `s${session}` || tabs.some((t) => at === `t${t.tab}` || panesOf(t.root).some((p) => at === `p${p}`));
+  };
+  const calm = !folded && many ? sessions.flatMap((_, i) => (states[i] === "idle" ? [i] : [])) : [];
+  // One row in place of one would say less. Whether there is one takes no
+  // account of the shown session or the keyboard, which a press changes.
+  const folds = calm.length > 1 ? calm.filter((i) => sessions[i]!.session !== current && !kept(i)) : [];
+  const visible = sessions.map((_, i) => (folded ? states[i] === "needs" || kept(i) : idle || !folds.includes(i)));
+
+  const keys = sessions.flatMap((s, i) => (visible[i] ? [`s${s.session}`] : []));
+  /** The one row that takes the Tab key. */
+  const stop = at ?? (keys.includes(`s${current}`) ? `s${current}` : "host");
+  const common = (key: string) => ({
+    workspace,
+    of: key,
+    stop: stop === key,
+    line: drag?.line?.key === key ? (drag.line.after ? ("after" as const) : ("before" as const)) : undefined,
+    back,
+  });
+
+  const list: ComponentChildren[] = [];
+  sessions.forEach((session, i) => {
+    if (!visible[i]) return;
+    const id = session.session;
+    const panes = session.tabs.map((tab) => panesOf(tab.root));
+    const several = session.tabs.length > 1;
+    const inside = id === current && (several || (panes[0]?.length ?? 0) > 1);
+    const open = inside && !shut.has(id);
+    list.push(
+      <Row
+        key={`s${id}`}
+        {...common(`s${id}`)}
+        kind="session"
+        id={id}
+        view={each[i]!}
+        level={2}
+        current={id === current}
+        expanded={inside ? open : undefined}
+        drop={!!drag?.over && "session" in drag.over && drag.over.session === id}
+        renaming={!!named(id)}
+      />,
+    );
+    if (!open) return;
+    session.tabs.forEach((tab, t) => {
+      if (several) {
+        const key = `t${tab.tab}`;
+        const naming = !!renaming && "tab" in renaming && !!renaming.list && renaming.tab === tab.tab;
+        list.push(<Row key={key} {...common(key)} kind="tab" id={tab.tab} view={views.tab(tab)} level={3} renaming={naming} />);
+      }
+      // A tab's only pane would say the tab's name again.
+      if (panes[t]!.length < 2) return;
+      for (const pane of panes[t]!) {
+        list.push(<Row key={`p${pane}`} {...common(`p${pane}`)} kind="pane" id={pane} view={views.pane(pane)} level={several ? 4 : 3} />);
+      }
+    });
+  });
+
+  // At the end, whatever is shown or has the keyboard: a row that moved as
+  // another was pressed would not be clicked.
+  if (folds.length) {
+    list.push(
+      <button class="row fold" role="treeitem" key="idle" data-key="idle" aria-level={2} aria-expanded={idle} tabIndex={stop === "idle" ? 0 : -1}>
+        <Icon name={idle ? "chevronDown" : "chevronRight"} />
+        <span class="name">{`${folds.length} idle`}</span>
+      </button>,
+    );
+  }
+
+  const resize = (to: number, save = true) => setPrefs({ width: widthWithin(to) }, save);
+  /** Which way widens. */
+  const out = side === "right" ? -1 : 1;
+  const widen = (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const from = nav.current!.getBoundingClientRect().width;
+    const x = event.clientX;
+    const move = (moved: PointerEvent) => (moved.buttons ? resize(from + out * (moved.clientX - x), false) : end());
+    const end = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", end);
+      removeEventListener("pointercancel", end);
+      resize(prefs.peek().width);
+    };
+    (event.currentTarget as Element).setPointerCapture(event.pointerId);
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", end);
+    addEventListener("pointercancel", end);
+  };
+
   return (
-    <nav class={lost || !link.serverUp.value ? "sidebar lost" : "sidebar"} aria-label="Sessions">
-      <div class="host" {...opener(() => [{ label: "Log out", run: () => link.logout() }, item("newSession"), item("keys")])}>
-        <span class="tile">
-          <Icon name="server" />
-        </span>
-        <div>
-          <h1>{host?.name}</h1>
-          {!lost && link.error.value ? (
-            <p class="error" role="alert" title={link.error.value}>{link.error.value}</p>
-          ) : (
-            <p>{lost ? "Reconnecting…" : "Foo server"}</p>
-          )}
-        </div>
+    <nav
+      ref={nav}
+      class={`sidebar ${side}${over ? " over" : ""}${lost || !link.serverUp.value ? " lost" : ""}`}
+      style={{ "--list": `${width}px` }}
+      aria-label="Sessions"
+      tabIndex={-1}
+      {...handlers}
+    >
+      <div class="tools">
         <button class="icon" aria-label="New session" title={`New session (${shown("newSession")})`} disabled={lost} onClick={() => void workspace.create()}>
           <Icon name="plus" />
         </button>
       </div>
-      <ul>
-        {model.sessions.value.map((session) => (
-          <Row
-            key={session.session}
-            session={session}
-            current={session.session === current}
-            workspace={workspace}
-            user={host?.user ?? ""}
-            opener={opener}
-            end={() => endSession(session.session)}
-          />
-        ))}
-      </ul>
+      <div class="rows" role="tree" aria-label="Sessions">
+        <div class="host" role="treeitem" data-key="host" aria-level={1} aria-expanded={!folded} tabIndex={stop === "host" ? 0 : -1}>
+          <span class="tile">
+            <Icon name="server" />
+          </span>
+          <div>
+            <h1 dir="auto" title={host?.name}>{host?.name}</h1>
+            {!lost && link.error.value ? (
+              <p class="error" role="alert" title={link.error.value}>{link.error.value}</p>
+            ) : (
+              <p>{lost ? "Reconnecting…" : "Foo server"}</p>
+            )}
+          </div>
+        </div>
+        {list}
+      </div>
+      <div
+        class="sizer"
+        role="separator"
+        tabIndex={0}
+        aria-label="Width of the list"
+        aria-orientation="vertical"
+        aria-valuemin={WIDTH.min}
+        aria-valuemax={WIDTH.max}
+        aria-valuenow={width}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          widen(event);
+        }}
+        onKeyDown={(event) => {
+          const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+          if (step === undefined) return;
+          event.preventDefault();
+          resize(width + out * step);
+        }}
+      />
       {menu}
-      {ending && (
-        <EndDialog
-          name={ending.name}
-          several={ending.several}
-          why={ending.why}
-          end={() => {
-            const rows = [...document.querySelectorAll<HTMLElement>(".row")];
-            const at = rows.findIndex((row) => row.dataset.session === String(ending.session));
-            const listed = !!document.querySelector(".sidebar")?.contains(from.current);
-            void workspace.end(ending.session);
-            done();
-            return listed ? (rows[at + 1] ?? rows[at - 1]) : undefined;
-          }}
-          from={from}
-          cancel={done}
-        />
-      )}
     </nav>
-  );
-}
-
-function Row({ session, current, workspace, user, opener, end }: {
-  session: Session;
-  current: boolean;
-  workspace: Workspace;
-  user: string;
-  opener: ReturnType<typeof useMenu>["opener"];
-  end(): void;
-}) {
-  const { arrangement, model, seen } = workspace;
-  const focused = arrangement.focused.value;
-  const view = useMemo(
-    () => steady(() => sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), user, focused)),
-    [session, user, focused],
-  ).value;
-  const renaming = ui.renaming.value;
-  const over = ui.drag.value?.over;
-  if (!view) return null;
-  const waiting = view.state === "needs";
-  if (renaming && "session" in renaming && renaming.session === session.session) {
-    return (
-      <li>
-        <Rename
-          label="Session name"
-          value={view.name}
-          done={(name, byKey) => {
-            ui.renaming.value = undefined;
-            if (name !== undefined) void workspace.rename({ case: "session", value: session.session }, name);
-            if (byKey) arrangement.focus(arrangement.focused.peek());
-          }}
-        />
-      </li>
-    );
-  }
-  return (
-    <li>
-      <button
-        class={`${waiting ? "row waiting" : "row"}${over && "session" in over && over.session === session.session ? " drop" : ""}`}
-        data-session={session.session}
-        aria-current={current ? "true" : undefined}
-        onClick={() => arrangement.show({ session: session.session })}
-        {...opener(() => [{ label: "End session", run: end }])}
-      >
-        <Icon name={view.icon} />
-        <span class="name">{view.name}</span>
-        <span class="folder">{view.folder}</span>
-        {waiting && <span class="state">needs you</span>}
-      </button>
-    </li>
   );
 }

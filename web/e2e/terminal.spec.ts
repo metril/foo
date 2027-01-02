@@ -312,7 +312,7 @@ test("the list, the menu and the dialog work by keyboard", async ({ page, host, 
 
   await page.keyboard.press("Shift+Alt+S");
   await expect(rows.nth(1)).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("ArrowUp");
   await expect(rows.nth(0)).toBeFocused();
   await page.keyboard.press("Enter");
   await term.ready();
@@ -320,11 +320,14 @@ test("the list, the menu and the dialog work by keyboard", async ({ page, host, 
 
   await page.keyboard.press("Shift+Alt+S");
   await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   const end = page.getByRole("menuitem", { name: "End session" });
   await expect(end).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(rows.nth(0)).toBeFocused();
   await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
@@ -332,6 +335,7 @@ test("the list, the menu and the dialog work by keyboard", async ({ page, host, 
   await expect(dialog).toHaveCount(0);
   await expect(rows.nth(0)).toBeFocused();
   await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   // The dialog comes once the host has answered.
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();

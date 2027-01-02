@@ -1,0 +1,411 @@
+// What the list on a side and the bar share: a row, each row's view, the keys,
+// the menu and dragging. Events are heard once, on the list, and a row is told
+// all it shows but its view, so that one event draws one row.
+import { computed, type ReadonlySignal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { commands, type CommandId, endSession, shown, ui } from "../commands.ts";
+import type { Session, Tab } from "../gen/foo_pb.ts";
+import type { Link } from "../link/link.ts";
+import { peek, prefs, setPrefs, SIDES } from "../list.ts";
+import { Ages, paneView, panesOf, sessionView, type State, steady, tabView } from "../model/status.ts";
+import type { Workspace } from "../workspace.ts";
+import { Icon, type IconName } from "./icons.tsx";
+import { type MenuItem, useMenu } from "./Menu.tsx";
+import { Rename } from "./Rename.tsx";
+
+/** Moved less than this, it was a click. */
+const SLACK = 5;
+
+export interface View {
+  state: State;
+  words: string;
+  since?: number;
+  icon: IconName;
+  name: string;
+  folder: string;
+}
+
+export type Kind = "session" | "tab" | "pane";
+
+const ages = new WeakMap<Workspace, Ages>();
+const agesOf = (workspace: Workspace) => {
+  let held = ages.get(workspace);
+  if (!held) ages.set(workspace, (held = new Ages(() => workspace.model.clock())));
+  return held;
+};
+
+/** One signal for each row, made anew when what it was made with changes. */
+export function useViews(workspace: Workspace, user: string) {
+  type Held = { made: readonly unknown[]; view: ReadonlySignal<View | undefined> };
+  const held = useRef(new Map<string, Held>());
+  const now = new Map<string, Held>();
+  const { model, seen } = workspace;
+  const pane = (id: number) => model.pane(id).value;
+  const at = (id: number) => seen.at(id);
+  const view = (key: string, made: readonly unknown[], compute: () => View | undefined) => {
+    let entry = now.get(key) ?? held.current.get(key);
+    if (!entry || made.some((item, i) => item !== entry!.made[i])) entry = { made, view: steady(compute) };
+    now.set(key, entry);
+    return entry.view;
+  };
+  // What this render does not ask for is let go.
+  useLayoutEffect(() => void (held.current = now));
+  return {
+    session: (session: Session, focused?: number) =>
+      view(`s${session.session}`, [session, user, focused], () => sessionView(session, pane, at, user, focused)),
+    tab: (tab: Tab) => view(`t${tab.tab}`, [tab, user], () => tabView(tab, pane, at, user)),
+    pane: (id: number) =>
+      view(`p${id}`, [user], () => {
+        const info = pane(id);
+        return info && paneView(info, at(id), user);
+      }),
+  };
+}
+
+export interface RowProps {
+  workspace: Workspace;
+  of: string;
+  kind: Kind;
+  id: number;
+  view: ReadonlySignal<View | undefined>;
+  level: number;
+  /** Takes the Tab key. */
+  stop: boolean;
+  bar?: boolean;
+  current?: boolean;
+  expanded?: boolean;
+  /** A dragged row would land before or after this one. */
+  line?: "before" | "after";
+  /** A dragged pane would land in this session. */
+  drop?: boolean;
+  renaming?: boolean;
+  /** The keyboard goes back to the row when the name is done. */
+  back?(key: string): void;
+}
+
+export function Row({ workspace, of, kind, id, view, level, stop, bar, current, expanded, line, drop, renaming, back }: RowProps) {
+  const now = view.value;
+  if (!now) return null;
+  const { arrangement } = workspace;
+  if (renaming) {
+    const origin = ui.renaming.peek();
+    return (
+      <div class="row naming" data-key={of} role="none">
+        <Rename
+          label={kind === "tab" ? "Tab name" : "Session name"}
+          value={now.name}
+          done={(name, byKey) => {
+            ui.renaming.value = undefined;
+            if (name !== undefined) void workspace.rename({ case: kind === "tab" ? "tab" : "session", value: id }, name);
+            if (!byKey) return;
+            if (origin?.back && !peek.peek() && !prefs.peek().hidden) back?.(of);
+            else arrangement.focus(arrangement.focused.peek());
+          }}
+        />
+      </div>
+    );
+  }
+  // A pane asks since a time, which says how long it has waited.
+  const words = kind === "pane" && now.state === "needs" && now.since ? `${now.words} ${agesOf(workspace).of(now.since)}` : now.words;
+  const tip = [now.name, now.folder, bar ? words : ""].filter(Boolean).join("\n");
+  return (
+    <button
+      class={`row ${now.state}${drop ? " drop" : ""}${line ? ` line-${line}` : ""}`}
+      role="treeitem"
+      data-key={of}
+      data-session={kind === "session" ? id : undefined}
+      aria-level={level}
+      aria-current={current ? "true" : undefined}
+      aria-expanded={expanded}
+      aria-label={bar && words ? `${now.name}, ${words}` : undefined}
+      tabIndex={stop ? 0 : -1}
+      title={tip}
+      style={bar ? undefined : { paddingLeft: `${12 + 18 * (level - 2)}px` }}
+    >
+      <Icon name={now.icon} />
+      <span class="name" dir="auto">{now.name}</span>
+      {!bar && words && <span class="state">{words}</span>}
+    </button>
+  );
+}
+
+const itemOf = (target: EventTarget | null) => (target as Element | null)?.closest?.<HTMLElement>("[data-key]") ?? undefined;
+const idOf = (key: string) => Number(key.slice(1));
+
+/** The keys, the mouse and the menu of the list `nav`, and who has its keyboard. */
+export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: boolean; over: boolean }) {
+  const { arrangement, model } = workspace;
+  const nav = useRef<HTMLElement>(null);
+  const { opener, menu } = useMenu();
+  /** The row with the keyboard; it is never folded away. */
+  const [at, setAt] = useState<string>();
+  /** The sessions whose panes are folded away, by this page. */
+  const [shut, setShut] = useState<ReadonlySet<number>>(new Set());
+  /** To be given the keyboard once drawn. */
+  const wanted = useRef<string | undefined>(undefined);
+  const shift = useRef(false);
+  /** A drag's release is not a click. */
+  const dragged = useRef(false);
+
+  // A row that a new order moves in the document loses the keyboard by that.
+  const focused = itemOf(document.activeElement);
+  const held = focused && nav.current?.contains(focused) ? focused.dataset.key : undefined;
+  const place = held ? [...nav.current!.querySelectorAll("[data-key]")].indexOf(focused!) : -1;
+  const find = (key: string) => {
+    const row = nav.current?.querySelector<HTMLElement>(`[data-key="${key}"]`);
+    return row?.classList.contains("naming") ? row.querySelector("input")! : row;
+  };
+  useLayoutEffect(() => {
+    const now = document.activeElement;
+    if (shift.current) {
+      shift.current = false;
+      now?.scrollIntoView?.({ block: "nearest" });
+    }
+    if (wanted.current) {
+      find(wanted.current)?.focus();
+      wanted.current = undefined;
+    } else if (held && (!now || now === document.body)) {
+      const rows = nav.current!.querySelectorAll<HTMLElement>("[data-key]");
+      // Gone altogether: its neighbour.
+      (find(held) ?? rows[Math.min(place, rows.length - 1)])?.focus();
+    }
+  });
+  // A hidden list that is asked for takes the keyboard.
+  useLayoutEffect(() => {
+    if (over && !ui.renaming.peek()) nav.current!.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }, []);
+
+  const layouts = () => workspace.online.peek() && model.layouts.peek();
+  const sessions = () => model.sessions.peek();
+  const holding = (tab: number) => sessions().find((s) => s.tabs.some((t) => t.tab === tab));
+  const owner = (pane: number) => sessions().find((s) => s.tabs.some((t) => panesOf(t.root).includes(pane)));
+  const rows = () => [...nav.current!.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+
+  const toggle = (key: string, open?: boolean) => {
+    if (key === "host") setPrefs({ folded: !(open ?? prefs.peek().folded) });
+    else if (key === "idle") {
+      setPrefs({ idle: open ?? !prefs.peek().idle });
+      // What it unfolds goes above it: the keyboard stays in sight.
+      if (nav.current?.contains(document.activeElement)) shift.current = true;
+    }
+    else {
+      const next = new Set(shut);
+      if (open ?? next.has(idOf(key))) next.delete(idOf(key));
+      else next.add(idOf(key));
+      setShut(next);
+    }
+  };
+
+  const act = (row: HTMLElement) => {
+    const key = row.dataset.key!;
+    const id = idOf(key);
+    if (key === "host") return bar ? row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })) : toggle(key);
+    if (key === "idle") return toggle(key);
+    if (key[0] === "s") return arrangement.show({ session: id });
+    if (key[0] === "t") return arrangement.show({ session: holding(id)!.session, tab: id });
+    arrangement.show({ session: owner(id)!.session, pane: id });
+  };
+
+  const rename = (key: string, back: boolean) => {
+    if (!layouts() || (key[0] !== "s" && key[0] !== "t")) return;
+    const what = key[0] === "s" ? { session: idOf(key) } : { tab: idOf(key) };
+    ui.renaming.value = { ...what, list: true, back };
+  };
+
+  /** Puts a session, or a tab of its session, before or after another. */
+  const reorder = (key: string, target: string, after: boolean) => {
+    const id = idOf(key);
+    const session = key[0] === "t" ? holding(id) : undefined;
+    const ids = session ? session.tabs.map((t) => t.tab) : sessions().map((s) => s.session);
+    const rest = ids.filter((other) => other !== id);
+    const found = rest.indexOf(idOf(target));
+    const index = found + (after ? 1 : 0);
+    if (!layouts() || found < 0 || index === ids.indexOf(id)) return;
+    if (session) void workspace.moveTab(id, session.session, index);
+    else void workspace.moveSession(id, index);
+  };
+  /** The rows one can be put among. */
+  const among = (key: string) => {
+    const tabs = key[0] === "t" ? holding(idOf(key))?.tabs.map((t) => `t${t.tab}`) : undefined;
+    return rows().filter((row) => (tabs ? tabs.includes(row.dataset.key!) : row.dataset.key![0] === key[0]));
+  };
+
+  const listItems = (): MenuItem[] => [
+    {
+      label: "Sessions on",
+      items: SIDES.map((side) => ({
+        label: side[0]!.toUpperCase() + side.slice(1),
+        checked: side === prefs.peek().side,
+        run: () => setPrefs({ side }),
+      })),
+    },
+    { label: prefs.peek().hidden ? "Show sessions" : "Hide sessions", hint: shown("toggleList"), run: () => commands.toggleList.run() },
+  ];
+  const command = (id: CommandId): MenuItem => ({ label: commands[id].label, hint: shown(id), run: () => commands[id].run() });
+  const items = (target: Element): MenuItem[] => {
+    const key = itemOf(target)?.dataset.key;
+    const id = key ? idOf(key) : 0;
+    const renames = (label: string): MenuItem[] => (layouts() ? [{ label, hint: "F2", run: () => rename(key!, true) }] : []);
+    switch (key?.[0]) {
+      case "h":
+        if (key !== "host") break;
+        return [{ label: "Log out", run: () => link.logout() }, command("newSession"), command("keys"), ...listItems()];
+      case "s":
+        return [...renames("Rename"), { label: "End session", run: () => endSession(id) }, ...listItems()];
+      case "t":
+        return [
+          ...renames("Rename tab"),
+          ...(layouts()
+            ? [{ label: "Close tab", run: () => void workspace.close(...panesOf(holding(id)?.tabs.find((t) => t.tab === id)?.root)) }]
+            : []),
+          ...listItems(),
+        ];
+      case "p":
+        return [...(layouts() ? [{ label: "Close pane", run: () => void workspace.close(id) }] : []), ...listItems()];
+    }
+    return [command("newSession"), command("keys"), ...listItems()];
+  };
+  const context = opener(items);
+
+  const keydown = (event: KeyboardEvent) => {
+    context.onKeyDown(event);
+    const row = itemOf(event.target);
+    if (event.defaultPrevented || !row || (event.target as Element).matches("input") || event.ctrlKey || event.metaKey) return;
+    const key = row.dataset.key!;
+    const all = rows();
+    const here = all.indexOf(row);
+    const [back, on] = bar ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+    const go = (to: HTMLElement | undefined) => to?.focus();
+    if (event.altKey) {
+      if (event.key !== back && event.key !== on) return;
+      const peers = among(key);
+      const other = peers[peers.indexOf(row) + (event.key === on ? 1 : -1)];
+      if (other) reorder(key, other.dataset.key!, event.key === on);
+    } else if (event.key === on) go(all[here + 1]);
+    else if (event.key === back) go(all[here - 1]);
+    else if (event.key === "Home") go(all[0]);
+    else if (event.key === "End") go(all.at(-1));
+    else if (!bar && event.key === "ArrowRight") {
+      const expanded = row.getAttribute("aria-expanded");
+      if (expanded === "false") toggle(key, true);
+      else if (expanded === "true") go(all[here + 1]);
+    } else if (!bar && event.key === "ArrowLeft") {
+      const level = Number(row.getAttribute("aria-level"));
+      if (row.getAttribute("aria-expanded") === "true") toggle(key, false);
+      else go(all.slice(0, here).findLast((r) => Number(r.getAttribute("aria-level")) < level));
+    } else if (event.key === "F2") rename(key, true);
+    // A button answers these itself; the host is none.
+    else if (key === "host" && (event.key === "Enter" || event.key === " ")) {
+      if (!event.repeat) act(row);
+    } else if (event.key !== " " && [...event.key].length === 1) {
+      const letter = event.key.toLocaleLowerCase();
+      const name = (r: HTMLElement) => (r.querySelector(".name, h1")?.textContent ?? "").toLocaleLowerCase();
+      go([...all.slice(here + 1), ...all.slice(0, here)].find((r) => name(r).startsWith(letter)));
+    } else return;
+    event.preventDefault();
+  };
+
+  /** A button is down on the list. */
+  const pointing = useRef(false);
+  const follow = () => {
+    const row = itemOf(document.activeElement);
+    if (row && nav.current?.contains(row)) setAt(row.dataset.key);
+  };
+
+  const pointerdown = (event: PointerEvent) => {
+    dragged.current = false;
+    // What the keyboard leaves is folded away only once the click is made.
+    pointing.current = true;
+    const over = () => {
+      pointing.current = false;
+      removeEventListener("pointerup", over);
+      removeEventListener("pointercancel", over);
+      follow();
+    };
+    addEventListener("pointerup", over);
+    addEventListener("pointercancel", over);
+    const row = itemOf(event.target);
+    const key = row?.dataset.key;
+    if (event.button !== 0 || !key || (key[0] !== "s" && key[0] !== "t") || !layouts() || row!.classList.contains("naming")) return;
+    const { clientX, clientY } = event;
+    const peers = among(key);
+    /** Where the pointer is: the row it would go by, and which side of it. */
+    const under = (x: number, y: number) => {
+      const other = itemOf(document.elementFromPoint(x, y));
+      if (!other || other.dataset.key === key || !peers.some((p) => p.dataset.key === other.dataset.key)) return;
+      const box = other.getBoundingClientRect();
+      const after = bar ? x > box.left + box.width / 2 : y > box.top + box.height / 2;
+      return { key: other.dataset.key!, after };
+    };
+    const move = (moved: PointerEvent) => {
+      if (!moved.buttons) return stop();
+      if (!dragged.current) {
+        if (Math.hypot(moved.clientX - clientX, moved.clientY - clientY) < SLACK) return;
+        dragged.current = true;
+        // So that a release outside the window is heard.
+        row!.setPointerCapture?.(event.pointerId);
+      } else if (!ui.drag.peek()) return stop(); // Cancelled by Escape.
+      const line = under(moved.clientX, moved.clientY);
+      const was = ui.drag.peek()?.line;
+      if (!ui.drag.peek() || was?.key !== line?.key || was?.after !== line?.after) ui.drag.value = { line };
+    };
+    const up = (released: PointerEvent) => {
+      const line = ui.drag.peek() && under(released.clientX, released.clientY);
+      stop();
+      if (line) reorder(key, line.key, line.after);
+    };
+    const stop = () => {
+      removeEventListener("pointermove", move);
+      removeEventListener("pointerup", up);
+      removeEventListener("pointercancel", stop);
+      ui.drag.value = undefined;
+    };
+    addEventListener("pointermove", move);
+    addEventListener("pointerup", up);
+    addEventListener("pointercancel", stop);
+  };
+
+  const handlers = {
+    onKeyDown: keydown,
+    onContextMenu: context.onContextMenu,
+    onPointerDown: pointerdown,
+    onClick: (event: MouseEvent) => {
+      const row = itemOf(event.target);
+      if (row && !dragged.current && !row.classList.contains("naming")) act(row);
+    },
+    onDblClick: (event: MouseEvent) => {
+      const key = itemOf(event.target)?.dataset.key;
+      if (!key) return;
+      // The click before it asked for a terminal's keyboard, which the name keeps.
+      arrangement.take(arrangement.focused.peek());
+      rename(key, false);
+    },
+    onFocusIn: (event: FocusEvent) => {
+      if (!pointing.current) setAt(itemOf(event.target)?.dataset.key);
+    },
+    onFocusOut: () =>
+      // Once the keyboard is where it is going, or back after a row moved.
+      queueMicrotask(() => {
+        if (!nav.current || nav.current.contains(document.activeElement)) return;
+        setAt(undefined);
+        peek.value = false;
+      }),
+  };
+
+  const current = arrangement.current()?.session;
+  /** Brings the current one into sight, and again once the keyboard has left. */
+  useEffect(() => {
+    if (!at) nav.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [current, at]);
+
+  return { nav, handlers, menu, at, shut, current, back: useRef((key: string) => void (wanted.current = key)).current };
+}
+
+/** What each session's state means for folding; drawn again only when that changes. */
+export function useStates(views: readonly ReadonlySignal<View | undefined>[], made: readonly unknown[]): (State | undefined)[] {
+  const held = useRef<{ made: readonly unknown[]; states: ReadonlySignal<string> }>(undefined);
+  if (!held.current || held.current.made.some((item, i) => item !== made[i])) {
+    held.current = { made, states: computed(() => views.map((view) => view.value?.state ?? "").join()) };
+  }
+  return held.current.states.value.split(",") as State[];
+}

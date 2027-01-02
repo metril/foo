@@ -1,6 +1,6 @@
 // A name, changed in place: Return keeps it, Escape or going elsewhere leaves
 // it, and an empty one goes back to the automatic name.
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
 interface Props {
   value: string;
@@ -9,7 +9,9 @@ interface Props {
   done(name: string | undefined, byKey: boolean): void;
 }
 
-export function Rename({ value, label, done }: Props) {
+export function Rename({ value: now, label, done }: Props) {
+  // What it was when the typing began: a program that renames meanwhile changes nothing.
+  const [value] = useState(now);
   const ref = useRef<HTMLInputElement>(null);
   const over = useRef(false);
   useLayoutEffect(() => {
@@ -31,7 +33,11 @@ export function Rename({ value, label, done }: Props) {
       aria-label={label}
       defaultValue={value}
       maxLength={256}
-      onBlur={(event) => end(event.currentTarget, false, false)}
+      onBlur={(event) => {
+        const input = event.currentTarget;
+        // A list in a new order moves the field, and gives the keyboard back.
+        queueMicrotask(() => (input.isConnected && document.activeElement === input) || end(input, false, false));
+      }}
       onKeyDown={(event) => {
         if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
         event.preventDefault();

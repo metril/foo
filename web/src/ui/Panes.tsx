@@ -48,7 +48,7 @@ export function Panes({ workspace, host, terminals }: Props) {
 
   return (
     <>
-      {bars.some(({ session }) => session && (session.tabs.length > 1 || session.tabs.some((t) => renaming && "tab" in renaming && renaming.tab === t.tab))) && (
+      {bars.some(({ session }) => session && (session.tabs.length > 1 || session.tabs.some((t) => renaming && "tab" in renaming && !renaming.list && renaming.tab === t.tab))) && (
         <div class="bars">
           {bars.map(({ entry, session }) => (
             <nav key={entry.session} class="tabs" aria-label="Tabs">
@@ -186,7 +186,7 @@ function TabName({ workspace, user, session, tab, number, chosen }: {
   ).value;
   const renaming = ui.renaming.value;
   if (!view) return null;
-  if (renaming && "tab" in renaming && renaming.tab === tab.tab) {
+  if (renaming && "tab" in renaming && !renaming.list && renaming.tab === tab.tab) {
     return (
       <Rename
         label="Tab name"

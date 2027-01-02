@@ -13,12 +13,16 @@ const draws = (page: Page) =>
 
 test("the visible pane draws with WebGL, however many came before", async ({ host, page, faults }) => {
   test.setTimeout(120_000);
-  await page.addInitScript(() => sessionStorage.setItem("test.webgl", "1"));
+  await page.addInitScript(() => {
+    sessionStorage.setItem("test.webgl", "1");
+    // Every session has a row, the idle ones too.
+    localStorage.setItem("foo.list", JSON.stringify({ idle: true }));
+  });
   const crowded: string[] = [];
   page.on("console", (message) => /WebGL context/i.test(message.text()) && crowded.push(message.text()));
   for (let i = 0; i < 20; i++) await host.session();
   await logIn(page, faults, await host.web());
-  const rows = page.locator(".row");
+  const rows = page.locator(".row[data-session]");
   await expect(rows).toHaveCount(20);
   const visit = async (i: number) => {
     await rows.nth(i).click();

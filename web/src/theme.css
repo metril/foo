@@ -13,6 +13,11 @@
   --primary: #2f5f9e;
   --on-primary: #fff;
   --warn: #ffb47e;
+  --working: #8fc2ff;
+  --done: #7fdcaa;
+  /* Text a step quieter than the rest, and what is chosen on the host's tint. */
+  --sub: #ccd0d5;
+  --chosen: #4a4e55;
   --host: rgb(45 196 182);
   --on-host: #101113;
   --shadow: 0 24px 60px rgb(0 0 0 / .35);
@@ -41,6 +46,10 @@
     --muted: #5b616b;
     --accent: #1c64b8;
     --warn: #a4480c;
+    --working: #1c64b8;
+    --done: #136c46;
+    --sub: #3d424b;
+    --chosen: #fff;
     --shadow: 0 24px 60px rgb(20 25 35 / .14);
     --term: #fff;
     --term-text: #1d1f23;

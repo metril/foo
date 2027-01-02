@@ -3,16 +3,20 @@ import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { bind, type Command, commands, type CommandId, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
 import { install } from "../keys.ts";
 import type { Link } from "../link/link.ts";
+import { loadPrefs, peek, prefs } from "../list.ts";
 import { sessionView, steady } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import type { Terminals } from "./PaneCard.tsx";
+import { EndDialog } from "./EndDialog.tsx";
 import { Panes } from "./Panes.tsx";
+import { SessionBar } from "./SessionBar.tsx";
 import { SessionList } from "./SessionList.tsx";
 
 export function Window({ link, workspace, terminals }: { link: Link; workspace: Workspace; terminals: Terminals }) {
   const { arrangement, model, seen } = workspace;
   bind(workspace);
+  useMemo(loadPrefs, []);
   const focused = arrangement.focused.value;
   const active = arrangement.current();
   const session = model.sessions.value.find((s) => s.session === active?.session);
@@ -39,8 +43,15 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   const none = !arrangement.shown.value.length;
   useLayoutEffect(() => {
     const at = document.activeElement;
-    if (none && (!at || at === document.body || at.closest("[hidden]"))) (document.querySelector<HTMLElement>(".row") ?? document.querySelector<HTMLElement>(".host button"))?.focus();
+    if (none && (!at || at === document.body || at.closest("[hidden]"))) (document.querySelector<HTMLElement>(".sidebar .row") ?? document.querySelector<HTMLElement>('.sidebar [aria-label="New session"]'))?.focus();
   }, [none]);
+
+  const { side, hidden } = prefs.value;
+  const renaming = ui.renaming.value;
+  // An empty window always has the list: there is nothing else.
+  const listed = !hidden || none;
+  const over = !listed && (peek.value || (!!renaming && ("session" in renaming || !!renaming.list)));
+  const List = side === "left" || side === "right" ? SessionList : SessionBar;
 
   // What was said of a pane goes with the focus, unless it was said of the one
   // the focus is coming to.
@@ -49,8 +60,8 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   }, [focused]);
 
   return (
-    <div class="window">
-      <SessionList link={link} workspace={workspace} />
+    <div class={`window ${side}`}>
+      {(listed || over) && <List link={link} workspace={workspace} over={over} />}
       <main>
         {link.outdated.value && (
           <p class="card error" role="alert">
@@ -61,12 +72,17 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
         <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
       <PaneMenu />
+      <EndDialog workspace={workspace} />
       {ui.dialog.value?.kind === "keys" && <Keys workspace={workspace} />}
     </div>
   );
 }
 
-const item = (id: CommandId, pane: number): MenuItem => ({ label: commands[id].label, hint: shown(id), run: () => commands[id].run(pane) });
+const item = (id: CommandId, pane: number): MenuItem => ({
+  label: id === "toggleList" ? `${prefs.peek().hidden ? "Show" : "Hide"} sessions` : commands[id].label,
+  hint: shown(id),
+  run: () => commands[id].run(pane),
+});
 
 /** The menu of a pane: every command that can work there. */
 function PaneMenu() {
@@ -88,7 +104,7 @@ function PaneMenu() {
     ...group("Go to pane", ...of("Move")),
     ...group("Tabs", ...of("Tabs")),
     ...group("Sessions", ...of("Sessions")),
-    ...list("keys"),
+    ...list("toggleList", "keys"),
   ];
   const close = () => {
     ui.menu.value = undefined;
@@ -119,10 +135,11 @@ function Keys({ workspace }: { workspace: Workspace }) {
   const works = (c: Command) => arranges || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession");
   const rows = (group: Group) => {
     const listed = Object.values(commands)
-      .filter((c) => c.group === group && (c.keys.length || c.id === "movePane") && !c.id.startsWith("tab") && works(c))
+      .filter((c) => c.group === group && (c.keys.length || c.id === "movePane") && !/^(tab|session)\d/.test(c.id) && works(c))
       // It has no key: it is in the pane's menu.
       .map((c): [string, string[]] => [c.label, c.id === "movePane" ? [`${keysOf("menu")[0]}, Arrange`] : keysOf(c.id)]);
     // Ten rows would say no more than one.
+    if (group === "Sessions") listed.push(["Session by number", [`${shown("session1")} … ${shown("session9")}`]]);
     if (group === "Tabs" && arranges) listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);
     if (group === "Other") listed.push([`Send ${prefix} to the program`, [`${prefix} ${prefix}`]]);
     return listed;

@@ -85,14 +85,14 @@ it("titles are shown as text", () => {
   expect($("img")).toBeNull();
   expect($(".row .name").textContent).toBe(HOSTILE);
   expect(focused().querySelector("h2")!.textContent).toBe(HOSTILE);
-  expect($(".row .folder").textContent).toBe(HOSTILE);
+  expect($(".row").title).toBe(`${HOSTILE}\n${HOSTILE}`);
   expect(document.title).toBe(`${HOSTILE} · atlas`);
 });
 
 it("shows a row for each session, and the shown one's pane", () => {
   const { draw, workspace } = fake(pane(1, { title: "ann@atlas: ~/api" }), pane(2, { name: "htop", asksSecret: true }));
   draw();
-  expect(rows().map((r) => r.textContent)).toEqual(["shell~/api", "htop~/apineeds you"]);
+  expect(rows().map((r) => r.textContent)).toEqual(["shell", "htopneeds you"]);
   expect(rows().map((r) => r.querySelector("svg")!.getAttribute("data-icon"))).toEqual(["shell", "monitor"]);
   expect(rows().map((r) => r.getAttribute("aria-current"))).toEqual(["true", null]);
   expect($(".pane header").textContent).toBe("atlasshell~/api");
@@ -183,7 +183,7 @@ it("puts the focus on a neighbouring row after ending a session", () => {
 it("has Log out in the host block's menu", () => {
   const { draw, link } = fake();
   draw();
-  key($(".host button"), { key: "ContextMenu" });
+  key($(".sidebar .host"), { key: "ContextMenu" });
   expect($('[role="menuitem"]').textContent).toBe("Log out");
   act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
   expect(link.logout).toHaveBeenCalled();
@@ -1238,7 +1238,7 @@ it("takes back after 8 s what an empty window says of typing", async () => {
 it("asks nothing before ending an idle session from its row", async () => {
   const { server } = await arranged([[1]]);
   press("F10", { shiftKey: true }, rows()[0]!);
-  act(() => document.querySelector<HTMLElement>("[role=menuitem]")!.click());
+  act(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((item) => item.textContent === "End session")!.click());
   expect([$("dialog"), server.all("endSession").map((r) => r.force), server.all("kill")]).toEqual([null, [false], []]);
 });
 

@@ -7,7 +7,7 @@ const focused = (page: Page) => page.locator(".pane.focused");
 const terminal = (page: Page, pane: number) => page.locator(`.pane[data-pane="${pane}"] textarea`);
 const id = async (page: Page) => Number(await focused(page).getAttribute("data-pane"));
 const box = async (page: Page, pane: number) => (await page.locator(`.pane[data-pane="${pane}"]`).boundingBox())!;
-const rows = (page: Page) => page.locator(".row");
+const rows = (page: Page) => page.locator(".row[data-session]");
 
 /** The prefix, then the key, as a person types them. */
 async function tmux(page: Page, key: string): Promise<void> {

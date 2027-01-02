@@ -6,7 +6,7 @@ import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { type BrowserContext, expect, type Page, test as base, type WebSocket } from "@playwright/test";
-import { type ClientMessage, CreateSchema, HelloSchema, PlaceSchema, type ServerMessage } from "../src/gen/foo_pb.ts";
+import { type ClientMessage, CreateSchema, HelloSchema, MoveSessionSchema, PlaceSchema, RenameSchema, type ServerMessage } from "../src/gen/foo_pb.ts";
 import { FooClient } from "../src/wire/client.ts";
 
 const FOO = join(import.meta.dirname, "../../build/dist/foo");
@@ -117,6 +117,17 @@ export class Host {
   async move(pane: number, target: Target): Promise<void> {
     const reply = await this.ask({ case: "place", value: create(PlaceSchema, { what: { case: "pane", value: pane }, target }) });
     if (reply.case !== "done") throw new Error(`not moved: ${reply.case}`);
+  }
+
+  /** Moves a session in the list, as another client would. */
+  async order(session: number, index: number): Promise<void> {
+    const reply = await this.ask({ case: "moveSession", value: create(MoveSessionSchema, { session, index }) });
+    if (reply.case !== "done") throw new Error(`not moved: ${reply.case}`);
+  }
+
+  async rename(session: number, name: string): Promise<void> {
+    const reply = await this.ask({ case: "rename", value: create(RenameSchema, { what: { case: "session", value: session }, name }) });
+    if (reply.case !== "done") throw new Error(`not renamed: ${reply.case}`);
   }
 
   /** Ends `foo web` or the server at once, as a crash would. */
