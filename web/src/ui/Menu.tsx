@@ -1,12 +1,9 @@
-// The context menu of a session row and of a host block.
+// The context menu of a session row, of a host block and of a pane.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
 const MARGIN = 8;
 
-export interface MenuItem {
-  label: string;
-  run(): void;
-}
+export type MenuItem = { label: string; hint?: string } & ({ run(): void; items?: never } | { items: MenuItem[]; run?: never });
 
 interface Open {
   x: number;
@@ -43,15 +40,20 @@ export function useMenu() {
   return { opener, menu };
 }
 
-function Menu({ x, y, items, close }: Open & { close(): void }) {
+export function Menu({ x, y, items, close }: Omit<Open, "from"> & { close(): void }) {
   const ref = useRef<HTMLDivElement>(null);
+  /** The one opened within the menu. */
+  const [inner, setInner] = useState<string>();
+  const within = items.find((item) => item.label === inner)?.items;
   useLayoutEffect(() => {
-    // Opened near an edge, it moves to stay inside the window.
     const menu = ref.current!;
+    // Opened near an edge, it moves to stay inside the window.
     const box = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(0, Math.min(x, innerWidth - box.width - MARGIN))}px`;
     menu.style.top = `${Math.max(0, Math.min(y, innerHeight - box.height - MARGIN))}px`;
     menu.querySelector("button")!.focus();
+  }, [inner]);
+  useLayoutEffect(() => {
     const outside = (event: PointerEvent) => {
       if (!ref.current!.contains(event.target as Node)) close();
     };
@@ -64,21 +66,28 @@ function Menu({ x, y, items, close }: Open & { close(): void }) {
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[event.key];
     if (to !== undefined) buttons.at(to % buttons.length)!.focus();
+    else if (within && (event.key === "ArrowLeft" || event.key === "Escape")) setInner(undefined);
+    else if (event.key === "ArrowRight") within || (document.activeElement as HTMLElement).getAttribute("aria-haspopup") && (document.activeElement as HTMLElement).click();
     else if (event.key === "Escape" || event.key === "Tab") close();
     else return;
     event.preventDefault();
   };
   return (
     <div class="menu" role="menu" ref={ref} style={{ left: `${x}px`, top: `${y}px` }} onKeyDown={key}>
-      {items.map((item) => (
+      {(within ?? items).map((item) => (
         <button
+          key={item.label}
           role="menuitem"
+          aria-haspopup={item.items ? "menu" : undefined}
           onClick={() => {
+            if (item.items) return setInner(item.label);
             close();
-            item.run();
+            item.run!();
           }}
         >
           {item.label}
+          {item.hint && <kbd>{item.hint}</kbd>}
+          {item.items && <kbd>›</kbd>}
         </button>
       ))}
     </div>

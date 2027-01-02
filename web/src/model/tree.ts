@@ -60,7 +60,7 @@ export function layout(root: Node, full = root): { panes: Map<number, Rect>; gap
 }
 
 /** The children of the split numbered `split`; none if the tree has it not. */
-function find({ kind }: Node, split: number): Node[] {
+export function find({ kind }: Node, split: number): Node[] {
   if (kind.case !== "split") return [];
   if (kind.value.split === split) return kind.value.children;
   for (const child of kind.value.children) {
@@ -273,21 +273,23 @@ export function border(root: Node, pane: number, down: boolean): Border | undefi
 const WHOLE = 10_000;
 
 /**
- * A split's weights with the gap after child `index` moved by `by` of its span.
+ * A split's weights with the gap after child `at`, or between the two children
+ * `at`, moved by `by` of its span.
  * Neither side goes under `least`, its part of the span, and one that is under it
  * already does not shrink.
  */
-export function shifted(weights: readonly number[], index: number, by: number, least: [number, number]): number[] {
+export function shifted(weights: readonly number[], at: number | [number, number], by: number, least: [number, number]): number[] {
+  const [i, j] = typeof at === "number" ? [at, at + 1] : at;
   const total = weights.reduce((sum, w) => sum + w, 0);
   // As fine as the server takes them.
   const next = weights.map((w) => Math.max(1, Math.round((w * WHOLE) / total)));
-  const a = next[index]!;
-  const b = next[index + 1]!;
+  const a = next[i]!;
+  const b = next[j]!;
   const low = Math.min(0, Math.round(least[0] * WHOLE) - a);
   const high = Math.max(0, b - Math.round(least[1] * WHOLE));
   const d = Math.max(low, Math.min(high, Math.round(by * WHOLE)));
-  next[index] = Math.max(1, a + d);
-  next[index + 1] = Math.max(1, b - d);
+  next[i] = Math.max(1, a + d);
+  next[j] = Math.max(1, b - d);
   return next;
 }
 
@@ -299,4 +301,24 @@ export function smallest(node: Node, down: boolean, leaf: { w: number; h: number
   if (kind.value.down !== down) return Math.max(...children.map((c) => smallest(c, down, leaf)));
   const total = children.reduce((sum, c) => sum + (c.weight || 1), 0);
   return Math.max(...children.map((c) => (smallest(c, down, leaf) * total) / (c.weight || 1)));
+}
+
+/**
+ * `root`, drawn of the tree `full`, with the weights a split is being given in
+ * place of the server's.
+ */
+export function reweigh(root: Node, full: Node, weights: ReadonlyMap<number, readonly number[]>): Node {
+  const { kind } = root;
+  if (kind.case !== "split") return root;
+  const { split, children } = kind.value;
+  const next = weights.get(split);
+  const whole = next ? find(full, split) : [];
+  const drawn = children.map((child) => {
+    const at = whole.findIndex((other) => panesOf(other).includes(panesOf(child)[0]!));
+    const inner = reweigh(child, full, weights);
+    const weight = at < 0 ? child.weight : next![at]!;
+    return inner === child && weight === child.weight ? child : { ...inner, weight };
+  });
+  if (drawn.every((child, i) => child === children[i])) return root;
+  return { ...root, kind: { case: "split", value: { ...kind.value, children: drawn } } };
 }

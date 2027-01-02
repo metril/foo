@@ -83,6 +83,10 @@ export class PaneStream {
     this.view.focus();
   }
 
+  paste(text: string): void {
+    this.view.paste(text);
+  }
+
   hasKeyboard(): boolean {
     return this.view.hasKeyboard();
   }

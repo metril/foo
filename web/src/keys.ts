@@ -1,0 +1,198 @@
+// The keyboard: the prefix and the key after it, the repeating arrows, the Move
+// mode and the chords. It listens before anything else does, and what it takes
+// reaches neither a terminal nor a field. Nothing here waits on a timer.
+import { afterPrefix, type CommandId, commands, mac, shortcut, ui, type Way } from "./commands.ts";
+import { beside, layout, type Move, moved, neighbour } from "./model/tree.ts";
+import type { Workspace } from "./workspace.ts";
+
+/** After an arrow's command, more arrows need no prefix for this long, as tmux's `-r`. */
+export const REPEAT_MS = 500;
+
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "OS"]);
+/** Where the keys are their own. */
+const OWN = "dialog, [role=menu], .rename";
+const AFTER_KEY = ["keypress", "beforeinput", "input", "compositionstart", "compositionupdate", "compositionend", "paste"] as const;
+
+export const isPrefix = (event: KeyboardEvent) =>
+  event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "b";
+
+/** What the Move mode does for an arrow: the `Place` that takes the pane one step. */
+export function step(tree: Parameters<typeof layout>[0], pane: number, way: Way, recent: readonly number[]): Move | undefined {
+  const down = way === "up" || way === "down";
+  const before = way === "left" || way === "up";
+  const next = neighbour(tree, pane, way, recent);
+  if (next !== undefined) {
+    // Over one it shares a split with; else onto the near side of the other.
+    return { pane, beside: next, down, before: siblings(tree, pane, next, down) ? before : !before };
+  }
+  // At the edge. Beside others only across the way, it goes under or over one.
+  const { panes } = layout(tree);
+  const at = panes.get(pane);
+  if (!at || (down ? at.h : at.w) < 1) return;
+  const other = (down ? (["left", "right"] as const) : (["up", "down"] as const))
+    .map((side) => beside(panes, pane, side, recent))
+    .find((id) => id !== undefined);
+  return other === undefined ? undefined : { pane, beside: other, down, before };
+}
+
+/** Whether both are children of one split that runs `down`. */
+function siblings({ kind }: Parameters<typeof layout>[0], a: number, b: number, down: boolean): boolean {
+  if (kind.case !== "split") return false;
+  const { children } = kind.value;
+  const direct = (pane: number) => children.some((c) => c.kind.case === "pane" && c.kind.value === pane);
+  return (kind.value.down === down && direct(a) && direct(b)) || children.some((c) => siblings(c, a, b, down));
+}
+
+/** Takes the keys of the window until the returned function is called. */
+export function install(workspace: Workspace): () => void {
+  const { arrangement } = workspace;
+  /** The last keydown was taken, so what follows from it is too. */
+  let eating = false;
+  /** A composition is under way whose character is the key after the prefix. */
+  let composing = false;
+  /** A dead key was taken: its composition, and a Space that ends it, go nowhere. */
+  let tail = false;
+  /** Until when arrows repeat without the prefix, on the events' clock. */
+  let until = 0;
+
+  const eat = (event: Event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    eating = true;
+  };
+  const end = () => {
+    ui.prefix.value = composing = false;
+  };
+  const run = (id: CommandId | undefined) => {
+    if (!id || !commands[id].enabled()) return;
+    ui.said.value = undefined;
+    commands[id].run();
+  };
+  const resolve = (id: CommandId | undefined, at: number) => {
+    end();
+    run(id);
+    // `Ctrl+B ←` and its like go on repeating.
+    if (id && ["Move", "Resize"].includes(commands[id].group) && commands[id].keys.some((k) => k.key?.startsWith("Arrow"))) {
+      until = at + REPEAT_MS;
+    }
+  };
+  const typed = (data: string, at: number) => resolve(afterPrefix({ key: data, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false }, mac), at);
+
+  /** The Move mode: arrows move, Return keeps, Escape puts it back. */
+  const moving = (event: KeyboardEvent) => {
+    const mode = ui.moving.peek()!;
+    eat(event);
+    if (event.key === "Escape") ui.moving.value = undefined;
+    else if (event.key === "Enter") {
+      ui.moving.value = undefined;
+      if (mode.moves.length) void workspace.moves(mode.pane, mode.moves);
+    } else if (event.key.startsWith("Arrow")) {
+      const way = event.key.slice(5).toLowerCase() as Way;
+      const move = step(mode.tree, mode.pane, way, arrangement.recentPanes());
+      const tree = move && moved(mode.tree, move);
+      if (tree) ui.moving.value = { ...mode, tree, moves: [...mode.moves, move] };
+    }
+    arrangement.focus(mode.pane);
+  };
+
+  const keydown = (event: KeyboardEvent) => {
+    const prefix = isPrefix(event);
+    // Firefox would open its bookmarks, wherever the keyboard is.
+    if (prefix) event.preventDefault();
+    eating = false;
+    // The Space that ends a dead key's composition.
+    if (tail && (event.key === " " || event.key === "Dead" || event.key === "Process")) {
+      if (event.key === " ") tail = false;
+      return eat(event);
+    }
+    if (!MODIFIERS.has(event.key)) tail = false;
+
+    if (ui.drag.peek() && event.key === "Escape") {
+      eat(event);
+      return void (ui.drag.value = undefined);
+    }
+    const target = event.target as Element | null;
+    if (target?.closest?.(OWN) || document.querySelector("dialog, [role=menu]")) {
+      until = 0;
+      return end();
+    }
+    if (ui.moving.peek()) return MODIFIERS.has(event.key) ? undefined : moving(event);
+
+    if (ui.prefix.peek()) {
+      if (MODIFIERS.has(event.key)) return;
+      eat(event);
+      // The prefix, or the key before it, held down.
+      if (event.repeat) return;
+      if (event.isComposing || event.key === "Process" || event.key === "Unidentified") return void (composing = true);
+      if (event.key === "Dead") {
+        tail = true;
+        // `"` on a layout that composes with it.
+        return resolve(event.shiftKey && event.code === "Quote" ? "splitDown" : undefined, event.timeStamp);
+      }
+      if (prefix) {
+        end();
+        return ui.panes.get(arrangement.focused.peek())?.send(Uint8Array.of(2));
+      }
+      return resolve(afterPrefix(event, mac), event.timeStamp);
+    }
+
+    if (until) {
+      if (MODIFIERS.has(event.key)) return;
+      if (event.key.startsWith("Arrow") && event.timeStamp < until) {
+        const id = afterPrefix(event, mac);
+        if (id) {
+          eat(event);
+          return resolve(id, event.timeStamp);
+        }
+      }
+      until = 0;
+    }
+
+    if (prefix) {
+      eat(event);
+      if (!event.repeat) ui.prefix.value = true;
+      return;
+    }
+    const id = shortcut(event, mac);
+    if (!id) return;
+    eat(event);
+    // Held down, a shortcut counts once.
+    if (!event.repeat) run(id);
+  };
+
+  const follows = (event: Event) => {
+    const mode = ui.moving.peek();
+    if (!eating && !tail && !mode && !ui.prefix.peek()) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const data = (event as InputEvent).data;
+    const done = event.type === "compositionend" || event.type === "input";
+    if (ui.prefix.peek() && composing && done && data) typed(data[0]!, event.timeStamp);
+    // What a composition left in a terminal's textarea is not typed after all.
+    if (done && event.target instanceof HTMLTextAreaElement) event.target.value = "";
+  };
+  const keyup = () => void (eating = false);
+  const blur = () => {
+    end();
+    until = 0;
+    eating = tail = false;
+  };
+  const pointer = () => {
+    end();
+    until = 0;
+    ui.moving.value = undefined;
+  };
+
+  addEventListener("keydown", keydown, true);
+  addEventListener("keyup", keyup, true);
+  addEventListener("pointerdown", pointer, true);
+  addEventListener("blur", blur);
+  for (const type of AFTER_KEY) addEventListener(type, follows, true);
+  return () => {
+    removeEventListener("keydown", keydown, true);
+    removeEventListener("keyup", keyup, true);
+    removeEventListener("pointerdown", pointer, true);
+    removeEventListener("blur", blur);
+    for (const type of AFTER_KEY) removeEventListener(type, follows, true);
+  };
+}

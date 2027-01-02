@@ -1,25 +1,29 @@
 // The host's block and a row for each of its sessions.
-import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { commands, type CommandId, endSession, shown, ui } from "../commands.ts";
 import type { Session } from "../gen/foo_pb.ts";
 import type { Link } from "../link/link.ts";
-import { panesOf, sessionView, steady } from "../model/status.ts";
+import { sessionView, steady } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
 import { useMenu } from "./Menu.tsx";
+import { Rename } from "./Rename.tsx";
 
 interface EndProps {
+  /** Given what had the focus when it opened. */
+  from: { current: Element | null };
   name: string;
   several: boolean;
-  /** Returns what takes the focus, the row that had it being about to go. */
+  /** Returns what takes the focus, if what had it is about to go. */
   end(): HTMLElement | undefined;
   cancel(): void;
 }
 
-function EndDialog({ name, several, end, cancel }: EndProps) {
+function EndDialog({ name, several, end, cancel, from: had }: EndProps) {
   const next = useRef<HTMLElement | undefined>(undefined);
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
-    const from = document.activeElement as HTMLElement | null;
+    const from = (had.current = document.activeElement) as HTMLElement | null;
     const dialog = ref.current!;
     dialog.showModal();
     return () => {
@@ -42,13 +46,17 @@ function EndDialog({ name, several, end, cancel }: EndProps) {
 export function SessionList({ link, workspace }: { link: Link; workspace: Workspace }) {
   const { arrangement, model } = workspace;
   const { opener, menu } = useMenu();
-  const [ending, setEnding] = useState<{ session: Session; name: string }>();
+  const dialog = ui.dialog.value;
+  const ending = dialog?.kind === "end" ? dialog : undefined;
+  const done = () => void (ui.dialog.value = undefined);
+  const item = (id: CommandId) => ({ label: commands[id].label, hint: shown(id), run: () => commands[id].run() });
+  const from = useRef<Element | null>(null);
   const host = link.host.value;
   const lost = link.state.value !== "online";
   const current = arrangement.current()?.session;
   return (
     <nav class={lost || !link.serverUp.value ? "sidebar lost" : "sidebar"} aria-label="Sessions">
-      <div class="host" {...opener(() => [{ label: "Log out", run: () => link.logout() }])}>
+      <div class="host" {...opener(() => [{ label: "Log out", run: () => link.logout() }, item("newSession"), item("keys")])}>
         <span class="tile">
           <Icon name="server" />
         </span>
@@ -60,7 +68,7 @@ export function SessionList({ link, workspace }: { link: Link; workspace: Worksp
             <p>{lost ? "Reconnecting…" : "Foo server"}</p>
           )}
         </div>
-        <button class="icon" aria-label="New session" title="New session (⇧⌥N)" disabled={lost} onClick={() => void workspace.create()}>
+        <button class="icon" aria-label="New session" title={`New session (${shown("newSession")})`} disabled={lost} onClick={() => void workspace.create()}>
           <Icon name="plus" />
         </button>
       </div>
@@ -73,7 +81,7 @@ export function SessionList({ link, workspace }: { link: Link; workspace: Worksp
             workspace={workspace}
             user={host?.user ?? ""}
             opener={opener}
-            end={(name) => setEnding({ session, name })}
+            end={() => endSession(session.session)}
           />
         ))}
       </ul>
@@ -81,15 +89,17 @@ export function SessionList({ link, workspace }: { link: Link; workspace: Worksp
       {ending && (
         <EndDialog
           name={ending.name}
-          several={ending.session.tabs.flatMap((tab) => panesOf(tab.root)).length > 1}
+          several={ending.several}
           end={() => {
             const rows = [...document.querySelectorAll<HTMLElement>(".row")];
-            const at = rows.findIndex((row) => row.dataset.session === String(ending.session.session));
-            void workspace.end(ending.session.session);
-            setEnding(undefined);
-            return rows[at + 1] ?? rows[at - 1];
+            const at = rows.findIndex((row) => row.dataset.session === String(ending.session));
+            const listed = !!document.querySelector(".sidebar")?.contains(from.current);
+            void workspace.end(ending.session);
+            done();
+            return listed ? (rows[at + 1] ?? rows[at - 1]) : undefined;
           }}
-          cancel={() => setEnding(undefined)}
+          from={from}
+          cancel={done}
         />
       )}
     </nav>
@@ -102,7 +112,7 @@ function Row({ session, current, workspace, user, opener, end }: {
   workspace: Workspace;
   user: string;
   opener: ReturnType<typeof useMenu>["opener"];
-  end(name: string): void;
+  end(): void;
 }) {
   const { arrangement, model, seen } = workspace;
   const focused = arrangement.focused.value;
@@ -110,16 +120,33 @@ function Row({ session, current, workspace, user, opener, end }: {
     () => steady(() => sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), user, focused)),
     [session, user, focused],
   ).value;
+  const renaming = ui.renaming.value;
+  const over = ui.drag.value?.over;
   if (!view) return null;
   const waiting = view.state === "needs";
+  if (renaming && "session" in renaming && renaming.session === session.session) {
+    return (
+      <li>
+        <Rename
+          label="Session name"
+          value={view.name}
+          done={(name, byKey) => {
+            ui.renaming.value = undefined;
+            if (name !== undefined) void workspace.rename({ case: "session", value: session.session }, name);
+            if (byKey) arrangement.focus(arrangement.focused.peek());
+          }}
+        />
+      </li>
+    );
+  }
   return (
     <li>
       <button
-        class={waiting ? "row waiting" : "row"}
+        class={`${waiting ? "row waiting" : "row"}${over && "session" in over && over.session === session.session ? " drop" : ""}`}
         data-session={session.session}
         aria-current={current ? "true" : undefined}
         onClick={() => arrangement.show({ session: session.session })}
-        {...opener(() => [{ label: "End session", run: () => end(view.name) }])}
+        {...opener(() => [{ label: "End session", run: end }])}
       >
         <Icon name={view.icon} />
         <span class="name">{view.name}</span>

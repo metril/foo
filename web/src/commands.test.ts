@@ -1,0 +1,66 @@
+// @vitest-environment happy-dom
+import { expect, it } from "vitest";
+import { afterPrefix, type CommandId, commands, keysOf, shortcut, shown } from "./commands.ts";
+
+const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
+const ids = Object.keys(commands) as CommandId[];
+
+/** The designs' keys, as `event.code` and modifiers, on a Mac and elsewhere. */
+const DIRECT: [CommandId, KeyboardEventInit, KeyboardEventInit][] = [
+  ["splitRight", { code: "KeyD", metaKey: true }, { code: "KeyD", ctrlKey: true, shiftKey: true }],
+  ["splitDown", { code: "KeyD", metaKey: true, shiftKey: true }, { code: "KeyE", ctrlKey: true, shiftKey: true }],
+  ["newSession", { code: "KeyN", metaKey: true }, { code: "KeyN", ctrlKey: true, shiftKey: true }],
+  ["newTab", { code: "KeyT", metaKey: true }, { code: "KeyT", ctrlKey: true, shiftKey: true }],
+  ["closePane", { code: "KeyW", metaKey: true }, { code: "KeyW", ctrlKey: true, shiftKey: true }],
+];
+
+it.each([true, false])("reads the direct shortcuts by event.code, on a Mac: %s", (mac) => {
+  for (const [id, onMac, elsewhere] of DIRECT) {
+    // Whatever the layout makes of the key.
+    expect([id, shortcut(key({ ...(mac ? onMac : elsewhere), key: "ñ" }), mac)]).toEqual([id, id]);
+    expect(shortcut(key(mac ? elsewhere : onMac), mac)).not.toBe(id);
+  }
+  for (const [code, id] of [["KeyN", "newSession"], ["KeyT", "newTab"], ["KeyW", "closePane"], ["KeyS", "toList"], ["KeyP", "password"]] as const) {
+    expect(shortcut(key({ code, shiftKey: true, altKey: true }), mac)).toBe(id);
+  }
+  // ⌥⌘ arrows are a Mac's alone: elsewhere programs get the chord.
+  const arrow = mac ? { metaKey: true, altKey: true } : { ctrlKey: true, altKey: true, shiftKey: true };
+  expect(shortcut(key({ code: "ArrowLeft", ...arrow }), mac)).toBe(mac ? "left" : undefined);
+  // What programs and copying have.
+  for (const init of [{ code: "KeyC", ctrlKey: true, shiftKey: true }, { code: "KeyB", ctrlKey: true }, { code: "KeyD", ctrlKey: true }, { code: "KeyD" }]) {
+    expect(shortcut(key(init), mac)).toBeUndefined();
+  }
+});
+
+it.each([true, false])("gives no two commands one shortcut, on a Mac: %s", (mac) => {
+  const all = ids.flatMap((id) => keysOf(id, mac));
+  expect(new Set(all).size).toBe(all.length);
+});
+
+it("shows a command's shortcut for the platform", () => {
+  expect([shown("splitRight", true), shown("splitRight", false), shown("splitDown", true), shown("splitDown", false)]).toEqual([
+    "⌘D", "Ctrl+Shift+D", "⇧⌘D", "Ctrl+Shift+E",
+  ]);
+  expect([shown("nextPane", false), shown("nextPane", true), shown("movePane", false)]).toEqual(["Ctrl+B o", "⌃B o", ""]);
+  expect(keysOf("resizeLeft", false)).toEqual(["Ctrl+B Ctrl+←"]);
+});
+
+it("reads the keys after the prefix by event.key, as tmux does", () => {
+  const after = (k: string, more: KeyboardEventInit = {}, mac = false) => afterPrefix(key({ key: k, ...more }), mac);
+  const tmux: Record<string, CommandId> = {
+    "%": "splitRight", '"': "splitDown", o: "nextPane", ";": "lastPane", x: "closePane", z: "zoom", "{": "swapPrev", "}": "swapNext",
+    "!": "toTab", c: "newTab", n: "nextTab", p: "prevTab", l: "lastTab", ",": "renameTab", "&": "closeTab", "(": "prevSession",
+    ")": "nextSession", L: "lastSession", $: "renameSession", d: "takeOut", "]": "paste", "?": "keys", ">": "menu", 0: "tab0", 9: "tab9",
+  };
+  for (const [k, id] of Object.entries(tmux)) expect([k, after(k, { shiftKey: true })]).toEqual([k, id]);
+  expect([after("ArrowLeft"), after("ArrowUp", { ctrlKey: true }), after("ArrowDown", { altKey: true })]).toEqual(["left", "resizeUp", "resizeDownMore"]);
+  // Not yet offered, and what is no key of tmux's.
+  for (const k of ["s", "w", "[", "PageUp", "q", "Escape", "Enter"]) expect(after(k)).toBeUndefined();
+  expect([after("x", { ctrlKey: true }), after("x", { metaKey: true }), after("x", { altKey: true }), after("ArrowLeft", { shiftKey: true })]).toEqual([
+    undefined, undefined, undefined, undefined,
+  ]);
+  // AltGr, and a Mac's Option, make characters of their own.
+  expect([after("{", { ctrlKey: true, altKey: true }), after("{", { altKey: true }, true)]).toEqual(["swapPrev", "swapPrev"]);
+  // On a German layout `%` is Shift+5 and `"` Shift+2.
+  expect([after("%", { code: "Digit5", shiftKey: true }), after('"', { code: "Digit2", shiftKey: true })]).toEqual(["splitRight", "splitDown"]);
+});

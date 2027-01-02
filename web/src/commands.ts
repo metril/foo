@@ -1,0 +1,439 @@
+// Every command of the page: its name, its keys and what it does. Menus,
+// tooltips, the key list and the keyboard are all made from this table.
+import { type Signal, signal } from "@preact/signals";
+import type { Node, Session, Tab } from "./gen/foo_pb.ts";
+import { panesOf, sessionView } from "./model/status.ts";
+import { beside, border, layout, type Move, prune, type Rect, shifted, smallest, swap } from "./model/tree.ts";
+import { isShell } from "./model/programs.ts";
+import type { Workspace } from "./workspace.ts";
+
+export const PREFIX = "Ctrl+B";
+/** The smallest a pane is made by resizing, with the gap around it. */
+export const LEAF = { w: 88, h: 56 };
+
+export interface Shortcut {
+  /** Pressed after the prefix, and read by `key`, as tmux reads characters. */
+  prefix?: boolean;
+  key?: string;
+  /** Else a chord, read by `code`, which no layout changes. */
+  code?: string;
+  ctrl?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+  meta?: boolean;
+  /** Only on a Mac, or only elsewhere. */
+  mac?: boolean;
+}
+
+export type Way = "left" | "right" | "up" | "down";
+type Resize = `resize${"Left" | "Right" | "Up" | "Down"}${"" | "More"}`;
+
+type TabKey = `tab${0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
+
+export type CommandId =
+  | "newSession" | "endSession" | "renameSession" | "prevSession" | "nextSession" | "lastSession" | "takeOut" | "toList"
+  | "newTab" | "closeTab" | "renameTab" | "nextTab" | "prevTab" | "lastTab" | TabKey
+  | "splitRight" | "splitDown" | "closePane" | "zoom" | "movePane" | "toTab" | "toSession" | "swapPrev" | "swapNext"
+  | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys";
+
+export type Group = "Sessions" | "Tabs" | "Panes" | "Move" | "Resize" | "Other";
+
+export interface Command {
+  id: CommandId;
+  label: string;
+  group: Group;
+  keys: Shortcut[];
+  /** `pane`: the one a header or menu is about; else the focused one. */
+  enabled(pane?: number): boolean;
+  run(pane?: number): void;
+}
+
+/** Where the Move mode has put its pane; nothing is sent until it is kept. */
+export interface Moving {
+  pane: number;
+  session: number;
+  tab: number;
+  /** The tab's tree when the mode began, and as it is drawn. */
+  base: Node;
+  tree: Node;
+  moves: Move[];
+}
+
+export type Over = { pane: number; edge: Way } | { session: number };
+
+/** What the page shows for its commands. */
+export interface Ui {
+  /** The prefix waits for its key. */
+  prefix: Signal<boolean>;
+  moving: Signal<Moving | undefined>;
+  /** A pane being dragged by its header, and what it is over. */
+  drag: Signal<{ pane: number; over?: Over } | undefined>;
+  menu: Signal<{ pane: number; x: number; y: number } | undefined>;
+  dialog: Signal<{ kind: "keys" } | { kind: "end"; session: number; name: string; several: boolean } | undefined>;
+  renaming: Signal<{ session: number } | { tab: number } | undefined>;
+  /** Said in a pane's header. */
+  said: Signal<{ pane: number; text: string } | undefined>;
+  /** What each pane's card can be asked for. */
+  panes: Map<number, { password(): void; send(bytes: Uint8Array): void; paste(text: string): void }>;
+}
+
+const state = (): Ui => ({
+  prefix: signal(false),
+  moving: signal(),
+  drag: signal(),
+  menu: signal(),
+  dialog: signal(),
+  renaming: signal(),
+  said: signal(),
+  panes: new Map(),
+});
+
+export let ui = state();
+export let mac = false;
+let workspace: Workspace;
+
+/** For the page there is; `isMac` chooses the keys. */
+export function bind(to: Workspace, isMac = /Mac|iP(hone|ad)/.test(navigator.platform)): Ui {
+  if (to !== workspace) ui = state();
+  workspace = to;
+  mac = isMac;
+  return ui;
+}
+
+// What commands are about.
+
+const focused = (pane?: number) => pane ?? workspace.arrangement.focused.value;
+const online = () => workspace.online.value;
+const layouts = () => online() && workspace.model.layouts.value;
+const known = (pane: number) => workspace.model.panes.value.has(pane);
+
+/** Where a pane is, with its tab's tree. */
+export function where(pane: number): { session: Session; tab: Tab; root: Node; panes: number[] } | undefined {
+  for (const session of workspace.model.sessions.value) {
+    for (const tab of session.tabs) {
+      const root = panesOf(tab.root).includes(pane) ? prune(tab.root!, known) : undefined;
+      if (root && known(pane)) return { session, tab, root, panes: panesOf(root) };
+    }
+  }
+}
+const here = (pane?: number) => where(focused(pane));
+const current = () => {
+  const entry = workspace.arrangement.current();
+  return entry && workspace.model.sessions.value.find((s) => s.session === entry.session);
+};
+const tabAt = () => {
+  const tab = workspace.arrangement.current()?.tab;
+  return current()?.tabs.findIndex((t) => t.tab === tab) ?? -1;
+};
+const show = (tab: Tab | undefined) => tab && workspace.arrangement.show({ session: current()!.session, tab: tab.tab });
+const round = <T>(list: readonly T[], at: number) => list[(at + list.length) % list.length];
+
+/** The shown tabs' panes, unzoomed, in one area: two sessions have half each. */
+function onScreen(): Map<number, Rect> {
+  const shown = workspace.arrangement.shown.value;
+  const rects = new Map<number, Rect>();
+  shown.forEach((entry, i) => {
+    const tab = workspace.model.sessions.value.find((s) => s.session === entry.session)?.tabs.find((t) => t.tab === entry.tab);
+    const root = tab && prune(tab.root!, known);
+    if (root) for (const [pane, r] of layout(root).panes) rects.set(pane, { ...r, x: (i + r.x) / shown.length, w: r.w / shown.length });
+  });
+  return rects;
+}
+
+/** A shell with nothing in front of it loses nothing by ending. */
+function running(pane: number): boolean {
+  const info = workspace.model.panes.value.get(pane);
+  if (!info) return false;
+  const { status, name } = info;
+  // Below version 3 nothing says.
+  if (!status) return true;
+  const { command, program } = status;
+  if (command && command.endedMs === undefined) return true;
+  const front = program || (name === "shell" ? "" : name);
+  return front !== "" && !isShell(front);
+}
+
+/** Ends every pane of a session, asking first if that would stop something. */
+export function endSession(id: number): void {
+  const session = workspace.model.sessions.peek().find((s) => s.session === id);
+  if (!session) return;
+  const panes = session.tabs.flatMap((tab) => panesOf(tab.root));
+  if (!panes.some(running)) return void workspace.end(id);
+  const info = (pane: number) => workspace.model.panes.peek().get(pane);
+  const name = sessionView(session, info, (pane) => workspace.seen.at(pane), "", focused())?.name ?? "";
+  ui.dialog.value = { kind: "end", session: id, name, several: panes.length > 1 };
+}
+
+const toFocused = () => workspace.arrangement.focus(workspace.arrangement.focused.peek());
+
+// The table.
+
+type Def = Omit<Command, "id">;
+
+const after = (key: string, more: Shortcut = {}): Shortcut => ({ prefix: true, key, ...more });
+/** A ⌘ chord of the designs: Ctrl+Shift off a Mac. */
+const chord = (code: string, pc = code, shift = false): Shortcut[] => [
+  { code, meta: true, shift, mac: true },
+  { code: pc, ctrl: true, shift: true, mac: false },
+];
+const everywhere = (code: string): Shortcut => ({ code, shift: true, alt: true });
+
+function pane(label: string, group: Group, keys: Shortcut[], enabled: (id: number) => unknown, run: (id: number) => void): Def {
+  return { label, group, keys, enabled: (p) => !!enabled(focused(p)), run: (p) => run(focused(p)) };
+}
+
+const ARROWS: Record<Way, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown" };
+const WAYS = Object.keys(ARROWS) as Way[];
+const title = (way: Way) => (way[0]!.toUpperCase() + way.slice(1)) as "Left" | "Right" | "Up" | "Down";
+
+function move(way: Way): Def {
+  const to = (id: number) => beside(onScreen(), id, way, workspace.arrangement.recentPanes());
+  const keys = [after(ARROWS[way]), { code: ARROWS[way], meta: true, alt: true, mac: true }];
+  return pane(`Pane ${way === "up" ? "above" : way === "down" ? "below" : `to the ${way}`}`, "Move", keys, to, (id) => {
+    const other = to(id);
+    if (other !== undefined) workspace.arrangement.focus(other);
+  });
+}
+
+function resize(way: Way, cells: number): Def {
+  const down = way === "up" || way === "down";
+  const found = (id: number) => {
+    const at = here(id);
+    return at && layouts() ? border(at.root, id, down) : undefined;
+  };
+  const run = (id: number) => {
+    const { arrangement, streams } = workspace;
+    arrangement.focus(id);
+    if (arrangement.zoomed.peek()) arrangement.zoom();
+    const at = found(id);
+    const size = streams.of(id)?.size();
+    const area = document.querySelector(".panes")?.getBoundingClientRect();
+    if (!at || !size || !area) return;
+    const cell = down ? size.heightPx / size.rows : size.widthPx / size.cols;
+    const span = at.span * (down ? area.height : area.width / arrangement.shown.peek().length);
+    if (!span) return;
+    const weights = workspace.weightsOf(at.split) ?? at.children.map((c) => c.weight || 1);
+    const least = (i: number) => smallest(at.children[i]!, down, LEAF) / span;
+    const sign = way === "left" || way === "up" ? -1 : 1;
+    workspace.resize(at.split, shifted(weights, at.index, (sign * cells * cell) / span, [least(at.index), least(at.index + 1)]));
+  };
+  const more = cells > 1;
+  const keys = [after(ARROWS[way], more ? { alt: true } : { ctrl: true })];
+  return pane(`Resize ${way}${more ? ` by ${cells}` : ""}`, "Resize", keys, found, run);
+}
+
+function swapped(label: string, key: string, by: number): Def {
+  const plan = (id: number) => {
+    const at = layouts() ? here(id) : undefined;
+    const other = at && round(at.panes, at.panes.indexOf(id) + by)!;
+    const moves = other === undefined ? undefined : swap(at!.root, id, other);
+    return moves && { other: other!, moves, was: at!.tab.root! };
+  };
+  return pane(label, "Panes", [after(key)], plan, (id) => {
+    const found = plan(id);
+    if (found) void workspace.swap(id, found.other, found.moves, found.was);
+  });
+}
+
+function otherSession(label: string, key: string, by: number): Def {
+  const next = () => {
+    const all = workspace.model.sessions.value;
+    const at = all.findIndex((s) => s.session === current()?.session);
+    return all.length > 1 ? round(all, at + by) : undefined;
+  };
+  return { label, group: "Sessions", keys: [after(key)], enabled: () => !!next(), run: () => void workspace.arrangement.show({ session: next()!.session }) };
+}
+
+function otherTab(label: string, key: string, tab: () => Tab | undefined): Def {
+  return { label, group: "Tabs", keys: [after(key)], enabled: () => !!tab(), run: () => void show(tab()) };
+}
+const nextTab = (by: number) => () => {
+  const tabs = current()?.tabs;
+  return tabs && tabs.length > 1 ? round(tabs, tabAt() + by) : undefined;
+};
+
+const lastSession = () => workspace.arrangement.order.value.find((id) => id !== current()?.session);
+
+const split = (label: string, down: boolean, keys: Shortcut[]) =>
+  pane(label, "Panes", keys, (id) => layouts() && here(id), (id) => void workspace.split(id, down));
+
+const DEFS: Record<CommandId, Def> = {
+  newSession: {
+    label: "New session", group: "Sessions", keys: [everywhere("KeyN"), ...chord("KeyN")],
+    enabled: () => true, run: () => void workspace.create(),
+  },
+  endSession: {
+    label: "End session", group: "Sessions", keys: [],
+    enabled: () => online() && !!current(), run: () => endSession(current()!.session),
+  },
+  renameSession: {
+    label: "Rename session", group: "Sessions", keys: [after("$")],
+    enabled: () => layouts() && !!current(), run: () => void (ui.renaming.value = { session: current()!.session }),
+  },
+  prevSession: otherSession("Previous session", "(", -1),
+  nextSession: otherSession("Next session", ")", 1),
+  lastSession: {
+    label: "Last session", group: "Sessions", keys: [after("L")],
+    enabled: () => lastSession() !== undefined, run: () => workspace.arrangement.show({ session: lastSession()! }),
+  },
+  takeOut: {
+    label: "Take the session out of the window", group: "Sessions", keys: [after("d")],
+    enabled: () => !!current(), run: () => workspace.takeOut(current()!.session),
+  },
+  toList: {
+    label: "To the session list, and back", group: "Sessions", keys: [everywhere("KeyS")],
+    enabled: () => true,
+    run: () => {
+      if (document.activeElement?.closest(".sidebar")) return toFocused();
+      (document.querySelector<HTMLElement>(".row[aria-current]") ?? document.querySelector<HTMLElement>(".host button"))?.focus();
+    },
+  },
+
+  newTab: {
+    label: "New tab", group: "Tabs", keys: [after("c"), everywhere("KeyT"), ...chord("KeyT")],
+    enabled: () => layouts() && !!current(), run: () => void workspace.newTab(current()!.session, focused()),
+  },
+  closeTab: {
+    label: "Close tab", group: "Tabs", keys: [after("&")],
+    enabled: () => layouts() && !!current(),
+    run: () => void here()?.panes.forEach((id) => void workspace.close(id)),
+  },
+  renameTab: {
+    label: "Rename tab", group: "Tabs", keys: [after(",")],
+    enabled: () => layouts() && !!current(), run: () => void (ui.renaming.value = { tab: workspace.arrangement.current()!.tab }),
+  },
+  nextTab: otherTab("Next tab", "n", nextTab(1)),
+  prevTab: otherTab("Previous tab", "p", nextTab(-1)),
+  lastTab: otherTab("Last tab", "l", () => current()?.tabs.find((t) => t.tab === workspace.arrangement.lastTab())),
+  ...(Object.fromEntries(
+    Array.from({ length: 10 }, (_, i) => [`tab${i}`, otherTab(`Tab ${i}`, String(i), () => current()?.tabs[i])]),
+  ) as Record<TabKey, Def>),
+
+  splitRight: split("Split right", false, [after("%"), ...chord("KeyD")]),
+  splitDown: split("Split down", true, [after('"'), ...chord("KeyD", "KeyE", true)]),
+  zoom: pane("Zoom", "Panes", [after("z")], (id) => workspace.arrangement.zoomed.value || (here(id)?.panes.length ?? 0) > 1, (id) => {
+    workspace.arrangement.focus(id);
+    workspace.arrangement.zoom();
+  }),
+  closePane: pane("Close pane", "Panes", [after("x"), everywhere("KeyW"), ...chord("KeyW")], (id) => layouts() && here(id), (id) => void workspace.close(id)),
+  movePane: pane("Move pane…", "Panes", [], (id) => layouts() && (here(id)?.panes.length ?? 0) > 1, (id) => {
+    const { arrangement } = workspace;
+    arrangement.focus(id);
+    if (arrangement.zoomed.peek()) arrangement.zoom();
+    const { session, tab } = here(id)!;
+    const base = prune(tab.root!, known)!;
+    ui.moving.value = { pane: id, session: session.session, tab: tab.tab, base, tree: base, moves: [] };
+  }),
+  toTab: pane("Move to a new tab", "Panes", [after("!")], (id) => layouts() && (here(id)?.panes.length ?? 0) > 1, (id) => {
+    void workspace.place(id, { case: "session", value: here(id)!.session.session });
+  }),
+  toSession: pane(
+    "Move to a new session", "Panes", [],
+    (id) => layouts() && (here(id)?.session.tabs.flatMap((t) => panesOf(t.root)).length ?? 0) > 1,
+    (id) => void workspace.place(id, { case: "newSession", value: true }),
+  ),
+  swapPrev: swapped("Swap with the pane before", "{", -1),
+  swapNext: swapped("Swap with the pane after", "}", 1),
+
+  left: move("left"),
+  right: move("right"),
+  up: move("up"),
+  down: move("down"),
+  nextPane: {
+    label: "Next pane", group: "Move", keys: [after("o")],
+    enabled: () => onScreen().size > 1,
+    run: () => {
+      const panes = [...onScreen().keys()];
+      workspace.arrangement.focus(round(panes, panes.indexOf(focused()) + 1)!);
+    },
+  },
+  lastPane: {
+    label: "Last pane", group: "Move", keys: [after(";")],
+    enabled: () => workspace.arrangement.focused.value > 0 && workspace.arrangement.lastPane() !== undefined,
+    run: () => workspace.arrangement.focus(workspace.arrangement.lastPane()!),
+  },
+
+  ...(Object.fromEntries(
+    WAYS.flatMap((way) => [
+      [`resize${title(way)}`, resize(way, 1)],
+      [`resize${title(way)}More`, resize(way, 5)],
+    ]),
+  ) as Record<Resize, Def>),
+
+  paste: pane("Paste", "Other", [after("]")], (id) => ui.panes.has(id), (id) => void paste(id)),
+  password: pane("Password field", "Other", [everywhere("KeyP")], (id) => ui.panes.has(id), (id) => ui.panes.get(id)?.password()),
+  menu: pane("Pane menu", "Other", [after(">")], (id) => here(id), (id) => {
+    const box = document.querySelector(`.pane[data-pane="${id}"] header`)?.getBoundingClientRect();
+    ui.menu.value = { pane: id, x: (box?.left ?? 0) + 8, y: box?.bottom ?? 0 };
+  }),
+  keys: { label: "Keyboard shortcuts", group: "Other", keys: [after("?")], enabled: () => true, run: () => void (ui.dialog.value = { kind: "keys" }) },
+};
+
+export const commands = Object.fromEntries(
+  Object.entries(DEFS).map(([id, def]) => [id, { id: id as CommandId, ...def }]),
+) as Record<CommandId, Command>;
+
+/** The clipboard's text goes to the pane, if the browser gives it. */
+async function paste(pane: number): Promise<void> {
+  try {
+    const text = await navigator.clipboard.readText();
+    ui.panes.get(pane)?.paste(text);
+  } catch {
+    // Refused, or not there without https.
+    ui.said.value = { pane, text: "The browser refused to paste." };
+  }
+}
+
+// The keys.
+
+const all = Object.values(commands);
+const ours = (key: Shortcut, isMac: boolean) => key.mac === undefined || key.mac === isMac;
+
+/** The command of a chord. */
+export function shortcut(event: KeyboardEvent, isMac: boolean): CommandId | undefined {
+  return all.find((command) =>
+    command.keys.some(
+      (k) =>
+        !k.prefix && ours(k, isMac) && k.code === event.code && !!k.ctrl === event.ctrlKey && !!k.alt === event.altKey &&
+        !!k.shift === event.shiftKey && !!k.meta === event.metaKey,
+    ),
+  )?.id;
+}
+
+/** The command of the key after the prefix. */
+export function afterPrefix(
+  { key, ctrlKey, altKey, shiftKey, metaKey }: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey">,
+  isMac: boolean,
+): CommandId | undefined {
+  if (metaKey) return;
+  const arrow = key.startsWith("Arrow");
+  if (arrow && shiftKey) return;
+  // AltGr is Ctrl and Alt on some systems, and a Mac's Option is Alt.
+  if (!arrow && ((ctrlKey && !altKey) || (!isMac && altKey && !ctrlKey))) return;
+  return all.find((command) =>
+    command.keys.some((k) => k.prefix && k.key === key && (!arrow || (!!k.ctrl === ctrlKey && !!k.alt === altKey))),
+  )?.id;
+}
+
+const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" };
+
+function written(k: Shortcut, isMac: boolean): string {
+  const name = k.prefix ? (NAMES[k.key!] ?? k.key!) : (NAMES[k.code!] ?? k.code!.replace(/^Key/, ""));
+  const held = isMac
+    ? `${k.ctrl ? "⌃" : ""}${k.alt ? "⌥" : ""}${k.shift ? "⇧" : ""}${k.meta ? "⌘" : ""}`
+    : `${k.ctrl ? "Ctrl+" : ""}${k.shift ? "Shift+" : ""}${k.alt ? "Alt+" : ""}`;
+  return k.prefix ? `${isMac ? "⌃B" : PREFIX} ${held}${name}` : held + name;
+}
+
+/** Every way to press a command on this platform. */
+export function keysOf(id: CommandId, isMac = mac): string[] {
+  return commands[id].keys.filter((k) => ours(k, isMac)).map((k) => written(k, isMac));
+}
+
+/** The one shortcut that stands for a command: a chord before the prefix. */
+export function shown(id: CommandId, isMac = mac): string {
+  const keys = commands[id].keys.filter((k) => ours(k, isMac));
+  // ⇧⌥ before the ⌘ form of the same command, which browsers may keep.
+  const best = keys.find((k) => !k.prefix && k.mac === undefined) ?? keys.find((k) => !k.prefix) ?? keys[0];
+  return best ? written(best, isMac) : "";
+}

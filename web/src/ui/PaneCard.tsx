@@ -6,11 +6,13 @@ import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { PaneInfoSchema } from "../gen/foo_pb.ts";
 import { paneView } from "../model/status.ts";
 import type { Rect } from "../model/tree.ts";
+import { commands, type CommandId, shown, ui, PREFIX } from "../commands.ts";
+import { dragHeader } from "./drag.ts";
 import { PaneStream } from "../pane.ts";
 import { SecretPrompt } from "../secret.ts";
 import type { CreateView, TerminalView } from "../term/view.ts";
 import type { Workspace } from "../workspace.ts";
-import { Icon } from "./icons.tsx";
+import { Icon, type IconName } from "./icons.tsx";
 import { PasswordField } from "./PasswordField.tsx";
 
 export interface Terminals {
@@ -38,6 +40,11 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
   const [prompt, setPrompt] = useState<SecretPrompt>();
   /** What the terminal's events are for. */
   const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
+  /** Typed, pasted, or sent by a command. */
+  const input = (bytes: Uint8Array) => {
+    live.prompt?.typed(bytes);
+    live.stream?.input(bytes);
+  };
   // Counts what may have moved the cursor.
   const moves = useSignal(0);
   // Once unlisted, what was last listed, which no longer asks.
@@ -61,10 +68,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
     void terminals.loadFont().then(() => {
       if (gone) return;
       view = terminals.createView(ref.current!, {
-        input: (bytes) => {
-          live.prompt?.typed(bytes);
-          live.stream?.input(bytes);
-        },
+        input,
         resize: () => {
           live.stream?.fit();
           moves.value++;
@@ -129,31 +133,67 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
     };
   }, [made, visible]);
 
-  // ⇧⌥P is the focused pane's, taken before its terminal sees it.
+  // What the commands ask of the pane.
   useLayoutEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.code !== "KeyP" || !event.shiftKey || !event.altKey || event.ctrlKey || event.metaKey) return;
-      if (arrangement.focused.peek() !== pane || document.querySelector("dialog, [role=menu]")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      live.prompt?.openByHand();
-      // Already open, it only needs the keyboard.
-      ref.current!.closest("section")!.querySelector<HTMLElement>("input[type=password]")?.focus();
+    const card = {
+      password: () => {
+        live.prompt?.openByHand();
+        // Already open, it only needs the keyboard.
+        ref.current!.closest("section")!.querySelector<HTMLElement>("input[type=password]")?.focus();
+      },
+      send: input,
+      paste: (text: string) => live.stream?.paste(text),
     };
-    addEventListener("keydown", key, true);
-    return () => removeEventListener("keydown", key, true);
+    ui.panes.set(pane, card);
+    return () => void (ui.panes.get(pane) === card && ui.panes.delete(pane));
   }, []);
 
   // Nothing of its state is shown here, so what was seen makes no difference.
   const view = paneView(latest.value, undefined, host?.user ?? "");
   const place = rect && { left: percent(rect.x), top: percent(rect.y), width: percent(rect.w), height: percent(rect.h) };
+  const over = ui.drag.value?.over;
+  const said = ui.said.value;
+  const moving = ui.moving.value?.pane === pane;
+  const mode = moving
+    ? "Move: arrows, Return keeps, Esc cancels"
+    : focused && ui.prefix.value
+      ? PREFIX
+      : said?.pane === pane
+        ? said.text
+        : "";
+  // Not the commands' own `enabled`, which would draw every card for any pane's change.
+  const arranges = workspace.online.value && model.layouts.value;
+  const button = (id: CommandId, icon: IconName, extra = "") =>
+    arranges && (
+      <button
+        class={`icon ${extra}`}
+        aria-label={commands[id].label}
+        title={`${commands[id].label} (${shown(id)})`}
+        onClick={() => commands[id].run(pane)}
+      >
+        <Icon name={icon} />
+      </button>
+    );
   return (
     <div class="slot" hidden={!visible} style={place}>
-      <section class={focused ? "pane focused" : "pane"} aria-label={view.name} data-pane={pane} onFocusIn={() => arrangement.focus(pane, false)}>
+      <section
+        class={focused ? "pane focused" : "pane"}
+        aria-label={view.name}
+        data-pane={pane}
+        data-drop={over && "pane" in over && over.pane === pane ? over.edge : undefined}
+        onFocusIn={() => arrangement.focus(pane, false)}
+      >
         <header
           onPointerDown={(event) => {
             event.preventDefault();
+            if ((event.target as Element).closest("button")) return;
             arrangement.focus(pane);
+            if (event.button === 0) dragHeader(workspace, pane, event);
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            arrangement.focus(pane);
+            ui.menu.value = { pane, x: event.clientX, y: event.clientY };
           }}
         >
           <span class="chip">
@@ -163,6 +203,14 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
           <Icon name={view.icon} />
           <h2>{view.name}</h2>
           <span class="folder">{view.folder}</span>
+          <span class="fill" />
+          <span class="mode" role="status">{mode}</span>
+          {arrangement.zoomed.value === pane && (
+            <button class="zoomed" title={`Zoomed (${shown("zoom")})`} onClick={() => commands.zoom.run(pane)}>Zoomed</button>
+          )}
+          {button("splitRight", "splitRight", "split")}
+          {button("splitDown", "splitDown", "split")}
+          {button("closePane", "close")}
         </header>
         <div class={`term ${made?.stream.state.value ?? ""}`}>
           <div ref={ref} />

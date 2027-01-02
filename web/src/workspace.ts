@@ -1,18 +1,24 @@
 // The page's sessions: the model of the host, what of it is on screen and
 // streaming, and what the person asks of the server. Nothing here polls.
-import { create, equals } from "@bufbuild/protobuf";
-import { batch, effect, untracked } from "@preact/signals";
+import { create, equals, type MessageInitShape } from "@bufbuild/protobuf";
+import { batch, effect, signal, untracked } from "@preact/signals";
 import { Arrangement } from "./arrangement.ts";
-import { CreateSchema, type Event, KillSchema, ListSchema, type ListReply, type PaneStatus, PaneStatusSchema } from "./gen/foo_pb.ts";
+import {
+  CloseReply_Result, CloseSchema, CreateSchema, type Event, KillSchema, ListSchema, type ListReply, type Node, type PaneStatus,
+  PaneStatusSchema, PlaceSchema, RenameSchema, SetWeightsSchema, type TargetSchema,
+} from "./gen/foo_pb.ts";
 import type { Link } from "./link/link.ts";
 import { HostModel } from "./model/host.ts";
 import { Seen } from "./model/seen.ts";
 import { panesOf } from "./model/status.ts";
+import { type Move, restored } from "./model/tree.ts";
 import { Streams } from "./streams.ts";
 import { type ClientEvents, type FooClient, FooError } from "./wire/client.ts";
 
 /** Hidden this long, the page stops streaming; away this long, another may have taken over. */
 const AWAY_MS = 10_000;
+/** How long what the server refused stays said. */
+const SAID_MS = 8_000;
 /**
  * What the server says unasked that the person should know. A `screen_reset`
  * needs nothing: the screen goes on by itself.
@@ -23,6 +29,11 @@ const NOTICES: Record<string, string> = {
   screen_disabled: "This screen may not survive a reload.",
 };
 
+/** Where a pane goes. */
+type To = NonNullable<MessageInitShape<typeof TargetSchema>["to"]>;
+
+const besides = ({ beside, down, before }: Move) => ({ case: "beside" as const, value: { pane: beside, down, before } });
+
 export type Followed = Pick<Link, "client" | "serverUp" | "state" | "error" | "startServer" | "typing" | "hostId">;
 
 export class Workspace {
@@ -30,6 +41,15 @@ export class Workspace {
   readonly seen = new Seen(this.model);
   readonly streams = new Streams();
   readonly arrangement = new Arrangement(this.model, this.streams);
+  /** Whether there is a connection to ask anything on. */
+  readonly online = signal(false);
+  /** Weights a split is being given, drawn in place of the server's until it has them. */
+  readonly weights = signal<ReadonlyMap<number, readonly number[]>>(new Map());
+  /** Those not yet sent, and those sent and not yet answered. */
+  private readonly due = new Set<number>();
+  private readonly sent = new Map<number, readonly number[]>();
+  private frame = 0;
+  private forget?: ReturnType<typeof setTimeout>;
   /** What the link's client is to call. */
   readonly events: ClientEvents = {
     list: (reply) => this.listed(reply),
@@ -124,6 +144,8 @@ export class Workspace {
       for (const stop of stops) stop();
       clearTimeout(this.hiding);
       clearTimeout(this.leaving);
+      clearTimeout(this.forget);
+      cancelAnimationFrame(this.frame);
       document.removeEventListener("visibilitychange", visibility);
       removeEventListener("blur", blur);
       removeEventListener("focus", focus);
@@ -164,6 +186,156 @@ export class Workspace {
     await this.asked("Couldn't end the session", Promise.all(requests));
   }
 
+  /** A shell beside the pane, or below it, in its folder. */
+  async split(pane: number, down: boolean): Promise<void> {
+    await this.opened(pane, { case: "beside", value: { pane, down } }, "");
+  }
+
+  /** A new tab of the session, in the folder of `from`. */
+  async newTab(session: number, from: number): Promise<void> {
+    await this.opened(from, { case: "session", value: session }, this.model.panes.peek().get(from)?.cwd ?? "");
+  }
+
+  private async opened(like: number, to: To, cwd: string): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    const { cols, rows } = this.streams.of(like)?.size() ?? { cols: 0, rows: 0 };
+    const value = create(CreateSchema, { cols, rows, cwd, target: { to } });
+    const reply = await this.asked("Couldn't open a shell", client.request({ case: "create", value }));
+    if (reply?.case === "createReply") this.reveal(reply.value.pane);
+  }
+
+  /** Shows the pane where it now is, with the keyboard. */
+  private reveal(pane: number): void {
+    const session = this.model.sessions.peek().find((s) => s.tabs.some((t) => panesOf(t.root).includes(pane)));
+    // Not told of yet: it is shown once it is.
+    this.arrangement.show({ session: session?.session ?? pane, pane });
+  }
+
+  /** Ends an idle shell; anything else goes on, and leaves the window if it was all its session had. */
+  async close(pane: number): Promise<void> {
+    const client = this.client;
+    if (!client) return;
+    // Before it goes: the view is not to follow it, and the keyboard goes on.
+    this.arrangement.ending(pane);
+    const request = client.request({ case: "close", value: create(CloseSchema, { pane }) }).catch((error: unknown) => {
+      this.arrangement.spared(pane);
+      throw error;
+    });
+    const reply = await this.asked("Couldn't close the pane", request);
+    if (reply?.case !== "closeReply" || reply.value.result !== CloseReply_Result.KEPT) return;
+    this.arrangement.spared(pane);
+    this.takeOut(reply.value.session);
+  }
+
+  /** Out of the window, not ended; the only one shown gives way to the one used before. */
+  takeOut(session: number): void {
+    const shown = this.arrangement.shown.peek();
+    if (!shown.some((entry) => entry.session === session)) return;
+    const next = shown.length > 1 ? undefined : this.arrangement.order.peek().find((id) => id !== session);
+    if (next === undefined) this.arrangement.leave(session);
+    else this.arrangement.show({ session: next });
+  }
+
+  /** Moves a pane, which stays shown and takes the keyboard along. */
+  async place(pane: number, to: To): Promise<void> {
+    if (await this.placed(pane, to)) this.reveal(pane);
+  }
+
+  /** Several moves one after another, as the Move mode made them. */
+  async moves(pane: number, moves: readonly Move[]): Promise<void> {
+    for (const move of moves) {
+      if (!(await this.placed(move.pane, besides(move)))) break;
+    }
+    this.reveal(pane);
+  }
+
+  /** The two change places, and the places keep their sizes. */
+  async swap(pane: number, other: number, moves: readonly Move[], was: Node): Promise<void> {
+    for (const move of moves) {
+      if (!(await this.placed(move.pane, besides(move)))) return this.reveal(pane);
+    }
+    const now = this.model.sessions.peek().flatMap((s) => s.tabs).find((t) => panesOf(t.root).includes(pane))?.root;
+    for (const { split, weights } of now ? restored(was, now, pane, other) : []) this.resize(split, weights);
+    this.flush();
+    this.reveal(pane);
+  }
+
+  private async placed(pane: number, to: To): Promise<boolean> {
+    const client = this.client;
+    if (!client) return false;
+    const value = create(PlaceSchema, { what: { case: "pane", value: pane }, target: { to } });
+    return !!(await this.asked("Couldn't move the pane", client.request({ case: "place", value })));
+  }
+
+  /** An empty name goes back to the automatic one. */
+  async rename(what: { case: "session" | "tab"; value: number }, name: string): Promise<void> {
+    const client = this.client;
+    if (client) await this.asked("Couldn't rename", client.request({ case: "rename", value: create(RenameSchema, { what, name }) }));
+  }
+
+  /** The weights a split has, or is being given. */
+  weightsOf(split: number): readonly number[] | undefined {
+    return this.weights.peek().get(split) ?? this.weightsHeld(split);
+  }
+
+  private weightsHeld(split: number): readonly number[] | undefined {
+    const find = (node: Node | undefined): Node[] | undefined => {
+      if (node?.kind.case !== "split") return;
+      const { children } = node.kind.value;
+      if (node.kind.value.split === split) return children;
+      for (const child of children) {
+        const found = find(child);
+        if (found) return found;
+      }
+    };
+    for (const { tabs } of this.model.sessions.peek()) {
+      for (const { root } of tabs) {
+        const found = find(root);
+        if (found) return found.map((child) => child.weight || 1);
+      }
+    }
+  }
+
+  /** Draws the split so at once, and tells the server once a frame at most. */
+  resize(split: number, weights: readonly number[]): void {
+    this.weights.value = new Map(this.weights.peek()).set(split, weights);
+    this.due.add(split);
+    this.frame ||= requestAnimationFrame(() => this.flush());
+  }
+
+  /** Sends what is due now: the last of a drag always goes out. */
+  flush(): void {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    for (const split of this.due) {
+      this.due.delete(split);
+      void this.weigh(split);
+    }
+  }
+
+  private async weigh(split: number): Promise<void> {
+    const weights = this.weights.peek().get(split);
+    const client = this.client;
+    if (!weights) return;
+    const sent = this.sent.get(split);
+    const same = (other?: readonly number[]) => other?.length === weights.length && weights.every((w, i) => w === other[i]);
+    // Nothing that the server has or is about to have.
+    const last = sent ?? this.weightsHeld(split);
+    if (client && !same(last)) {
+      this.sent.set(split, weights);
+      const value = create(SetWeightsSchema, { split, weights: [...weights] });
+      await this.asked("Couldn't resize", client.request({ case: "setWeights", value }));
+      if (this.sent.get(split) === weights) this.sent.delete(split);
+    } else if (sent) return;
+    // Answered, either way: what the host has is drawn again.
+    if (this.weights.peek().get(split) === weights) {
+      const next = new Map(this.weights.peek());
+      next.delete(split);
+      this.weights.value = next;
+    }
+  }
+
   /** A request of the person's: what the server refuses is said in the host block. */
   private async asked<T>(failure: string, request: Promise<T>): Promise<T | undefined> {
     this.unsaid();
@@ -174,7 +346,9 @@ export class Workspace {
     } catch (error) {
       // Cut off with its connection, which the page already shows.
       if (this.link && error instanceof FooError && error.code !== "closed") {
-        this.link.error.value = `${failure}: ${error.message}`;
+        const said = (this.link.error.value = `${failure}: ${error.message}`);
+        clearTimeout(this.forget);
+        this.forget = setTimeout(() => this.link?.error.peek() === said && this.unsaid(), SAID_MS);
       }
     }
   }
@@ -186,6 +360,10 @@ export class Workspace {
   private connected(client: FooClient | undefined): void {
     const had = this.client;
     this.client = client;
+    this.online.value = !!client;
+    // Nothing on its way is answered now.
+    this.sent.clear();
+    if (!client) this.weights.value = new Map();
     // What was refused on a connection that is gone no longer matters.
     if (!client && had) this.unsaid();
     if (client) {

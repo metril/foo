@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
+import { create } from "@bufbuild/protobuf";
 import { signal } from "@preact/signals";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Attached_Mode, type PaneInfo } from "../gen/foo_pb.ts";
+import { Attached_Mode, ListReplySchema, type PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
+import { panesOf } from "../model/status.ts";
 import type { FooClient } from "../wire/client.ts";
 import type { ViewEvents } from "../term/view.ts";
 import { connection, FakeView } from "../testing.ts";
@@ -322,7 +324,7 @@ it("shows a session's tabs when it has several, and places its panes", async () 
   const slots = () => [...document.querySelectorAll<HTMLElement>(".slot:not([hidden])")].map((s) => [s.style.left, s.style.width]);
   expect(slots()).toEqual([["0%", "50%"], ["50%", "50%"]]);
   const names = () => [...document.querySelectorAll<HTMLButtonElement>(".tabs button")];
-  expect(names().map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["shell", "true"], ["logs", null]]);
+  expect(names().map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["0 shell", "true"], ["1 logs", null]]);
   const cards = [...document.querySelectorAll(".slot")];
   act(() => names()[1]!.click());
   await vi.waitFor(() => expect(views).toHaveLength(3));
@@ -458,4 +460,364 @@ it.each([
   await vi.waitFor(() => expect(next.all("attach")).toHaveLength(1));
   expect(next.all("attach")[0]!.haveSeq).toBeUndefined();
   expect([views.length, views[1]!.log.includes("focus")]).toEqual([2, takes]);
+});
+
+// Arranging panes.
+
+const leaf = (id: number, weight = 5000) => ({ weight, kind: { case: "pane" as const, value: id } });
+const row = (...ids: number[]) =>
+  ids.length === 1 ? leaf(ids[0]!) : { weight: 5000, kind: { case: "split" as const, value: { split: 9, children: ids.map((id) => leaf(id)) } } };
+const idle = { status: {}, cwd: "/srv" };
+
+/** Sessions of version 3, each a list of tabs, each a row of panes; all cards made. */
+async function arranged(...sessions: number[][][]) {
+  const made = fake();
+  const { server, workspace, views, draw } = made;
+  server.client.version = 3;
+  const ids = sessions.flat(2);
+  const list = {
+    panes: ids.map((id) => pane(id, idle as never)),
+    sessions: sessions.map((tabs) => ({ session: tabs[0]![0]!, name: "", tabs: tabs.map((p) => ({ tab: p[0]!, root: row(...p) })) })),
+    nowMs: 0n,
+  };
+  act(() => workspace.events.list!(create(ListReplySchema, list)));
+  draw();
+  await vi.waitFor(() => expect(views.length).toBe(sessions[0]![0]!.length));
+  await vi.waitFor(() => expect(server.all("attach").length).toBe(views.length));
+  const answer = (kind: "close" | "create" | "place" | "setWeights" | "rename", body: object, at = -1) =>
+    act(async () => {
+      server.say(body as never, server.all(kind).at(at)!.id);
+      await new Promise((done) => setTimeout(done));
+    });
+  const event = (pane: number, kind: object) => act(() => server.say({ case: "event", value: { pane, kind: kind as never } }));
+  return { ...made, answer, event };
+}
+
+/** A key pressed where the keyboard is; whether the page took it from what is there. */
+function press(key: string, init: KeyboardEventInit & { at?: number } = {}, target: Element = document.body): boolean {
+  let reached = false;
+  const hear = () => (reached = true);
+  target.addEventListener("keydown", hear);
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init });
+  if (init.at !== undefined) Object.defineProperty(event, "timeStamp", { value: init.at });
+  act(() => void target.dispatchEvent(event));
+  target.removeEventListener("keydown", hear);
+  return !reached;
+}
+const prefix = (more: KeyboardEventInit = {}, target?: Element) => press("b", { ctrlKey: true, code: "KeyB", ...more }, target);
+const after = (key: string, init: KeyboardEventInit = {}) => {
+  prefix();
+  return press(key, init);
+};
+const inputs = (server: ReturnType<typeof connection>) => server.sent.flatMap((m) => ("input" in m ? [m.input] : []));
+const mode = () => focused().querySelector(".mode")!.textContent;
+
+it("takes the key after the prefix, and nothing of it reaches what has the keyboard", async () => {
+  const { server } = await arranged([[1]]);
+  const box = document.body.appendChild(document.createElement("textarea"));
+  expect(press("%", {}, box)).toBe(false);
+  expect(prefix({}, box)).toBe(true);
+  expect(mode()).toBe("Ctrl+B");
+  // Modifiers alone and keys let go do not end it.
+  expect(press("Shift", { shiftKey: true }, box)).toBe(false);
+  act(() => void box.dispatchEvent(new KeyboardEvent("keyup", { key: "b", bubbles: true })));
+  expect(press("%", { shiftKey: true }, box)).toBe(true);
+  expect(mode()).toBe("");
+  // Nor what a browser makes of the key after its keydown.
+  for (const type of ["keypress", "beforeinput", "input"]) {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    let heard = false;
+    box.addEventListener(type, () => (heard = true), { once: true });
+    act(() => void box.dispatchEvent(event));
+    expect([type, heard]).toEqual([type, false]);
+  }
+  expect(server.all("create").map((c) => c.target?.to)).toEqual([
+    expect.objectContaining({ case: "beside", value: expect.objectContaining({ pane: 1, down: false }) }),
+  ]);
+  box.remove();
+});
+
+it("sends one Ctrl+B for the prefix twice, and nothing for one ended by Escape or an unknown key", async () => {
+  const { server } = await arranged([[1]]);
+  prefix();
+  // Held down.
+  expect(prefix({ repeat: true })).toBe(true);
+  expect(inputs(server)).toEqual([]);
+  expect(prefix()).toBe(true);
+  expect(inputs(server)).toEqual(["\u0002"]);
+  expect(press("%")).toBe(false);
+
+  for (const key of ["Escape", "q", "s", "["]) {
+    expect([after(key), mode()]).toEqual([true, ""]);
+    expect(press("%")).toBe(false);
+  }
+  prefix();
+  act(() => void dispatchEvent(new Event("blur")));
+  expect([mode(), press("%")]).toEqual(["", false]);
+  expect([inputs(server), server.all("create")]).toEqual([["\u0002"], []]);
+});
+
+it("reads a composing keyboard's character, and the dead key of a double quote", async () => {
+  const { server } = await arranged([[1]]);
+  expect(after("Process")).toBe(true);
+  const box = document.body.appendChild(document.createElement("textarea"));
+  box.value = "%";
+  // happy-dom drops a composition's data.
+  const ended = Object.defineProperty(new Event("compositionend", { bubbles: true }), "data", { value: "%" });
+  act(() => void box.dispatchEvent(ended));
+  expect([box.value, mode()]).toEqual(["", ""]);
+  expect(after("Dead", { code: "Quote", shiftKey: true })).toBe(true);
+  // The Space that would have made the character.
+  expect(press(" ")).toBe(true);
+  expect(press(" ")).toBe(false);
+  expect(server.all("create").map((c) => (c.target!.to.value as { down: boolean }).down)).toEqual([false, true]);
+  box.remove();
+});
+
+it("takes no key while a dialog, a menu or a name field has the keyboard", async () => {
+  const { server } = await arranged([[1]]);
+  after("?");
+  const dialog = $("dialog");
+  expect([prefix({}, dialog), press("%", {}, dialog), press("N", { code: "KeyN", shiftKey: true, altKey: true }, dialog)]).toEqual([
+    false, false, false,
+  ]);
+  press("Escape", {}, dialog);
+  expect($("dialog")).toBeNull();
+  after(",");
+  const name = $<HTMLInputElement>(".rename");
+  expect(document.activeElement).toBe(name);
+  expect(press("%", {}, name)).toBe(false);
+  expect([server.all("create"), inputs(server)]).toEqual([[], []]);
+});
+
+it("repeats the arrows without the prefix for half a second", async () => {
+  const { workspace } = await arranged([[1, 2, 3]]);
+  const at = () => workspace.arrangement.focused.value;
+  prefix();
+  press("ArrowRight", { at: 1000 });
+  expect(at()).toBe(2);
+  expect([press("ArrowRight", { at: 1400 }), at()]).toEqual([true, 3]);
+  // Round the end, and each one gives another half second.
+  expect([press("ArrowRight", { at: 1800 }), at()]).toEqual([true, 1]);
+  expect([press("ArrowRight", { at: 2400 }), at()]).toEqual([false, 1]);
+});
+
+it("closes a pane as the host says: an idle shell ends and its neighbour gets the keyboard", async () => {
+  const { server, workspace, answer, event, views } = await arranged([[1, 2]], [[5]]);
+  const { arrangement } = workspace;
+  after("x");
+  expect(server.all("close").map((c) => c.pane)).toEqual([1]);
+  // The keyboard was elsewhere, as after a click on the header: closing still moves it on.
+  views[0]!.keyboard = false;
+  views[1]!.log.length = 0;
+  event(1, { case: "exited", value: 0 });
+  await answer("close", { case: "closeReply", value: { result: 1 } });
+  expect([arrangement.focused.value, views[1]!.log.includes("focus")]).toEqual([2, true]);
+});
+
+it.each([
+  ["kept in a session of its own, which is not followed", [[[1, 2]], [[5]]], 7, [1], 2],
+  ["kept where it is, whose session then leaves the window", [[[1]], [[5]]], 1, [5], 5],
+] as const)("closes a running program: %s", async (_, sessions, to, shownNow, now) => {
+  const { workspace, answer, event } = await arranged(...(sessions as unknown as number[][][]));
+  const { arrangement } = workspace;
+  after("x");
+  if (to !== 1) {
+    event(0, { case: "session", value: { session: 1, tabs: [{ tab: 1, root: leaf(2) }] } });
+    event(0, { case: "session", value: { session: 7, tabs: [{ tab: 7, root: leaf(1) }] } });
+  }
+  await answer("close", { case: "closeReply", value: { result: 2, session: to } });
+  expect([arrangement.shown.value.map((s) => s.session), arrangement.focused.value]).toEqual([shownNow, now]);
+  // Not ended, it is listed still.
+  expect(rows()).toHaveLength(to === 1 ? 2 : 3);
+});
+
+it("says in words what the host would not do, and leaves the layout", async () => {
+  const { workspace, answer, link } = await arranged([[1, 2]]);
+  after("x");
+  await answer("close", { case: "error", value: { code: "busy", message: "the server is busy" } });
+  expect(link.error.value).toBe("Couldn't close the pane: the server is busy");
+  expect(workspace.arrangement.shown.value.map((s) => panesOf(s.root))).toEqual([[1, 2]]);
+});
+
+it("offers in a pane's header what works: nothing to split or close below version 3", async () => {
+  const labels = () => [...focused().querySelectorAll("header button")].map((b) => b.getAttribute("aria-label"));
+  const { draw, stream } = fake(pane(1));
+  draw();
+  await vi.waitFor(() => expect(stream()).toBeDefined());
+  expect(labels()).toEqual([]);
+  expect([after("%"), after("z"), after("?")]).toEqual([true, true, true]);
+  expect($("dialog h1").textContent).toBe("Keyboard shortcuts");
+  act(() => render(null, document.body));
+
+  const { server } = await arranged([[1, 2]]);
+  expect(labels()).toEqual(["Split right", "Split down", "Close pane"]);
+  expect(focused().querySelector("header button")!.getAttribute("title")).toBe("Split right (Ctrl+Shift+D)");
+  act(() => focused().querySelector<HTMLButtonElement>("header button[aria-label='Close pane']")!.click());
+  expect(server.all("close").map((c) => c.pane)).toEqual([1]);
+});
+
+it("zooms, says so in the header, and moving away ends it", async () => {
+  const { workspace } = await arranged([[1, 2]]);
+  after("z");
+  expect([focused().querySelector(".zoomed")?.textContent, document.querySelectorAll(".slot:not([hidden])").length]).toEqual(["Zoomed", 1]);
+  after("o");
+  expect([workspace.arrangement.zoomed.value, workspace.arrangement.focused.value, document.querySelector(".zoomed")]).toEqual([0, 2, null]);
+});
+
+/** happy-dom lays nothing out: the panes' area is 1000 by 500. */
+const sized = () => {
+  vi.spyOn($(".panes"), "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1000, height: 500 } as DOMRect);
+};
+const frame = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+const pointer = (type: string, x: number, y = 100, target: Element | Window = window) =>
+  act(() => void target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true, cancelable: true })));
+const weights = (server: ReturnType<typeof connection>) => server.all("setWeights").map((w) => [...w.weights]);
+
+it("resizes by a gap: drawn at once, sent once a frame, and the last always", async () => {
+  const { server } = await arranged([[1, 2]]);
+  sized();
+  const gap = $(".gap");
+  const widths = () => [...document.querySelectorAll<HTMLElement>(".slot:not([hidden])")].map((s) => s.style.width);
+  pointer("pointerdown", 500, 100, gap);
+  pointer("pointermove", 550);
+  pointer("pointermove", 600);
+  expect([widths(), weights(server)]).toEqual([["60%", "40%"], []]);
+  await frame();
+  expect(weights(server)).toEqual([[6000, 4000]]);
+  // The same again says nothing.
+  pointer("pointermove", 600);
+  await frame();
+  expect(weights(server)).toHaveLength(1);
+  // Never under 88 px of the 1000, and the last goes out without a frame.
+  pointer("pointermove", 2000);
+  pointer("pointerup", 2000);
+  expect(weights(server).at(-1)).toEqual([9120, 880]);
+});
+
+it("resizes by the arrows on a focused gap, and evens it by a double click", async () => {
+  const { server } = await arranged([[1, 2]]);
+  sized();
+  press("ArrowLeft", {}, $(".gap"));
+  // The gap's own key is not kept from it.
+  await frame();
+  expect(weights(server)).toEqual([[4800, 5200]]);
+  act(() => void $(".gap").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  await frame();
+  expect(weights(server).at(-1)).toEqual([5000, 5000]);
+});
+
+it("drags a pane by its header to a side of another, which Escape cancels", async () => {
+  const { server, views } = await arranged([[1, 2]]);
+  const [one, two] = [...document.querySelectorAll<HTMLElement>(".pane")];
+  document.elementFromPoint = () => two!;
+  vi.spyOn(two!, "getBoundingClientRect").mockReturnValue({ left: 500, top: 0, width: 500, height: 500 } as DOMRect);
+  pointer("pointerdown", 100, 10, one!.querySelector("header")!);
+  pointer("pointermove", 750, 450);
+  expect(two!.dataset.drop).toBe("down");
+  expect(press("Escape")).toBe(true);
+  expect(two!.dataset.drop).toBeUndefined();
+  pointer("pointerup", 750, 450);
+  expect(server.all("place")).toEqual([]);
+
+  pointer("pointerdown", 100, 10, one!.querySelector("header")!);
+  pointer("pointermove", 520, 250);
+  pointer("pointerup", 520, 250);
+  expect(server.all("place").map((p) => p.target?.to)).toEqual([
+    expect.objectContaining({ case: "beside", value: expect.objectContaining({ pane: 2, down: false, before: true }) }),
+  ]);
+  expect(views).toHaveLength(2);
+});
+
+it("moves a pane in the Move mode: drawn at once, sent on Return, forgotten on Escape", async () => {
+  const { server, answer } = await arranged([[1, 2]]);
+  const lefts = () => [...document.querySelectorAll<HTMLElement>(".slot:not([hidden])")].map((s) => [s.style.left, s.style.top]);
+  const start = async () => {
+    after(">");
+    act(() => menu("Arrange").click());
+    act(() => menu("Move pane…").click());
+  };
+  const menu = (name: string) => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent!.startsWith(name))!;
+  await start();
+  expect(mode()).toBe("Move: arrows, Return keeps, Esc cancels");
+  expect(press("ArrowRight")).toBe(true);
+  expect(lefts()).toEqual([["50%", "0%"], ["0%", "0%"]]);
+  // Nothing typed in the mode goes on, nor the prefix.
+  expect([press("q"), prefix(), press("%")]).toEqual([true, true, true]);
+  press("Escape");
+  expect([lefts(), mode(), server.all("place")]).toEqual([[["0%", "0%"], ["50%", "0%"]], "", []]);
+
+  await start();
+  press("ArrowDown");
+  expect(lefts()).toEqual([["0%", "50%"], ["0%", "0%"]]);
+  press("Enter");
+  await answer("place", { case: "done", value: {} });
+  expect(server.all("place").map((p) => p.target?.to)).toEqual([
+    expect.objectContaining({ case: "beside", value: expect.objectContaining({ pane: 2, down: true, before: false }) }),
+  ]);
+  expect(inputs(server)).toEqual([]);
+});
+
+it("asks before ending a session only if something in it runs", async () => {
+  const { server, event } = await arranged([[1]]);
+  const end = () => {
+    after(">");
+    for (const name of ["Sessions", "End session"]) {
+      act(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent!.startsWith(name))!.click());
+    }
+  };
+  event(1, { case: "status", value: { program: "htop" } });
+  end();
+  expect($("dialog").textContent).toContain("The program in it will be closed.");
+  expect(server.all("kill")).toEqual([]);
+  press("Escape", {}, $("dialog"));
+  act(() => void $("dialog")?.dispatchEvent(new Event("close")));
+  event(1, { case: "status", value: { program: "bash" } });
+  end();
+  expect([$("dialog"), server.all("kill").map((k) => k.pane)]).toEqual([null, [1]]);
+});
+
+it("lets go of a name being changed when another client takes its pane away", async () => {
+  const errors = vi.spyOn(console, "error");
+  const heard: unknown[] = [];
+  const hear = (event: ErrorEvent) => heard.push(event.error);
+  addEventListener("error", hear);
+  const { event, workspace } = await arranged([[1], [2]]);
+  after(",");
+  expect(document.activeElement).toBe($(".rename"));
+  // As a browser does, and happy-dom does not: a focused element blurs as it goes.
+  const input = $(".rename");
+  const bars = $(".bars");
+  const remove = bars.remove.bind(bars);
+  bars.remove = () => (input.dispatchEvent(new FocusEvent("blur")), remove());
+  event(0, { case: "session", value: { session: 1, tabs: [{ tab: 2, root: leaf(2) }] } });
+  event(1, { case: "exited", value: 0 });
+  expect([$(".rename"), heard, errors.mock.calls, workspace.arrangement.focused.value]).toEqual([null, [], [], 2]);
+  removeEventListener("error", hear);
+});
+
+it("keeps the keyboard in sight when the only session leaves the window", async () => {
+  await arranged([[1]]);
+  after("d");
+  expect(document.activeElement).toBe(rows()[0]);
+});
+
+it("asks nothing before ending an idle session from its row", async () => {
+  const { server } = await arranged([[1]]);
+  press("F10", { shiftKey: true }, rows()[0]!);
+  act(() => document.querySelector<HTMLElement>("[role=menuitem]")!.click());
+  expect([$("dialog"), server.all("kill").map((k) => k.pane)]).toEqual([null, [1]]);
+});
+
+it("says once in the header that the browser will not paste", async () => {
+  const { views } = await arranged([[1, 2]]);
+  const readText = vi.fn().mockResolvedValueOnce("ls").mockRejectedValue(new Error("no"));
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { readText } });
+  after("]");
+  await vi.waitFor(() => expect(views[0]!.log).toContain("paste ls"));
+  after("]");
+  await vi.waitFor(() => expect(mode()).toBe("The browser refused to paste."));
+  after("o");
+  expect(mode()).toBe("");
+  vi.unstubAllGlobals();
 });

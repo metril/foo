@@ -84,6 +84,7 @@ export const createView: CreateView = (el, on) => {
   });
 
   const encoder = new TextEncoder();
+  const paste = (text: string) => term.paste(text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
   // Pastes are taken over, without control characters but tab and the ends of
   // lines: xterm.js brackets the text as it is, and one could end the paste
   // early or act on the terminal. Nor can it then look like a report. Dropped
@@ -93,7 +94,7 @@ export const createView: CreateView = (el, on) => {
     (event) => {
       event.preventDefault();
       event.stopPropagation();
-      term.paste((event.clipboardData?.getData("text/plain") ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
+      paste(event.clipboardData?.getData("text/plain") ?? "");
     },
     true,
   );
@@ -147,6 +148,7 @@ export const createView: CreateView = (el, on) => {
     },
     reset,
     focus: () => term.focus(),
+    paste,
     onScreen: draw,
     ground: (focused) => {
       const next = focused ? "--term" : "--card";

@@ -299,6 +299,10 @@ test("the list, the menu and the dialog work by keyboard", async ({ page, host, 
   const term = await shell(host, page, faults);
   await term.enter("echo first$((1+1))");
   await term.shows("first2");
+  // Something is running in it, so ending it asks.
+  await term.enter("sleep 600");
+  // The host tells of it at most a second later.
+  await expect(page.locator(".pane.focused h2")).toHaveText("sleep");
   await page.keyboard.press("Shift+Alt+N");
   const rows = page.locator(".row");
   await expect(rows).toHaveCount(2);

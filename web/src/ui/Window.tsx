@@ -1,14 +1,18 @@
 // The page once logged in: the sessions, and the shown ones' panes.
-import { useLayoutEffect, useMemo } from "preact/hooks";
+import { useLayoutEffect, useMemo, useRef } from "preact/hooks";
+import { bind, commands, type CommandId, type Group, keysOf, mac, shown, ui, where } from "../commands.ts";
+import { install } from "../keys.ts";
 import type { Link } from "../link/link.ts";
 import { sessionView, steady } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
+import { Menu, type MenuItem } from "./Menu.tsx";
 import type { Terminals } from "./PaneCard.tsx";
 import { Panes } from "./Panes.tsx";
 import { SessionList } from "./SessionList.tsx";
 
 export function Window({ link, workspace, terminals }: { link: Link; workspace: Workspace; terminals: Terminals }) {
   const { arrangement, model, seen } = workspace;
+  bind(workspace);
   const focused = arrangement.focused.value;
   const active = arrangement.current();
   const session = model.sessions.value.find((s) => s.session === active?.session);
@@ -24,28 +28,22 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   }, [title]);
 
   useLayoutEffect(() => {
-    const find = (selector: string) => document.querySelector<HTMLElement>(selector);
-    // Taken before the terminal sees them.
-    const key = (event: KeyboardEvent) => {
-      if (!(event.shiftKey && event.altKey) || event.ctrlKey || event.metaKey) return;
-      // Held down, a shortcut counts once, and still stays from the terminal.
-      if (event.repeat) {
-        event.preventDefault();
-        return event.stopPropagation();
-      }
-      if (event.code === "KeyN") void workspace.create();
-      // The way out of the terminal, which keeps Tab for itself.
-      else if (event.code === "KeyS") (find(".row[aria-current]") ?? find(".host button"))?.focus();
-      else return;
-      event.preventDefault();
-      event.stopPropagation();
-    };
-    addEventListener("keydown", key, true);
+    const stop = install(workspace);
     return () => {
-      removeEventListener("keydown", key, true);
+      stop();
       document.title = "Foo";
     };
   }, []);
+
+  // With no session in the window, the keyboard stays where it can be seen.
+  const none = !arrangement.shown.value.length;
+  useLayoutEffect(() => {
+    const at = document.activeElement;
+    if (none && (!at || at === document.body || at.closest("[hidden]"))) document.querySelector<HTMLElement>(".row")?.focus();
+  }, [none]);
+
+  // What was said of a pane goes with the focus.
+  useLayoutEffect(() => void (ui.said.value = undefined), [focused]);
 
   return (
     <div class="window">
@@ -59,6 +57,104 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
         )}
         <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
+      <PaneMenu />
+      {ui.dialog.value?.kind === "keys" && <Keys />}
     </div>
+  );
+}
+
+const item = (id: CommandId, pane: number): MenuItem => ({ label: commands[id].label, hint: shown(id), run: () => commands[id].run(pane) });
+
+/** The menu of a pane: every command that can work there. */
+function PaneMenu() {
+  const open = ui.menu.value;
+  // What had the keyboard, before the menu takes it.
+  const from = useMemo(() => document.activeElement as HTMLElement | null, [open]);
+  if (!open || !where(open.pane)) return null;
+  const { pane, x, y } = open;
+  const list = (...ids: CommandId[]) => ids.filter((id) => commands[id].enabled(pane)).map((id) => item(id, pane));
+  const group = (label: string, ...ids: CommandId[]): MenuItem[] => {
+    const items = list(...ids);
+    return items.length ? [{ label, items }] : [];
+  };
+  const of = (group: Group) => Object.values(commands).filter((c) => c.group === group).map((c) => c.id);
+  const items: MenuItem[] = [
+    ...list("splitRight", "splitDown", "zoom", "paste", "password", "closePane"),
+    ...group("Arrange", "movePane", "toTab", "toSession", "swapPrev", "swapNext"),
+    ...group("Resize", ...of("Resize")),
+    ...group("Go to pane", ...of("Move")),
+    ...group("Tabs", ...of("Tabs")),
+    ...group("Sessions", ...of("Sessions")),
+    ...list("keys"),
+  ];
+  const close = () => {
+    ui.menu.value = undefined;
+    // Back where it was, unless the menu's command moves it on.
+    from?.focus();
+  };
+  return <Menu key={`${pane}.${x}.${y}`} x={x} y={y} items={items} close={close} />;
+}
+
+const GROUPS: Group[] = ["Panes", "Move", "Resize", "Tabs", "Sessions", "Other"];
+
+/** What can be pressed, made from the commands, with this platform's keys. */
+function Keys() {
+  const ref = useRef<HTMLDialogElement>(null);
+  const close = () => void (ui.dialog.value = undefined);
+  useLayoutEffect(() => {
+    const from = document.activeElement as HTMLElement | null;
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      from?.focus();
+    };
+  }, []);
+  const prefix = mac ? "⌃B" : "Ctrl+B";
+  const rows = (group: Group) => {
+    const listed = Object.values(commands)
+      .filter((c) => c.group === group && c.keys.length && !c.id.startsWith("tab"))
+      .map((c): [string, string[]] => [c.label, keysOf(c.id)]);
+    // Ten rows would say no more than one.
+    if (group === "Tabs") listed.push(["Tab by number", [`${prefix} 0 … ${prefix} 9`]]);
+    if (group === "Other") listed.push([`Send ${prefix} to the program`, [`${prefix} ${prefix}`]]);
+    return listed;
+  };
+  return (
+    <dialog
+      class="card keys"
+      ref={ref}
+      onClose={close}
+      aria-labelledby="keys-title"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        close();
+      }}
+    >
+      <h1 id="keys-title">Keyboard shortcuts</h1>
+      <div class="groups">
+        {GROUPS.map((group) => (
+          <section key={group}>
+            <h2>{group}</h2>
+            <dl>
+              {rows(group).map(([label, keys]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>
+                    {keys.map((k) => (
+                      <kbd key={k}>{k}</kbd>
+                    ))}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ))}
+      </div>
+      <div class="actions">
+        <button autofocus onClick={close}>Close</button>
+      </div>
+    </dialog>
   );
 }
