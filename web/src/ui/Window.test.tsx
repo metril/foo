@@ -343,3 +343,38 @@ it("counts a terminal's focus as use, and not one that the page gave it", async 
   act(() => events[0]!.focus(true));
   expect(use).toHaveBeenCalledOnce();
 });
+
+it("never remounts or closes a field with text in it, whatever another client does to the layout", async () => {
+  const { draw, workspace, server, views, stream } = fake();
+  server.client.version = 3;
+  const leaf = (id: number) => ({ weight: 1, kind: { case: "pane" as const, value: id } });
+  const split = { weight: 1, kind: { case: "split" as const, value: { split: 9, children: [leaf(2), leaf(1)] } } };
+  const session = (session: number, root: object) => ({ session, name: "", tabs: [{ tab: session, root }] });
+  const event = (pane: number, kind: object) => act(() => server.say({ case: "event", value: { pane, kind: kind as never } }));
+  const panes = [pane(1, { canCheckSecret: true })];
+  act(() => void workspace.events.list!({ panes, sessions: [session(1, leaf(1))], nowMs: 0n } as never));
+  draw();
+  await vi.waitFor(() => expect(stream()).toBeDefined());
+  act(() => void (stream().state.value = "live"));
+  event(1, { case: "asksSecret", value: true });
+  const field = password();
+  field.value = "half";
+  expect(document.activeElement).toBe(field);
+  const kept = () => [password() === field, field.value, document.activeElement === field, views[0]!.disposed];
+
+  // Split: the pane moves and shrinks, and its field stays.
+  event(2, { case: "created", value: pane(2) });
+  event(0, { case: "session", value: session(1, split) });
+  await vi.waitFor(() => expect(views).toHaveLength(2));
+  expect(kept()).toEqual([true, "half", true, false]);
+
+  // Moved to a session of its own: it stays where it was.
+  event(0, { case: "session", value: session(1, leaf(2)) });
+  event(0, { case: "session", value: session(5, leaf(1)) });
+  expect(kept()).toEqual([true, "half", true, false]);
+
+  // Closed by the person, it lets the pane go.
+  await act(async () => void key(field, { key: "Escape" }));
+  await vi.waitFor(() => expect(password()).toBeNull());
+  expect(document.querySelector<HTMLElement>('.slot:not([hidden]) .pane')!.dataset.pane).toBe("2");
+});
