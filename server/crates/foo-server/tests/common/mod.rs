@@ -569,14 +569,17 @@ impl Client {
         });
     }
 
-    /// Wait until the snapshot or output holds `text`.
+    /// Wait until the snapshot or output holds `text`, with lines ended as a
+    /// terminal sends them.
     pub fn see(&mut self, pane: u32, text: &str) {
         let needle = text.as_bytes();
+        // A snapshot's lines have no CR, and its last line no end.
+        let lines = text.replace("\r\n", "\n");
         let has = move |d: &[u8]| d.windows(needle.len()).any(|w| w == needle);
         self.until(text, |c| {
             let p = c.panes.get(&pane)?;
-            (has(&p.output) || !p.in_snapshot && screen_text(p).is_some_and(|t| t.contains(text)))
-                .then_some(())
+            let shown = || screen_text(p).is_some_and(|t| (t + "\n").contains(&lines));
+            (has(&p.output) || !p.in_snapshot && shown()).then_some(())
         });
     }
 

@@ -332,3 +332,16 @@ fn a_replay_says_where_what_was_already_held_ends() {
     });
     assert_eq!((attached.start_seq, attached.end_seq), (end, Some(end)));
 }
+
+#[test]
+fn lines_are_seen_in_a_snapshot_as_in_output() {
+    let fx = Fixture::new();
+    let mut watch = fx.connect();
+    let pane = watch.create("echo one; echo two; exec cat");
+    watch.attach(pane);
+    watch.see(pane, "two");
+    // The screen has both lines by now, so no output follows its snapshot.
+    let mut c = fx.connect();
+    c.attach(pane);
+    c.see(pane, "one\r\ntwo\r\n");
+}
