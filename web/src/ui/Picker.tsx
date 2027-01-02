@@ -31,6 +31,8 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
   const [at, setAt] = useState<string>();
   /** The highlight's place, which stands if its row goes. */
   const place = useRef(0);
+  /** The press began outside, on the backdrop. */
+  const outside = useRef(false);
   /** The keys moved the highlight, which the list follows. */
   const follow = useRef(false);
 
@@ -153,8 +155,13 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
       ref={ref}
       aria-label={title}
       onClose={close}
-      // The backdrop, which is no part of what is in it.
-      onPointerDown={(event) => event.target === ref.current && close()}
+      // A press on the backdrop, which is no part of what is in it, closes it
+      // at its click: gone any sooner, the release would reach what is below.
+      onPointerDown={(event) => {
+        outside.current = event.target === ref.current;
+        if (outside.current) event.preventDefault();
+      }}
+      onClick={(event) => outside.current && event.target === ref.current && close()}
     >
       <div>
         <div class="find">

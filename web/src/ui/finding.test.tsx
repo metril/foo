@@ -343,3 +343,16 @@ it("shows the session's folder where a host's name stood, in the picker and in A
   run("activity");
   expect($(".act .sub").textContent).toBe("~/api");
 });
+
+it("closes the picker at a click on its backdrop, not at the press, which it keeps", async () => {
+  page(three, names);
+  focusedRow();
+  run("picker");
+  const backdrop = $("dialog");
+  const down = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+  act(() => void backdrop.dispatchEvent(down));
+  expect([down.defaultPrevented, !!$("dialog")]).toEqual([true, true]);
+  act(() => backdrop.click());
+  await settle();
+  expect([$("dialog"), active().dataset.key]).toEqual([null, "s1"]);
+});
