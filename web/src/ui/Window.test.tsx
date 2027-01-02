@@ -739,6 +739,28 @@ it("resizes for as long as an arrow is held, however long it took to repeat", as
   expect([held(9000), width()]).toEqual([false, widths[3]]);
 });
 
+it("goes on with held arrows, Tab and the like through a list or a menu, and with nothing else", async () => {
+  await arranged([[1]], [[2]]);
+  const held = (target: Element, key: string) => press(key, { code: key, repeat: true }, target);
+  const walk = (from: Element, to: Element, key: string) => {
+    press(key, { code: key }, from);
+    return held(to, key);
+  };
+  const items = () => [...document.querySelectorAll("[role=menuitem]")];
+  const [first, second] = rows() as unknown as [Element, Element];
+  for (const key of ["ArrowDown", "ArrowUp", "Tab", "PageDown", "PageUp", "Home", "End"]) {
+    expect([key, walk(first, second, key)]).toEqual([key, false]);
+  }
+  for (const key of ["Enter", " ", "Escape", "j"]) expect([key, walk(first, second, key)]).toEqual([key, true]);
+  after(">");
+  expect(walk(items()[0]!, items()[1]!, "ArrowDown")).toBe(false);
+  expect(walk(items()[0]!, items()[1]!, "Enter")).toBe(true);
+  // Out of the list, into what is typed in.
+  const box = document.body.appendChild(document.createElement("textarea"));
+  expect([walk(items()[0]!, box, "ArrowDown"), walk(first, box, "Tab"), walk(box, first, "ArrowDown")]).toEqual([true, true, true]);
+  box.remove();
+});
+
 it("closes a pane as the host says: an idle shell ends and its neighbour gets the keyboard", async () => {
   const { server, workspace, answer, event, views } = await arranged([[1, 2]], [[5]]);
   const { arrangement } = workspace;
@@ -1150,6 +1172,33 @@ it("drops all that is held once it passes 64 KiB, and says so where the keyboard
   expect([sent(), focused().dataset.pane, mode()]).toEqual([[], "2", "Too much to hold: nothing you typed or pasted was sent."]);
   type(1, "x");
   expect(sent()).toEqual([[2, "x"]]);
+});
+
+it.each([
+  ["before the host has answered", false],
+  ["before the pane is gone", true],
+])("drops what a close holds when the person moves the keyboard %s", async (_, answered) => {
+  const { type, sent, answer, event } = await typedInto([[1, 2, 3]]);
+  const reply = () => answer("close", { case: "closeReply", value: { result: 1 } });
+  after("x");
+  type(0, "ls");
+  if (answered) await reply();
+  after("o");
+  const to = focused().dataset.pane;
+  expect([mode(), to]).toEqual(["What you typed was not sent.", "2"]);
+  if (!answered) await reply();
+  event(1, { case: "exited", value: 0 });
+  expect(sent()).toEqual([]);
+});
+
+it("passes on what a close holds when the host keeps the pane and its session leaves the window", async () => {
+  const { type, sent, answer, server } = await typedInto([[1]], [[5]]);
+  after("x");
+  type(0, "ls");
+  await answer("close", { case: "closeReply", value: { result: 2, session: 1 } });
+  await vi.waitFor(() => expect(server.all("attach").map((a) => a.pane)).toContain(5));
+  act(() => server.say({ case: "attached", value: { pane: 5, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  expect(sent()).toEqual([[5, "ls"]]);
 });
 
 it("drops held typing with the connection, and says so", async () => {

@@ -70,6 +70,11 @@ export class Arrangement {
   readonly order: ReadonlySignal<readonly number[]>;
   /** Counts the times the keyboard was passed on, see `take`. */
   readonly turn = signal(0);
+  /**
+   * Whether the focus is moving because something asked it to, and not as the
+   * layout passes it on. Read as it moves.
+   */
+  asking = false;
   /** Called once what is shown has been worked out. */
   onDrawn = () => {};
 
@@ -123,6 +128,16 @@ export class Arrangement {
   }
 
   /** Gives the focused pane the whole area, or ends that. */
+  private ask(move: () => void): void {
+    const was = this.asking;
+    this.asking = true;
+    try {
+      move();
+    } finally {
+      this.asking = was;
+    }
+  }
+
   zoom(): void {
     this.whole.value = this.whole.peek() ? 0 : this.pane.peek();
     this.draw();
@@ -130,6 +145,10 @@ export class Arrangement {
   }
 
   show(target: Target, keyboard = true): void {
+    this.ask(() => this.showNow(target, keyboard));
+  }
+
+  private showNow(target: Target, keyboard: boolean): void {
     this.left = false;
     this.whole.value = 0;
     if (!this.place(target)) return void (this.next = { ...target, keyboard });
@@ -151,6 +170,10 @@ export class Arrangement {
   }
 
   focus(pane: number, keyboard = true): void {
+    this.ask(() => this.focusNow(pane, keyboard));
+  }
+
+  private focusNow(pane: number, keyboard: boolean): void {
     // The terminal or the field has the keyboard already.
     if (!keyboard && pane === this.pane.peek()) return;
     // One the zoom hides ends it.
@@ -171,6 +194,10 @@ export class Arrangement {
 
   /** Takes a session out of the window. */
   leave(session: number): void {
+    this.ask(() => this.leaveNow(session));
+  }
+
+  private leaveNow(session: number): void {
     const at = this.slots.findIndex((slot) => slot.session === session);
     if (at < 0) return;
     this.whole.value = 0;

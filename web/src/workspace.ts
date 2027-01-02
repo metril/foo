@@ -54,6 +54,8 @@ interface Held {
   panes: Set<number>;
   /** The latest request, which decides where it goes. */
   request: number;
+  /** A close holds it: a move of the person's own drops it. */
+  byClose?: boolean;
   /**
    * Closes were answered: the next pane the keyboard reaches outside these gets
    * it.
@@ -86,6 +88,8 @@ export class Workspace {
   private frame = 0;
   private forget?: ReturnType<typeof setTimeout>;
   private held?: Held;
+  /** A session a close kept is leaving the window, which is not the person's move. */
+  private keeping = false;
   /** Panes asked to close, until they are gone or kept. */
   private readonly closing = new Set<number>();
   private requests = 0;
@@ -284,6 +288,7 @@ export class Workspace {
     if (!client || !panes.length) return;
     const focused = this.arrangement.focused.peek();
     const held = panes.includes(focused) ? this.hold(focused) : undefined;
+    if (held !== undefined) this.held!.byClose = true;
     const done = await Promise.all(
       panes.map(async (pane) => {
         this.closing.add(pane);
@@ -301,7 +306,9 @@ export class Workspace {
         if (reply?.case !== "closeReply") return;
         if (reply.value.result === CloseReply_Result.KEPT) {
           spare();
+          this.keeping = true;
           this.takeOut(reply.value.session);
+          this.keeping = false;
         }
         return pane;
       }),
@@ -339,7 +346,7 @@ export class Workspace {
     held.asked ||= this.asks(pane);
     held.panes.add(pane);
     held.request = request;
-    held.gone = held.to = undefined;
+    held.gone = held.to = held.byClose = undefined;
     return request;
   }
 
@@ -358,12 +365,25 @@ export class Workspace {
   private passOn(): void {
     const held = this.held;
     const focused = this.arrangement.focused.peek();
+    // Moved by the person meanwhile, nothing says which pane the typing was for.
+    if (held?.byClose && this.arrangement.asking && !this.keeping) {
+      this.held = undefined;
+      if (held.size || held.over) this.notSent(focused);
+      return;
+    }
     if (!held?.gone || held.gone.has(focused) || this.closing.has(focused)) return;
     held.gone = undefined;
     if (focused) return this.give(held.request, focused);
     this.held = undefined;
     // The window is empty: there is no pane to give it to.
-    if (held.size && this.link) this.link.error.value = "What you typed was not sent.";
+    if (held.size) this.notSent(0);
+  }
+
+  /** Says so in the pane's header, or with no pane in the host block. */
+  private notSent(pane: number): void {
+    const text = "What you typed was not sent.";
+    if (pane) ui.said.value = { pane, text };
+    else if (this.link) this.link.error.value = text;
   }
 
   private asks(pane: number): boolean {

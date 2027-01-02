@@ -9,6 +9,20 @@ import type { Workspace } from "./workspace.ts";
 export const REPEAT_MS = 500;
 
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock", "ScrollLock", "Fn", "OS"]);
+/** Keys that go from one item to the next, and where the items are. */
+const WALKS = /^(Arrow(Up|Down|Left|Right)|Tab|PageUp|PageDown|Home|End)$/;
+const LISTS = ".sidebar, [role=menu], .tabs, dialog";
+const FIELD = "input, textarea";
+
+/**
+ * Whether a held key walks on: still in the list or menu it was pressed in, and
+ * on nothing that is typed in.
+ */
+function walks(key: string, from: EventTarget | null, to: EventTarget | null): boolean {
+  const list = (at: EventTarget | null) => (at as Element | null)?.closest?.(LISTS);
+  return WALKS.test(key) && !!list(to) && list(to) === list(from) && !(to as Element).matches(FIELD);
+}
+
 /** Where the keys are their own. */
 const OWN = "dialog, [role=menu], .rename";
 const AFTER_KEY = ["keypress", "beforeinput", "input", "compositionstart", "compositionupdate", "compositionend", "paste"] as const;
@@ -118,7 +132,7 @@ export function install(workspace: Workspace): () => void {
       // An arrow that resizes, for as long as it stays down.
       eat(event);
       return resolve(key.again, event.timeStamp);
-    } else if (key.spent || key.at !== event.target || key.pane !== pane) {
+    } else if (key.spent || key.pane !== pane || (key.at !== event.target && !walks(event.key, key.at, event.target))) {
       // Arrows that resize or move repeat in their time.
       if (!(event.key.startsWith("Arrow") && event.timeStamp < until)) return eat(event);
     }
