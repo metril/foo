@@ -130,11 +130,11 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
     aside.value = document.activeElement === card;
   }, [visible, focused, turn]);
 
-  // Before the field is made, which takes the keyboard from its terminal only.
   useLayoutEffect(() => {
     if (!focused) wentBy.current = false;
   }, [focused]);
 
+  // Before the field is made, which takes the keyboard from its terminal only.
   useLayoutEffect(() => {
     if (!made || !visible || !focused || !arrangement.take(pane)) return;
     live.giving = true;
