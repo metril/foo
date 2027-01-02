@@ -466,14 +466,14 @@ impl Server {
 
 struct Prepared {
     /// Held for as long as the server runs.
-    locks: [std::fs::File; 2],
+    locks: (std::fs::File, Option<std::fs::File>),
     listener: std::os::unix::net::UnixListener,
     instance: String,
 }
 
 fn prepare(config: &Config) -> io::Result<Prepared> {
     paths::private_dir(&config.runtime_dir)?;
-    let kept = foo_hold::keep_from_cleanup(&config.runtime_dir)?;
+    let kept = foo_hold::keep_from_cleanup(&config.runtime_dir);
     paths::private_dir(&config.runtime_dir.join("panes"))?;
     let lock = std::fs::OpenOptions::new()
         .write(true)
@@ -499,7 +499,7 @@ fn prepare(config: &Config) -> io::Result<Prepared> {
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     Ok(Prepared {
-        locks: [lock, kept],
+        locks: (lock, kept),
         listener,
         instance,
     })

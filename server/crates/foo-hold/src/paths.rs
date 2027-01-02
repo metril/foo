@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -23,12 +23,30 @@ pub fn user_name(uid: u32) -> Option<OsString> {
 
 /// Holds a shared lock on the runtime directory for as long as the file is
 /// open. systemd-tmpfiles then ages out nothing below it (tmpfiles.d(5)),
-/// which in `/tmp` it would after 10 days.
-pub fn keep_from_cleanup(runtime_dir: &Path) -> io::Result<fs::File> {
-    let dir = fs::File::open(runtime_dir)?;
-    // Waits, should a cleanup be at work on it.
-    rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockShared)?;
-    Ok(dir)
+/// which in `/tmp` it would after 10 days. Where it cannot be locked this says
+/// so in the log and gives `None`: nothing else depends on it.
+pub fn keep_from_cleanup(runtime_dir: &Path) -> Option<fs::File> {
+    keep(runtime_dir, |dir| {
+        // Waits, should a cleanup be at work on it.
+        Ok(rustix::fs::flock(
+            dir,
+            rustix::fs::FlockOperation::LockShared,
+        )?)
+    })
+}
+
+fn keep(runtime_dir: &Path, lock: impl FnOnce(&fs::File) -> io::Result<()>) -> Option<fs::File> {
+    let locked = fs::File::open(runtime_dir).and_then(|dir| lock(&dir).map(|()| dir));
+    locked
+        .inspect_err(|e| {
+            // Not `eprintln!`, which panics when nobody reads the log.
+            let _ = writeln!(
+                io::stderr(),
+                "cannot keep {} from being cleared away: {e}",
+                runtime_dir.display()
+            );
+        })
+        .ok()
 }
 
 /// Whether the user's service manager, and what it runs, survives logout.
@@ -86,6 +104,13 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    #[test]
+    fn a_folder_that_cannot_be_locked_is_not_kept_and_stops_nothing() {
+        let dir = std::env::temp_dir();
+        assert!(keep(&dir, |_| Ok(())).is_some());
+        assert!(keep(&dir, |_| Err(io::ErrorKind::Unsupported.into())).is_none());
+    }
 
     #[test]
     fn runtime_directory_survives_logout() {

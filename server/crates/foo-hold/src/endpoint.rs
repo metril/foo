@@ -14,7 +14,7 @@ pub(crate) struct Endpoint {
     lock: PathBuf,
     /// Held for as long as the holder lives.
     _lock: File,
-    _kept: File,
+    _kept: Option<File>,
 }
 
 fn context(path: &Path, e: impl std::fmt::Display) -> io::Error {
@@ -43,7 +43,7 @@ impl Endpoint {
         let dir = socket.parent().expect("parent").to_owned();
         let lock = dir.join("lock");
         private_dir(runtime_dir)?;
-        let kept = crate::keep_from_cleanup(runtime_dir).map_err(|e| context(runtime_dir, e))?;
+        let kept = crate::keep_from_cleanup(runtime_dir);
         private_dir(dir.parent().expect("parent"))?;
         loop {
             private_dir(&dir)?;
