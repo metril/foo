@@ -293,7 +293,7 @@ const DEFS: Record<CommandId, Def> = {
   closeTab: {
     label: "Close tab", group: "Tabs", keys: [after("&")],
     enabled: () => layouts() && !!current(),
-    run: () => void here()?.panes.forEach((id) => void workspace.close(id)),
+    run: () => void workspace.close(...(here()?.panes ?? [])),
   },
   renameTab: {
     label: "Rename tab", group: "Tabs", keys: [after(",")],

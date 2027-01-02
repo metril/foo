@@ -54,8 +54,11 @@ interface Held {
   panes: Set<number>;
   /** The latest request, which decides where it goes. */
   request: number;
-  /** A close was answered: the pane the keyboard goes on to gets it. */
-  closed?: boolean;
+  /**
+   * Closes were answered: the next pane the keyboard reaches outside these gets
+   * it.
+   */
+  gone?: ReadonlySet<number>;
   /** The pane it goes to, once known. */
   to?: number;
   chunks: Uint8Array[];
@@ -81,6 +84,8 @@ export class Workspace {
   private frame = 0;
   private forget?: ReturnType<typeof setTimeout>;
   private held?: Held;
+  /** Panes asked to close, until they are gone or kept. */
+  private readonly closing = new Set<number>();
   private requests = 0;
   /** What the link's client is to call. */
   readonly events: ClientEvents = {
@@ -267,32 +272,52 @@ export class Workspace {
     this.arrangement.show({ session: session?.session ?? pane, pane });
   }
 
-  /** Ends an idle shell; anything else goes on, and leaves the window if it was all its session had. */
-  async close(pane: number): Promise<void> {
+  /**
+   * Closes panes: an idle shell ends; anything else goes on, and leaves the
+   * window if it was all its session had. One already closing is left to it.
+   */
+  async close(...asked: number[]): Promise<void> {
     const client = this.client;
-    if (!client) return;
-    const held = pane === this.arrangement.focused.peek() ? this.hold(pane) : undefined;
-    // Before it goes: the view is not to follow it, and the keyboard goes on.
-    this.arrangement.ending(pane);
-    const request = client.request({ case: "close", value: create(CloseSchema, { pane }) }).catch((error: unknown) => {
-      this.arrangement.spared(pane);
-      throw error;
-    });
-    const reply = await this.asked("Couldn't close the pane", request);
-    if (reply?.case !== "closeReply") return this.give(held, undefined);
-    if (reply.value.result === CloseReply_Result.KEPT) {
-      this.arrangement.spared(pane);
-      this.takeOut(reply.value.session);
-    }
-    if (held === undefined || this.held?.request !== held) return;
-    this.held.closed = true;
+    const panes = asked.filter((pane) => !this.closing.has(pane));
+    if (!client || !panes.length) return;
+    const focused = this.arrangement.focused.peek();
+    const held = panes.includes(focused) ? this.hold(focused) : undefined;
+    const done = await Promise.all(
+      panes.map(async (pane) => {
+        this.closing.add(pane);
+        // Before it goes: the view is not to follow it, and the keyboard goes on.
+        this.arrangement.ending(pane);
+        const spare = () => {
+          this.arrangement.spared(pane);
+          this.closing.delete(pane);
+        };
+        const request = client.request({ case: "close", value: create(CloseSchema, { pane }) }).catch((error: unknown) => {
+          spare();
+          throw error;
+        });
+        const reply = await this.asked("Couldn't close the pane", request);
+        if (reply?.case !== "closeReply") return;
+        if (reply.value.result === CloseReply_Result.KEPT) {
+          spare();
+          this.takeOut(reply.value.session);
+        }
+        return pane;
+      }),
+    );
+    // Not what holds the typing: it may have been waiting for these answers.
+    if (held === undefined || this.held?.request !== held) return this.passOn();
+    const gone = new Set(done.filter((pane) => pane !== undefined));
+    // The keyboard's pane stays: what was typed at it is its own.
+    if (!gone.has(focused)) return this.give(held, undefined);
+    this.held.gone = gone;
     this.passOn();
   }
 
   /** True if the input is kept for the pane the keyboard is going to. */
   holds(pane: number, bytes: Uint8Array): boolean {
     const held = this.held;
-    if (!held?.panes.has(pane)) return false;
+    // Closing, a pane may have the keyboard for a moment on its way.
+    if (!held || !(held.panes.has(pane) || this.closing.has(pane))) return false;
     if (held.size + bytes.length > HELD_BYTES) {
       ui.said.value = { pane: held.from, text: "Too much typed at once: some was dropped." };
     } else {
@@ -310,7 +335,7 @@ export class Workspace {
     held.asked ||= this.asks(pane);
     held.panes.add(pane);
     held.request = request;
-    held.closed = held.to = undefined;
+    held.gone = held.to = undefined;
     return request;
   }
 
@@ -325,14 +350,16 @@ export class Workspace {
     else this.handOver();
   }
 
-  /** After a close: once the keyboard has left the pane, what was typed follows. */
+  /** After a close: once the keyboard is past what closed, what was typed follows. */
   private passOn(): void {
     const held = this.held;
     const focused = this.arrangement.focused.peek();
-    if (!held?.closed || focused === held.from) return;
-    held.closed = false;
-    if (focused) this.give(held.request, focused);
-    else this.held = undefined;
+    if (!held?.gone || held.gone.has(focused) || this.closing.has(focused)) return;
+    held.gone = undefined;
+    if (focused) return this.give(held.request, focused);
+    this.held = undefined;
+    // The window is empty: there is no pane to give it to.
+    if (held.size && this.link) this.link.error.value = "What you typed was not sent.";
   }
 
   private asks(pane: number): boolean {
@@ -498,7 +525,10 @@ export class Workspace {
     // Nothing on its way is answered now.
     this.sent.clear();
     if (!client && this.held?.size) ui.said.value = { pane: this.held.from, text: "What you typed was not sent." };
-    if (!client) this.held = undefined;
+    if (!client) {
+      this.held = undefined;
+      this.closing.clear();
+    }
     if (!client) this.weights.value = new Map();
     // What was refused on a connection that is gone no longer matters.
     if (!client && had) this.unsaid();
@@ -540,6 +570,7 @@ export class Workspace {
   private event(event: Event): void {
     const { pane, kind } = event;
     // Before the layout follows: a password field then keeps its pane's place.
+    if (kind.case === "exited") this.closing.delete(pane);
     if (kind.case === "exited" && this.held?.to === pane) this.held = undefined;
     if (kind.case === "exited") this.streams.of(pane)?.ended();
     else if (kind.case === "resized") this.streams.of(pane)?.resized(kind.value.cols, kind.value.rows);

@@ -1067,6 +1067,48 @@ it.each([
   expect([sent(), focused().dataset.pane, mode()]).toEqual([[], "2", said]);
 });
 
+it("holds what is typed after Close tab until the keyboard is outside what closes", async () => {
+  const { type, sent, answer, event, server, views, events } = await typedInto([[1, 2], [5]]);
+  after("&");
+  expect(server.all("close").map((c) => c.pane)).toEqual([1, 2]);
+  type(0, "l");
+  await answer("close", { case: "closeReply", value: { result: 1 } }, 0);
+  await answer("close", { case: "closeReply", value: { result: 1 } }, 1);
+  event(1, { case: "exited", value: 0 });
+  // The keyboard passes by a pane that is closing too.
+  type(1, "s");
+  expect(sent()).toEqual([]);
+  event(2, { case: "exited", value: 0 });
+  await vi.waitFor(() => expect(server.all("attach").map((a) => a.pane)).toContain(5));
+  act(() => server.say({ case: "attached", value: { pane: 5, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  type(events.length - 1, "\r");
+  expect([sent(), views.length]).toEqual([[[5, "l"], [5, "s"], [5, "\r"]], 3]);
+});
+
+it("holds on past a pane that a later close is ending too", async () => {
+  const { type, sent, answer, event } = await typedInto([[1, 2, 3]]);
+  after("x");
+  after("&");
+  await answer("close", { case: "closeReply", value: { result: 1 } }, 0);
+  await answer("close", { case: "closeReply", value: { result: 1 } }, 1);
+  await answer("close", { case: "closeReply", value: { result: 1 } }, 2);
+  type(0, "ls");
+  event(1, { case: "exited", value: 0 });
+  type(1, "\r");
+  expect(sent()).toEqual([]);
+});
+
+it("ignores a second close of a pane that is closing", async () => {
+  const { server, answer } = await typedInto([[1, 2]]);
+  after("x");
+  after("x");
+  expect(server.all("close").map((c) => c.pane)).toEqual([1]);
+  // Refused, it is not closing any more.
+  await answer("close", { case: "error", value: { code: "busy", message: "busy" } });
+  after("x");
+  expect(server.all("close").map((c) => c.pane)).toEqual([1, 1]);
+});
+
 it("drops held typing with the connection, and beyond 64 KiB, and says so", async () => {
   const { type, sent, link } = await typedInto([[1]]);
   after("%");
