@@ -92,6 +92,8 @@ def e2e_faults(workflow):
         faults.append("web-e2e must run chromium, firefox and webkit")
     if "          - project: budgets\n            shard: 1\n            of: 1\n" not in job:
         faults.append("web-e2e must run all of the budgets")
+    if re.search(r"^\s*exclude:", job, re.M):
+        faults.append("web-e2e's matrix must exclude nothing")
     return faults
 
 

@@ -121,6 +121,7 @@ def test_the_workflow_runs_every_browser_test():
         ("of: [3]", "of: [4]"),
         ("project: [chromium, firefox, webkit]", "project: [firefox, webkit]"),
         ("- project: budgets", "- project: chromium"),
+        ("        include:\n          - project: budgets", "        exclude:\n          - shard: 2\n        include:\n          - project: budgets"),
     ],
 )
 def test_a_workflow_that_could_leave_a_test_out_fails(old, new):
