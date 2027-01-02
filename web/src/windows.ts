@@ -647,8 +647,8 @@ export class Own {
       this.held = true;
       this.state.value = "open";
       this.tell("arriving");
-      // The windows of panes say what a tab's window is to leave to them.
-      if ("tab" in this.what) this.bus.post({ t: "who" });
+      // The windows of panes say what they have, which this is to leave to them.
+      this.bus.post({ t: "who" });
       return true;
     };
     // One that has let its pane go has nothing to claim.
@@ -669,7 +669,8 @@ export class Own {
     if (m.t === "who") return this.state.peek() === "open" ? this.tell() : undefined;
     if (!("key" in m) || m.key !== this.key) return;
     if (m.win !== this.win) {
-      return "tab" in this.what && "pane" in m.what ? this.heed(m) : undefined;
+      if (!("pane" in m.what)) return;
+      return "tab" in this.what ? this.heed(m) : this.yieldTo(m);
     }
     if (m.t === "close") this.env.close();
     else if (m.t === "wait") {
@@ -683,6 +684,18 @@ export class Own {
       this.env.focus();
       if (this.env.hasFocus()) this.came();
     }
+  }
+
+  /**
+   * A pane split off in another window, which the main page undocked before it
+   * had heard of that: this window is the later, and leaves it there.
+   */
+  private yieldTo(m: Extract<Message, { win: string }>): void {
+    if (m.t !== "here" || !("pane" in this.what) || !("pane" in m.what) || this.state.peek() !== "open" || !this.held) return;
+    const { pane } = this.what;
+    if (m.what.pane === pane || !m.panes.includes(pane) || !this.panes.peek().has(pane)) return;
+    this.drop(pane);
+    if (!this.panes.peek().size) this.dock();
   }
 
   /** What a tab's window hears of the window of a pane. */

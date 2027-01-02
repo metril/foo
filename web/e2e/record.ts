@@ -24,9 +24,11 @@ interface Connection {
 
 /**
  * What the recorder does to the next `GET /`, for the proofs of what is made of
- * it: `dropped` answers it and sends no page; `unanswered` says nothing.
+ * it: `dropped` answers it and sends nothing of the page, but counts it as sent,
+ * as a dropped navigation looks from here; `short` answers and stops within the
+ * body; `unanswered` says nothing.
  */
-export type Fault = "dropped" | "unanswered";
+export type Fault = "dropped" | "short" | "unanswered";
 
 export class Recorder {
   /** By the host and port that a page is asked at. */
@@ -70,21 +72,33 @@ export class Recorder {
         const fault = method === "GET" && path === "/" ? this.faults.shift() : undefined;
         if (fault) {
           faulty = true;
-          if (fault === "dropped") {
+          if (fault !== "unanswered") {
             [exchange.answered, exchange.answer] = [here(), "HTTP/1.1 200 OK"];
             client.write(`${exchange.answer}\r\nContent-Type: text/html\r\nContent-Length: 1000\r\n\r\n`);
-            this.tell(path, exchange.answer);
+            // A part of the body, which the browser goes on waiting for.
+            if (fault === "short") client.write("<!doctype html>");
+            else this.tell(path, exchange.answer);
           }
         }
       }
       if (!faulty) upstream.write(bytes);
     });
+    /** Bytes of the answer's body still to come, by its `Content-Length`. */
+    let left = 0;
     upstream.on("data", (bytes: Buffer) => {
       const exchange = note.exchanges.at(-1);
-      if (upgraded || !exchange || exchange.answer || !bytes.subarray(0, 7).equals(Buffer.from("HTTP/1."))) return;
-      [exchange.answered, exchange.answer] = [here(), firstLine(bytes)];
-      upgraded = exchange.answer.includes(" 101 ");
-      this.tell(exchange.request.split(" ")[1]!, exchange.answer);
+      if (upgraded || !exchange) return;
+      if (!exchange.answer) {
+        if (!bytes.subarray(0, 7).equals(Buffer.from("HTTP/1."))) return;
+        [exchange.answered, exchange.answer] = [here(), firstLine(bytes)];
+        upgraded = exchange.answer.includes(" 101 ");
+        const end = bytes.indexOf("\r\n\r\n");
+        const length = /\r\ncontent-length: *(\d+)/i.exec(bytes.toString("latin1", 0, end))?.[1];
+        // With no length told, its end is not known, and it is never counted as sent.
+        left = end < 0 || length === undefined ? Infinity : Number(length) - (bytes.length - end - 4);
+      } else if (left > 0) left -= bytes.length;
+      else return;
+      if (left <= 0) this.tell(exchange.request.split(" ")[1]!, exchange.answer);
     });
     client.on("end", () => upstream.end());
     client.on("error", () => upstream.destroy());
@@ -102,7 +116,8 @@ export class Recorder {
   }
 
   /**
-   * `dropped` resolves if a `GET /` from now on is answered 200 and then no
+   * `dropped` resolves if a `GET /` from now on is answered 200, body and all,
+   * and then no
    * asset nor the socket is asked for in `patience`. A cached page asks for no
    * asset, and opens its socket.
    */

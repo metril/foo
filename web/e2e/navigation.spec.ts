@@ -27,6 +27,8 @@ test("asks once more for a page that was answered and dropped", async ({ page, h
   expect(await visit(page, url)).toBe(true);
   await expect(page.locator(".sidebar")).toBeVisible();
   expect(asked()).toBe(2);
+  // A real one tells its length, without which no drop of it would be known.
+  expect(await page.evaluate(async () => (await fetch("/", { cache: "no-store" })).headers.get("content-length"))).toMatch(/^\d+$/);
 
   // The same for a window of its own.
   record.faults.push("dropped");
@@ -40,6 +42,15 @@ test("fails when the second asking is dropped too", async ({ page, host, faults 
   record.faults.push("dropped", "dropped");
   await expect(visit(page, url, { timeout: 8_000 })).rejects.toThrow("Timeout");
   expect(asked()).toBe(2);
+  await leave(page, faults);
+});
+
+test("fails, asking once, for a page whose body stops short", async ({ page, host, faults }) => {
+  const { url, record, asked } = await recorded(host);
+  faults.hosts.add(new URL(url).host);
+  record.faults.push("short");
+  await expect(visit(page, url, { timeout: 8_000 })).rejects.toThrow("Timeout");
+  expect(asked()).toBe(1);
   await leave(page, faults);
 });
 
