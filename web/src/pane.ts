@@ -16,6 +16,10 @@ export class PaneStream {
   holding = false;
   /** Whether a layout change has to leave the pane where it is. */
   keeps = () => this.holding;
+  /** Whether this page is in use: only then does it set the pane's size. */
+  may = () => true;
+  /** Called when another client's size comes to apply. */
+  foreign = () => {};
   /** Called when the password field closes. */
   released?: () => void;
 
@@ -35,6 +39,15 @@ export class PaneStream {
   private parts?: Uint8Array[];
   /** What the server was last told fits, for this attachment. */
   private sent?: TerminalSize;
+  /** Attached to read, which takes no size: see `claim`. */
+  private readOnly = false;
+  /** The server may hold another size than fits here. */
+  private stale = false;
+  /** The size the server last said the pane has. */
+  private host?: { cols: number; rows: number };
+  /** Attaching to write, and what was typed meanwhile. */
+  private upgrading = false;
+  private typed: Uint8Array[] = [];
   /** Whether the server takes this page for the one in use. */
   private active = false;
   /** Earlier sizes told, whose echoes may still be on their way. */
@@ -76,6 +89,9 @@ export class PaneStream {
 
   /** Answers the pane's password prompt; undefined with no connection. */
   secret(value: Uint8Array): Promise<unknown> | undefined {
+    if (this.readOnly && !this.upgrading) this.upgrade();
+    // Once the attachment to write is asked for.
+    if (this.upgrading) return this.queue.then(() => this.secret(value));
     if (!this.client) return;
     // The server makes the sender the active client.
     this.activate();
@@ -84,9 +100,10 @@ export class PaneStream {
 
   /**
    * Asks for the pane, from where the view is once it has processed what it
-   * holds; `first` if it goes before the others.
+   * holds; `first` if it goes before the others. A page not in use asks to read
+   * it only, which leaves its size alone.
    */
-  attach(client: FooClient, first = false): void {
+  attach(client: FooClient, first = false, write = this.may()): void {
     this.stop();
     this.first = first;
     const ask = this.asked;
@@ -96,14 +113,42 @@ export class PaneStream {
       if (ask !== this.asked) return;
       const size = this.view.size();
       this.client = client;
-      this.tell(size);
+      this.readOnly = !write;
+      this.stale = !write;
+      if (write) this.tell(size);
       this.owed = true;
-      const value = create(AttachSchema, { pane: this.pane, ...size, haveSeq: this.seq });
+      const value = create(AttachSchema, { pane: this.pane, ...size, haveSeq: this.seq, readOnly: !write });
       client.request({ case: "attach", value }).catch((error: unknown) => {
         if (error instanceof FooError && error.code === "no_such_pane") this.ended();
       });
       if (this.first) this.tellServer();
+      this.upgrading = false;
+      for (const bytes of this.typed.splice(0)) this.input(bytes);
     });
+  }
+
+  private upgrade(): void {
+    if (!this.client) return;
+    // The screen stays, and goes on taking what the person does.
+    const state = this.state.peek();
+    this.attach(this.client, false, true);
+    this.state.value = state;
+    this.upgrading = true;
+  }
+
+  /** The page came into use: the pane takes the size that fits here. */
+  claim(): void {
+    if (!this.client || !this.stale || !this.may()) return;
+    if (this.readOnly) return this.upgrade();
+    this.stale = false;
+    const size = this.view.size();
+    const differs = (other?: { cols: number; rows: number }) => other && (size.cols !== other.cols || size.rows !== other.rows);
+    if (differs(this.sent) || differs(this.host)) this.resize(size);
+  }
+
+  private resize(size: TerminalSize): void {
+    this.tell(size);
+    this.client!.request({ case: "resize", value: create(ResizeSchema, { pane: this.pane, ...size }) }).catch(() => {});
   }
 
   /**
@@ -113,7 +158,7 @@ export class PaneStream {
   prefer(): void {
     // Not asked for yet: it is said with the attachment.
     if (!this.client) this.first = true;
-    else if (this.active) this.tellServer();
+    else if (this.active && this.may()) this.tellServer();
   }
 
   private tellServer(): void {
@@ -195,6 +240,7 @@ export class PaneStream {
   resized(cols: number, rows: number): void {
     // Ours: the last told, or an earlier one on its way back. Any other is
     // another client's, and then no echo is waited for.
+    this.host = { cols, rows };
     const echo = this.unechoed.indexOf(`${cols}x${rows}`);
     if (cols === this.sent?.cols && rows === this.sent.rows) {
       this.active = true;
@@ -203,6 +249,9 @@ export class PaneStream {
     else {
       this.active = false;
       this.unechoed = [];
+      this.stale = true;
+      // What a replay says is past.
+      if (this.current) this.foreign();
     }
     this.then(async () => {
       await this.written;
@@ -242,6 +291,9 @@ export class PaneStream {
   }
 
   input(bytes: Uint8Array): void {
+    // Typed at: it has to be attached to write.
+    if (this.readOnly && !this.upgrading) this.upgrade();
+    if (this.upgrading) return void this.typed.push(bytes);
     if (!this.client) return;
     this.activate();
     this.client.input(this.pane, bytes);
@@ -249,7 +301,7 @@ export class PaneStream {
 
   /** The person is here: makes this page the one in use. */
   activate(): void {
-    if (!this.client) return;
+    if (!this.client || this.readOnly || !this.may()) return;
     if (!this.active) {
       this.active = true;
       this.tellServer();
@@ -268,10 +320,10 @@ export class PaneStream {
       this.frame = 0;
       // Detached, as a hidden one is, it is not measured.
       if (!this.client) return;
+      // Not in use: noted for when it is.
+      if (this.readOnly || !this.may()) return void (this.stale = true);
       const size = this.view.size();
-      if ((size.cols === this.sent?.cols && size.rows === this.sent.rows)) return;
-      this.tell(size);
-      this.client.request({ case: "resize", value: create(ResizeSchema, { pane: this.pane, ...size }) }).catch(() => {});
+      if (size.cols !== this.sent?.cols || size.rows !== this.sent.rows) this.resize(size);
     });
   }
 
@@ -290,6 +342,9 @@ export class PaneStream {
   }
 
   private stop(): void {
+    this.upgrading = false;
+    this.typed = [];
+    this.readOnly = false;
     this.asked++;
     this.client = undefined;
     this.streaming = false;

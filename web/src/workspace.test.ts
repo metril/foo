@@ -622,3 +622,89 @@ it("keeps what was saved through an event that comes before the list", () => {
   again.list(4, 5);
   expect(again.shown()).toBe(5);
 });
+
+// Sizes: only a page in use sets them.
+const frame = () => new Promise((done) => requestAnimationFrame(done));
+const resizes = (server: Server) => server.all("resize").map((r) => `${r.pane} ${r.cols}x${r.rows}`);
+const press = () => dispatchEvent(new Event("pointerdown"));
+const resized = (all: Awaited<ReturnType<typeof host>>, pane: number, cols: number, rows: number) =>
+  all.event(pane, { case: "resized", value: { pane, cols, rows } });
+/** Every pane answered and caught up, at the size its terminal fits. */
+async function caughtUp(all: Awaited<ReturnType<typeof host>>, ...ids: number[]) {
+  for (const pane of ids) attached(all.server, pane);
+  await new Promise((done) => setTimeout(done));
+}
+/** Every pane's terminal now fits `cols` columns. */
+function refit(all: Awaited<ReturnType<typeof host>>, cols: number) {
+  for (const { view, stream } of all.made.values()) {
+    view.fits = { ...view.fits, cols };
+    stream.fit();
+  }
+  return frame();
+}
+
+it("a page not in use attaches to read, and sizes nothing", async () => {
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  const all = await host(session(1, [1]));
+  await caughtUp(all, 1);
+  all.event(2, { case: "created", value: panes(2)[0] });
+  all.event(0, { case: "session", value: session(1, [1, 2]) });
+  await all.settle();
+  await caughtUp(all, 2);
+  await refit(all, 40);
+  all.ws.arrangement.focus(2);
+  all.made.get(2)!.stream.focused(true);
+  await all.settle();
+  expect(all.server.all("attach").map((a) => [a.pane, a.readOnly])).toEqual([[1, true], [2, true]]);
+  expect(resizes(all.server)).toEqual([]);
+  // Priority alone takes no size.
+  expect(all.server.all("focus").map((f) => f.pane)).toEqual([]);
+});
+
+it("used, it attaches to write and sizes every pane on screen", async () => {
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  const all = await host(session(1, [1, 2]));
+  await caughtUp(all, 1, 2);
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  press();
+  await vi.waitFor(() => expect(all.server.all("attach")).toHaveLength(4));
+  expect(all.server.all("attach").slice(2)).toMatchObject([
+    { pane: 1, readOnly: false, cols: 80, haveSeq: 7n },
+    { pane: 2, readOnly: false, cols: 80, haveSeq: 7n },
+  ]);
+});
+
+it("keeps what is typed as the page comes into use", async () => {
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  const all = await host(session(1, [1]));
+  await caughtUp(all, 1);
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  press();
+  all.made.get(1)!.stream.input(new TextEncoder().encode("ls"));
+  await vi.waitFor(() => expect(all.server.sent.at(-1)).toEqual({ input: "ls" }));
+  expect(all.server.all("attach")).toHaveLength(2);
+});
+
+it("another's size stops the page sizing until it is used, then every pane", async () => {
+  const all = await host(session(1, [1, 2]));
+  await caughtUp(all, 1, 2);
+  resized(all, 1, 120, 40);
+  // A change of layout here, and one pane another never touched.
+  await refit(all, 60);
+  expect(resizes(all.server)).toEqual([]);
+  press();
+  expect(resizes(all.server)).toEqual(["1 60x24", "2 60x24"]);
+  press();
+  expect(resizes(all.server)).toHaveLength(2);
+});
+
+it("a page without focus leaves its panes as they are when its window changes", async () => {
+  const all = await host(session(1, [1, 2]));
+  await caughtUp(all, 1, 2);
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  await refit(all, 60);
+  expect(resizes(all.server)).toEqual([]);
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  press();
+  expect(resizes(all.server)).toEqual(["1 60x24", "2 60x24"]);
+});

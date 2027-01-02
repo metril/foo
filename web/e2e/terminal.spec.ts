@@ -279,7 +279,8 @@ test("only the page in use reports the focus", async ({ page, context, host, fau
   await expect.poll(() => term.rows().then((r) => r.length)).toBeLessThan(30);
 
   // The first page is not in use: leaving its terminal says nothing.
-  await list(page);
+  // No key here: pressing one would be using the page.
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await list(second);
   await back(second);
   await expect.poll(() => reports(other)).toBe("OIIOI");

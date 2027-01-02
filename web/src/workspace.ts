@@ -51,13 +51,26 @@ export class Workspace {
   private readonly looked = new Map<number, PaneStatus>();
   /** A session asked for while there was no server. */
   private wanted = false;
+  /** Another client's size came to apply since the person last used this page. */
+  private superseded = false;
   private hiding?: ReturnType<typeof setTimeout>;
   private leaving?: ReturnType<typeof setTimeout>;
 
   constructor() {
     this.arrangement.onDrawn = () => this.look();
     this.streams.released = () => this.arrangement.update();
+    this.streams.may = () => !document.hidden && document.hasFocus() && !this.superseded;
+    this.streams.foreign = () => (this.superseded = true);
   }
+
+  /**
+   * The person used the page: a key, a click or a terminal's focus. Its panes
+   * on screen then take the sizes that fit here.
+   */
+  readonly use = (): void => {
+    this.superseded = false;
+    this.streams.claim();
+  };
 
   /** Follows the connection and the page; returns how to stop. */
   follow(link: Followed): () => void {
@@ -74,6 +87,9 @@ export class Workspace {
     document.addEventListener("visibilitychange", visibility);
     addEventListener("blur", blur);
     addEventListener("focus", focus);
+    // Before anything acts on them.
+    addEventListener("keydown", this.use, true);
+    addEventListener("pointerdown", this.use, true);
     if (document.hidden) visibility();
     let shown = 0;
     const stops = [
@@ -106,6 +122,8 @@ export class Workspace {
       document.removeEventListener("visibilitychange", visibility);
       removeEventListener("blur", blur);
       removeEventListener("focus", focus);
+      removeEventListener("keydown", this.use, true);
+      removeEventListener("pointerdown", this.use, true);
     };
   }
 

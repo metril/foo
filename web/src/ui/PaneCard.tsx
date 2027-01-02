@@ -37,7 +37,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
   const [made, setMade] = useState<{ stream: PaneStream; view: TerminalView }>();
   const [prompt, setPrompt] = useState<SecretPrompt>();
   /** What the terminal's events are for. */
-  const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt }>({}).current;
+  const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
   // Counts what may have moved the cursor.
   const moves = useSignal(0);
   // Once unlisted, what was last listed, which no longer asks.
@@ -77,6 +77,8 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
         // Losing the keyboard to the password field is not leaving the pane.
         focus: (focused, report) => {
           if (!focused) unheard = !!live.prompt?.open.peek();
+          // The person's focus, not the page's own.
+          else if (!live.giving) workspace.use();
           live.stream?.focused(focused, unheard ? undefined : report);
         },
       });
@@ -102,7 +104,10 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
 
   // Before the field is made, which takes the keyboard from its terminal only.
   useLayoutEffect(() => {
-    if (made && visible && focused && arrangement.take(pane)) made.view.focus();
+    if (!made || !visible || !focused || !arrangement.take(pane)) return;
+    live.giving = true;
+    made.view.focus();
+    live.giving = false;
   }, [made, visible, focused, turn]);
 
   // The field is there only while the pane is on screen: nothing typed into it

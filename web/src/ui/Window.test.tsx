@@ -330,3 +330,16 @@ it("shows a session's tabs when it has several, and places its panes", async () 
   expect([...document.querySelectorAll(".slot")].slice(0, 2)).toEqual(cards);
   expect(views.some((view) => view.disposed)).toBe(false);
 });
+
+it("counts a terminal's focus as use, and not one that the page gave it", async () => {
+  const { draw, workspace, views, events, stream } = fake(pane(1), pane(2));
+  const use = vi.spyOn(workspace, "use");
+  draw();
+  await vi.waitFor(() => expect(stream()).toBeDefined());
+  // The terminal says it has the keyboard when the page gives it.
+  views[0]!.focus = () => events[0]!.focus(true);
+  act(() => void rows()[0]!.click());
+  expect(use).not.toHaveBeenCalled();
+  act(() => events[0]!.focus(true));
+  expect(use).toHaveBeenCalledOnce();
+});

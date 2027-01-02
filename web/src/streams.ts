@@ -8,6 +8,10 @@ export class Streams {
   private readonly all = signal<ReadonlyMap<number, PaneStream>>(new Map());
   /** The panes on screen. */
   readonly visible = signal<ReadonlySet<number>>(new Set());
+  /** Whether this page is in use, and so may set sizes. */
+  may = () => true;
+  /** Called when another client's size comes to apply to a pane. */
+  foreign = () => {};
   /** Called when a password field lets its pane go. */
   released = () => {};
 
@@ -33,6 +37,8 @@ export class Streams {
   /** From when the pane's terminal is there, on screen. */
   open(stream: PaneStream): void {
     stream.released = () => this.released();
+    stream.may = () => this.may();
+    stream.foreign = () => this.foreign();
     this.all.value = new Map(this.all.peek()).set(stream.pane, stream);
     if (!this.client) stream.offline();
     this.place(stream.pane);
@@ -81,6 +87,11 @@ export class Streams {
     for (const stream of this.attached) stream.detach();
     this.attached.clear();
     this.told = 0;
+  }
+
+  /** The page came into use: every pane on screen takes its size here. */
+  claim(): void {
+    for (const stream of this.attached) stream.claim();
   }
 
   away(): void {
