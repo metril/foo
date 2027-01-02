@@ -10,6 +10,7 @@ import { peek, prefs, setPrefs, SIDES } from "../list.ts";
 import { Ages, paneView, panesOf, sessionView, type State, steady, tabView } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon, type IconName } from "./icons.tsx";
+import { useLeave } from "./leave.ts";
 import { type MenuItem, useMenu } from "./Menu.tsx";
 import { Rename } from "./Rename.tsx";
 
@@ -392,7 +393,15 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     if (row && nav.current?.contains(row)) setAt(row.dataset.key);
   };
 
+  const leave = useLeave(nav, () => {
+    // A dialog opened from the list gives the keyboard back to it.
+    if (ui.dialog.peek()) return;
+    setAt(undefined);
+    peek.value = false;
+  });
+
   const pointerdown = (event: PointerEvent) => {
+    leave.pressed();
     dragged.current = false;
     before.current = { current, at };
     // What the keyboard leaves is folded away only once the click is made.
@@ -506,14 +515,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       // Firefox leaves a row it gave the keyboard half in sight.
       row?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     },
-    onFocusOut: () =>
-      // Once the keyboard is where it is going, or back after a row moved.
-      queueMicrotask(() => {
-        // A dialog opened from the list gives the keyboard back to it.
-        if (!nav.current || nav.current.contains(document.activeElement) || ui.dialog.peek()) return;
-        setAt(undefined);
-        peek.value = false;
-      }),
+    onFocusOut: leave.onFocusOut,
   };
 
   // A row that went while the keyboard was elsewhere, as under a dialog, holds

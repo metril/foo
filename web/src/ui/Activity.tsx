@@ -8,6 +8,7 @@ import { matcher, textOf } from "../model/rank.ts";
 import { Ages, type State } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
+import { useLeave } from "./leave.ts";
 import { useViews, type View } from "./rows.tsx";
 
 const HEADINGS: Partial<Record<State, string>> = { needs: "Needs you", working: "Working", done: "Done" };
@@ -156,6 +157,11 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
     event.preventDefault();
   };
 
+  const leave = useLeave(root, () => {
+    setWithin(false);
+    if (panel && !document.activeElement?.closest("[data-eye]")) closeActivity(false);
+  });
+
   return (
     <div
       ref={root}
@@ -166,14 +172,9 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
       onKeyDown={keydown}
       onPointerEnter={() => setOver(true)}
       onPointerLeave={() => setOver(false)}
+      onPointerDown={leave.pressed}
       onFocusIn={() => setWithin(true)}
-      onFocusOut={() =>
-        queueMicrotask(() => {
-          if (!root.current || root.current.contains(document.activeElement)) return;
-          setWithin(false);
-          if (panel && !document.activeElement?.closest("[data-eye]")) closeActivity(false);
-        })
-      }
+      onFocusOut={leave.onFocusOut}
     >
       <div class="acts">
         {list.map(({ session, under }, i) => (
