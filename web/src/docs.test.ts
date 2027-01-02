@@ -62,3 +62,52 @@ it("lists every key of copy mode as term/copy.ts has it", () => {
   const listed = block("copy keys").split("\n").slice(2).flatMap((row) => [...row.split("|")[2]!.matchAll(/`([^`]+)`/g)].map(([, key]) => read(key!)));
   expect([...new Set(listed)].sort()).toEqual([...has].sort());
 });
+
+// What a case of `CopyMode.key` does, and the row that says so. The first that
+// fits: one body holds another's.
+const DOES: [string, string][] = [
+  ["this.select(false);\n        this.toEnd", "Copy to the line's end and leave"],
+  ["select(false)", "Start selecting"],
+  ["select(true)", "Select whole lines"],
+  ["this.prev(", "Move"],
+  ["this.next(", "Move"],
+  ["this.vertical(", "Move"],
+  ["this.word(", "Word forward, back, to its end"],
+  ["this.back(", "Word forward, back, to its end"],
+  ["this.wordEnd(", "Word forward, back, to its end"],
+  ["this.blankless(", "Start of the line, first letter, end"],
+  ["this.first(", "Start of the line, first letter, end"],
+  ["this.lastRow(", "Start of the line, first letter, end"],
+  ["this.onScreen(", "Top, middle, bottom of the screen"],
+  ["{ x: 0, y: 0 }", "Oldest line, newest line"],
+  ["buffer.active.length", "Oldest line, newest line"],
+  ["this.paragraph(", "Paragraph up, down"],
+  [", true)", "Half a page up, down"],
+  ["this.page(", "Page up, down"],
+  ["this.line(", "Scroll a line down, up"],
+  ["down: ", "Search down, up"],
+  ["this.again(", "Next match, the other way"],
+  ["this.otherEnd(", "Go to the selection's other end"],
+  ["copy(true", "Copy and leave"],
+  ["copy(false", "Copy and stay"],
+  ["this.drop()", "Drop the selection, else leave"],
+  ["this.leave()", "Leave"],
+];
+
+it("says of each key of copy mode what term/copy.ts does with it", () => {
+  const source = file("term/copy.ts").split("\n  key(event: Key")[1]!.split("\n  private toEnd")[0]!;
+  const does = new Map<string, string>();
+  // A run of cases, then what they do.
+  for (const [, cases, body] of source.matchAll(/((?:\s*case "[^"]*":)+)([\s\S]*?)(?=\n\s*case "|\n    \}\n)/g)) {
+    for (const [, key] of cases!.matchAll(/case "([^"]*)":/g)) {
+      const row = DOES.find(([part]) => body!.includes(part))?.[1] ?? body!;
+      // `w` and `W` share a body.
+      does.set(key!, row === "Word forward, back, to its end" && /^[A-Z]$/.test(key!) ? "The same, words ending only at blanks" : row);
+    }
+  }
+  const said = block("copy keys").split("\n").slice(2).flatMap((row) => {
+    const [, what, keys] = row.split("|");
+    return [...keys!.matchAll(/`([^`]+)`/g)].map(([, key]) => [read(key!), what!.trim()] as const);
+  });
+  for (const [key, what] of said) expect([key, what]).toEqual([key, does.get(key)]);
+});

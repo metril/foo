@@ -128,10 +128,9 @@ there, and closing the browser stops nothing.
   and a click opens a web link. `Ctrl+Shift+C` copies the selection (`⌘C` on a
   Mac).
 
-**The browser's own keys.** In a normal browser tab, `Ctrl+W`, `Ctrl+N` and
-`Ctrl+T` (`⌘` on a Mac) belong to the browser, and `Ctrl+W` closes the tab.
-A program in a pane gets them only in an installed window (the browser's
-"Install app"). The same holds for the `Ctrl+Shift` forms marked `*` below.
+**The browser's own keys.** A normal browser tab keeps `Ctrl+W`, `Ctrl+N` and
+`Ctrl+T` (on a Mac `⌘W`, `⌘N`, `⌘T`); the `W` one closes the tab. Off a Mac, a
+program in a pane gets them only in an installed window ("Install app").
 
 ### Shortcuts
 Keys marked `*` work only in an installed window.
@@ -186,8 +185,8 @@ Arrows after `Ctrl+B` repeat without the prefix for half a second.
 
 ### Copy mode
 `Ctrl+B [` reads back through a pane and copies, with the keys of tmux's
-`mode-keys vi` and some of its emacs ones. The keys are the same on a Mac. In a
-browser tab copy with `Return` or `y`: `Ctrl+W` closes the tab.
+`mode-keys vi` and some of its emacs ones, the same on a Mac. In a browser tab
+elsewhere, `Ctrl+W` closes the tab: copy with `Return` or `y`.
 
 <!-- copy keys -->
 | Does | Keys |
@@ -224,7 +223,7 @@ After the prefix:
 |---|---|
 | `Space`, `E`, `M-1` to `M-7` (layouts) | Not there. Drag a gap or resize; double-click a gap to even its sides. |
 | `C-o`, `M-o` (rotate panes) | Swap with `{` and `}`. |
-| `.` (move window) | Not there. Tabs keep their order. |
+| `.` (move window) | In the list, `Alt` and an arrow on the tab's row, or drag it. |
 | `'` (window by index) | `0` to `9`, or the picker (`w`). |
 | `f` (find window) | The picker (`w`). |
 | `q` (pane numbers) | Arrows, `o` or the picker. |
@@ -314,9 +313,9 @@ puts it back too.
 - The page keeps 10,000 lines of each pane.
 - A second split asked for before the first is answered divides the old pane.
 - Two unnamed shells in one folder look alike.
-- When a pane ends, the last key typed in it decides where the keyboard goes.
-  After `Return` or `Ctrl+D` it goes on to the neighbour; otherwise the
-  neighbour says "Return to type here".
+- A pane that ends within 2 seconds of `Return`, `Ctrl+C` or `Ctrl+D` (in a
+  full-screen program also `q`, `Q`, `Z`, `F10`, `Ctrl+X`, `Ctrl+Q`) passes the
+  keyboard on. Otherwise the neighbour says "Return to type here".
 
 ## Closing a pane
 Closing ends an idle shell, and its `&` jobs end with it. A pane running
