@@ -22,7 +22,7 @@ async function timed(page: Page, wanted: string, press: () => Promise<void>): Pr
       new Promise<number>((done) => {
         let from = 0;
         addEventListener("keydown", () => (from = performance.now()), { capture: true, once: true });
-        const rows = document.querySelector(".term .xterm-rows")!;
+        const rows = document.querySelector(".slot:not([hidden]) .term .xterm-rows")!;
         const observer = new MutationObserver(() => {
           if (!from || ![...rows.children].some((row) => row.textContent!.includes(wanted))) return;
           observer.disconnect();

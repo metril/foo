@@ -97,10 +97,10 @@ function Field({ prompt, pane, who, moves, anchor, label }: Props & { label: str
     // A `dialog` form: a submit that skips the handler goes nowhere.
     <form class="ask" method="dialog" ref={form} onSubmit={submit} onKeyDown={key}>
       <div class="who">
-        <label for="secret-password">Password for</label>
-        <input id="secret-username" name="username" autocomplete="username" aria-label="User name" value={who} readOnly tabIndex={-1} />
+        <label for={`secret-password-${pane.pane}`}>Password for</label>
+        <input id={`secret-username-${pane.pane}`} name="username" autocomplete="username" aria-label="User name" value={who} readOnly tabIndex={-1} />
       </div>
-      <input ref={input} id="secret-password" name="password" type="password" autocomplete="current-password" aria-label={label} />
+      <input ref={input} id={`secret-password-${pane.pane}`} name="password" type="password" autocomplete="current-password" aria-label={label} />
       {/* Return needs a button to press in a form with two fields. */}
       <button type="submit" hidden />
       {prompt.open.value === "unchecked" && <p class="warn">Foo can't check this prompt. What you enter goes to the program in front.</p>}

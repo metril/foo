@@ -30,8 +30,8 @@ function draw() {
 it("is a form a password manager knows, focused when it appears", () => {
   const { input } = draw();
   const user = document.querySelector<HTMLInputElement>("input[autocomplete=username]")!;
-  expect([user.value, user.readOnly, user.name, user.id]).toEqual(["ann@atlas", true, "username", "secret-username"]);
-  expect([input.autocomplete, input.name, input.id]).toEqual(["current-password", "password", "secret-password"]);
+  expect([user.value, user.readOnly, user.name, user.id]).toEqual(["ann@atlas", true, "username", "secret-username-1"]);
+  expect([input.autocomplete, input.name, input.id]).toEqual(["current-password", "password", "secret-password-1"]);
   expect(input.getAttribute("aria-label")).toBe("Password for ann@atlas");
   expect(user.form).toBe(input.form);
   expect(document.activeElement).toBe(input);

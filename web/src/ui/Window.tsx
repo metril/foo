@@ -1,17 +1,23 @@
-// The page once logged in: the sessions, and the shown one's pane.
-import { useLayoutEffect } from "preact/hooks";
+// The page once logged in: the sessions, and the shown ones' panes.
+import { useLayoutEffect, useMemo } from "preact/hooks";
 import type { Link } from "../link/link.ts";
-import { sessionName } from "../model/status.ts";
-import type { Sessions } from "../sessions.ts";
-import { PaneCard, type Terminals } from "./PaneCard.tsx";
+import { sessionView, steady } from "../model/status.ts";
+import type { Workspace } from "../workspace.ts";
+import type { Terminals } from "./PaneCard.tsx";
+import { Panes } from "./Panes.tsx";
 import { SessionList } from "./SessionList.tsx";
 
-export function Window({ link, sessions, terminals }: { link: Link; sessions: Sessions; terminals: Terminals }) {
-  const shown = sessions.shown.value;
-  const gone = sessions.gone.value;
-  const info = sessions.list.value.find((p) => p.pane === shown) ?? (gone?.pane === shown ? gone : undefined);
+export function Window({ link, workspace, terminals }: { link: Link; workspace: Workspace; terminals: Terminals }) {
+  const { arrangement, model, seen } = workspace;
+  const focused = arrangement.focused.value;
+  const active = arrangement.current();
+  const session = model.sessions.value.find((s) => s.session === active?.session);
   const host = link.host.value;
-  const title = info && host ? `${sessionName(info)} · ${host.name}` : "Foo";
+  const view = useMemo(
+    () => steady(() => session && sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), host?.user ?? "", focused)),
+    [session, host, focused],
+  ).value;
+  const title = view && host ? `${view.name} · ${host.name}` : "Foo";
 
   useLayoutEffect(() => {
     document.title = title;
@@ -27,7 +33,7 @@ export function Window({ link, sessions, terminals }: { link: Link; sessions: Se
         event.preventDefault();
         return event.stopPropagation();
       }
-      if (event.code === "KeyN") void sessions.create();
+      if (event.code === "KeyN") void workspace.create();
       // The way out of the terminal, which keeps Tab for itself.
       else if (event.code === "KeyS") (find(".row[aria-current]") ?? find(".host button"))?.focus();
       else return;
@@ -43,7 +49,7 @@ export function Window({ link, sessions, terminals }: { link: Link; sessions: Se
 
   return (
     <div class="window">
-      <SessionList link={link} sessions={sessions} />
+      <SessionList link={link} workspace={workspace} />
       <main>
         {link.outdated.value && (
           <p class="card error" role="alert">
@@ -51,7 +57,7 @@ export function Window({ link, sessions, terminals }: { link: Link; sessions: Se
             <code>foo server stop</code> and <code>foo server start</code>. The programs in your sessions keep running.
           </p>
         )}
-        {info && <PaneCard key={info.pane} info={info} host={host} sessions={sessions} terminals={terminals} />}
+        <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
     </div>
   );

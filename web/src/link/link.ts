@@ -93,7 +93,8 @@ export class Link {
   private stream?: FooClient;
   /** A link's code or a typed password, until the host has answered it. */
   private credential?: Credential;
-  private hostId = "";
+  /** The host that answers. */
+  hostId = "";
   /** The ID of the key last sent to it. */
   private keyId = "";
   /** The ID of the host that answered in place of the remembered one. */

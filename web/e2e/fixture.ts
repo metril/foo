@@ -1,10 +1,13 @@
 // Each test's own `foo`: its directories, a port the system chose, and its
 // server. The browser context is Playwright's, one for each test.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { type BrowserContext, expect, type Page, test as base, type WebSocket } from "@playwright/test";
+import { CreateSchema, HelloSchema } from "../src/gen/foo_pb.ts";
+import { FooClient } from "../src/wire/client.ts";
 
 const FOO = join(import.meta.dirname, "../../build/dist/foo");
 
@@ -80,6 +83,27 @@ export class Host {
   /** A session, starting the server for the first one. */
   async session(...args: string[]): Promise<number> {
     return (await this.json<{ pane: number }>("new", ...args)).pane;
+  }
+
+  /** A new pane where `target` says, by a client of its own: the CLI cannot split. */
+  async place(target: NonNullable<MessageInitShape<typeof CreateSchema>["target"]>): Promise<number> {
+    const child = spawn(FOO, ["connect"], { env: this.env, stdio: ["pipe", "pipe", "inherit"] });
+    const client = new FooClient((bytes) => child.stdin.write(bytes), {});
+    let greeted = false;
+    child.stdout.on("data", (bytes: Buffer) => {
+      // The server says nothing unasked before the greeting.
+      if (greeted) return client.receive(new Uint8Array(bytes));
+      greeted = true;
+      const hello = create(HelloSchema, { minVersion: 3, maxVersion: 3, clientId: "e2e" });
+      void client.request({ case: "hello", value: hello }).then(() => start());
+      client.receive(new Uint8Array(bytes.subarray("FOO1\n".length)));
+    });
+    let start = () => {};
+    await new Promise<void>((resolve) => (start = resolve));
+    const reply = await client.request({ case: "create", value: create(CreateSchema, { target }) });
+    child.kill();
+    if (reply.case !== "createReply") throw new Error(`not created: ${reply.case}`);
+    return reply.value.pane;
   }
 
   /** Ends `foo web` or the server at once, as a crash would. */
@@ -201,7 +225,7 @@ export class Term {
   /** The rows on screen, without trailing spaces. */
   rows(): Promise<string[]> {
     return this.page.evaluate(() =>
-      [...document.querySelectorAll(".term .xterm-rows > div")].map((row) => (row.textContent ?? "").replaceAll("\u00a0", " ").trimEnd()),
+      [...document.querySelectorAll(".slot:not([hidden]) .term .xterm-rows > div")].map((row) => (row.textContent ?? "").replaceAll("\u00a0", " ").trimEnd()),
     );
   }
 
@@ -212,7 +236,7 @@ export class Term {
   /** Rows as drawn: each run of text with its colours. */
   look(): Promise<string[]> {
     return this.page.evaluate(() =>
-      [...document.querySelectorAll(".term .xterm-rows > div")].map((row) =>
+      [...document.querySelectorAll(".slot:not([hidden]) .term .xterm-rows > div")].map((row) =>
         [...row.children]
           .map((span) => {
             const { color, backgroundColor, fontWeight } = getComputedStyle(span);
@@ -239,8 +263,8 @@ export class Term {
 
   /** The screen is there and the terminal has the keyboard. */
   async ready(): Promise<void> {
-    await expect(this.page.locator(".term.live")).toBeVisible();
-    await expect(this.page.locator(".term textarea")).toBeFocused();
+    await expect(this.page.locator(".slot:not([hidden]) .term.live")).toBeVisible();
+    await expect(this.page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
   }
 
   async reload(): Promise<void> {

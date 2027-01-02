@@ -1,17 +1,17 @@
 // Which screen the page shows.
 import { useRef } from "preact/hooks";
 import type { Link } from "../link/link.ts";
-import type { Sessions } from "../sessions.ts";
+import type { Workspace } from "../workspace.ts";
 import { Login } from "./Login.tsx";
 import type { Terminals } from "./PaneCard.tsx";
 import { Window } from "./Window.tsx";
 
-export function App({ link, sessions, terminals }: { link: Link; sessions: Sessions; terminals: Terminals }) {
+export function App({ link, workspace, terminals }: { link: Link; workspace: Workspace; terminals: Terminals }) {
   // Once logged in, a lost connection leaves the window where it is.
   const seen = useRef(false);
   const state = link.state.value;
   if (state !== "connecting" && state !== "offline") seen.current = state === "online";
-  if (seen.current) return <Window link={link} sessions={sessions} terminals={terminals} />;
+  if (seen.current) return <Window link={link} workspace={workspace} terminals={terminals} />;
   switch (state) {
     case "login":
     case "other-host":

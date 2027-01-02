@@ -1,21 +1,21 @@
 // The host's block and a row for each of its sessions.
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { PaneInfo } from "../gen/foo_pb.ts";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { Session } from "../gen/foo_pb.ts";
 import type { Link } from "../link/link.ts";
-import { programIcon } from "../model/programs.ts";
-import { folder, sessionName } from "../model/status.ts";
-import type { Sessions } from "../sessions.ts";
+import { panesOf, sessionView, steady } from "../model/status.ts";
+import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
 import { useMenu } from "./Menu.tsx";
 
 interface EndProps {
   name: string;
+  several: boolean;
   /** Returns what takes the focus, the row that had it being about to go. */
   end(): HTMLElement | undefined;
   cancel(): void;
 }
 
-function EndDialog({ name, end, cancel }: EndProps) {
+function EndDialog({ name, several, end, cancel }: EndProps) {
   const next = useRef<HTMLElement | undefined>(undefined);
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -30,7 +30,7 @@ function EndDialog({ name, end, cancel }: EndProps) {
   }, []);
   return (
     <dialog class="card" ref={ref} onClose={cancel} aria-labelledby="end-question">
-      <p id="end-question">End {name}? The program in it will be closed.</p>
+      <p id="end-question">End {name}? The {several ? "programs" : "program"} in it will be closed.</p>
       <div class="actions">
         <button class="primary" onClick={() => (next.current = end())}>End</button>
         <button onClick={cancel} autofocus>Cancel</button>
@@ -39,11 +39,13 @@ function EndDialog({ name, end, cancel }: EndProps) {
   );
 }
 
-export function SessionList({ link, sessions }: { link: Link; sessions: Sessions }) {
+export function SessionList({ link, workspace }: { link: Link; workspace: Workspace }) {
+  const { arrangement, model } = workspace;
   const { opener, menu } = useMenu();
-  const [ending, setEnding] = useState<PaneInfo>();
+  const [ending, setEnding] = useState<{ session: Session; name: string }>();
   const host = link.host.value;
   const lost = link.state.value !== "online";
+  const current = arrangement.current()?.session;
   return (
     <nav class={lost || !link.serverUp.value ? "sidebar lost" : "sidebar"} aria-label="Sessions">
       <div class="host" {...opener(() => [{ label: "Log out", run: () => link.logout() }])}>
@@ -58,35 +60,32 @@ export function SessionList({ link, sessions }: { link: Link; sessions: Sessions
             <p>{lost ? "Reconnecting…" : "Foo server"}</p>
           )}
         </div>
-        <button class="icon" aria-label="New session" title="New session (⇧⌥N)" disabled={lost} onClick={() => void sessions.create()}>
+        <button class="icon" aria-label="New session" title="New session (⇧⌥N)" disabled={lost} onClick={() => void workspace.create()}>
           <Icon name="plus" />
         </button>
       </div>
       <ul>
-        {sessions.list.value.map((pane) => (
-          <li key={pane.pane}>
-            <button
-              class={pane.asksSecret ? "row waiting" : "row"}
-              aria-current={pane.pane === sessions.shown.value ? "true" : undefined}
-              onClick={() => sessions.show(pane.pane)}
-              {...opener(() => [{ label: "End session", run: () => setEnding(pane) }])}
-            >
-              <Icon name={programIcon(pane.name, pane.title)} />
-              <span class="name">{sessionName(pane)}</span>
-              <span class="folder">{folder(pane.cwd, host?.user ?? "")}</span>
-              {pane.asksSecret && <span class="state">needs you</span>}
-            </button>
-          </li>
+        {model.sessions.value.map((session) => (
+          <Row
+            key={session.session}
+            session={session}
+            current={session.session === current}
+            workspace={workspace}
+            user={host?.user ?? ""}
+            opener={opener}
+            end={(name) => setEnding({ session, name })}
+          />
         ))}
       </ul>
       {menu}
       {ending && (
         <EndDialog
-          name={sessionName(ending)}
+          name={ending.name}
+          several={ending.session.tabs.flatMap((tab) => panesOf(tab.root)).length > 1}
           end={() => {
             const rows = [...document.querySelectorAll<HTMLElement>(".row")];
-            const at = sessions.list.value.findIndex((p) => p.pane === ending.pane);
-            void sessions.end(ending.pane);
+            const at = rows.findIndex((row) => row.dataset.session === String(ending.session.session));
+            void workspace.end(ending.session.session);
             setEnding(undefined);
             return rows[at + 1] ?? rows[at - 1];
           }}
@@ -94,5 +93,39 @@ export function SessionList({ link, sessions }: { link: Link; sessions: Sessions
         />
       )}
     </nav>
+  );
+}
+
+function Row({ session, current, workspace, user, opener, end }: {
+  session: Session;
+  current: boolean;
+  workspace: Workspace;
+  user: string;
+  opener: ReturnType<typeof useMenu>["opener"];
+  end(name: string): void;
+}) {
+  const { arrangement, model, seen } = workspace;
+  const focused = arrangement.focused.value;
+  const view = useMemo(
+    () => steady(() => sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), user, focused)),
+    [session, user, focused],
+  ).value;
+  if (!view) return null;
+  const waiting = view.state === "needs";
+  return (
+    <li>
+      <button
+        class={waiting ? "row waiting" : "row"}
+        data-session={session.session}
+        aria-current={current ? "true" : undefined}
+        onClick={() => arrangement.show({ session: session.session })}
+        {...opener(() => [{ label: "End session", run: () => end(view.name) }])}
+      >
+        <Icon name={view.icon} />
+        <span class="name">{view.name}</span>
+        <span class="folder">{view.folder}</span>
+        {waiting && <span class="state">needs you</span>}
+      </button>
+    </li>
   );
 }

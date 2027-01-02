@@ -86,6 +86,10 @@ export class Seen {
     });
   }
 
+  /**
+   * The pane's signal may be dropped with the pane: a `computed` over this must
+   * be kept subscribed, or made afresh.
+   */
   at(pane: number): Look | undefined {
     return this.each.get(pane).value;
   }

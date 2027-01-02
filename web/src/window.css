@@ -140,10 +140,65 @@ button.row:focus-visible {
 
 .window main {
   display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
   padding: 8px 8px 8px 0;
+}
+
+/* The tabs of each session shown, over its half. */
+.bars {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  gap: 2px;
+}
+
+.tabs button {
+  flex: none;
+  max-width: 220px;
+  overflow: hidden;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: none;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tabs button[aria-current] {
+  background: var(--current);
+}
+
+.tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* The panes are placed by fractions; each keeps half the gap around itself. */
+.panes {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: -4px;
+}
+
+.slot {
+  position: absolute;
+  display: flex;
+  padding: 4px;
+}
+
+.slot[hidden] {
+  display: none;
 }
 
 .pane {
@@ -152,8 +207,13 @@ button.row:focus-visible {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--host);
+  border: 1px solid var(--border);
   border-radius: 12px;
+  background: var(--card);
+}
+
+.pane.focused {
+  border-color: var(--host);
   background: var(--term);
 }
 

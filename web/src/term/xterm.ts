@@ -24,8 +24,9 @@ export function openLink(event: MouseEvent, uri: string): void {
 
 export const createView: CreateView = (el, on) => {
   const light = matchMedia("(prefers-color-scheme: light)");
+  let ground = "--term";
   const colors = () => ({
-    theme: { background: css("--term"), foreground: css("--term-text"), cursor: css("--term-text"), selectionBackground: css("--term-select") },
+    theme: { background: css(ground), foreground: css("--term-text"), cursor: css("--term-text"), selectionBackground: css("--term-select") },
     // The palette is made for a dark ground.
     minimumContrastRatio: light.matches ? 4.5 : 1,
   });
@@ -126,6 +127,12 @@ export const createView: CreateView = (el, on) => {
     },
     reset,
     focus: () => term.focus(),
+    ground: (focused) => {
+      const next = focused ? "--term" : "--card";
+      if (next === ground) return;
+      ground = next;
+      recolor();
+    },
     hasKeyboard,
     focusReport: () => {
       const here = document.hasFocus() && hasKeyboard();

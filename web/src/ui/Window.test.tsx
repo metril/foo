@@ -6,56 +6,64 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Attached_Mode, type PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
 import type { FooClient } from "../wire/client.ts";
-import type { PaneStream } from "../pane.ts";
-import { Sessions } from "../sessions.ts";
 import type { ViewEvents } from "../term/view.ts";
 import { connection, FakeView } from "../testing.ts";
+import { Workspace } from "../workspace.ts";
 import { App } from "./App.tsx";
 
 const HOSTILE = '<img src=x onerror="alert(1)">';
 const pane = (id: number, more: Partial<PaneInfo> = {}) =>
   ({ pane: id, name: "shell", title: "", cwd: "/home/ann/api", asksSecret: false, ...more }) as PaneInfo;
 
+/** The page on a real workspace, whose server is the test. */
 function fake(...panes: PaneInfo[]) {
+  const workspace = new Workspace();
+  const server = connection(workspace.events);
   const link = {
+    client: signal<FooClient | undefined>(server.client),
     state: signal<LinkState>("online"),
     serverUp: signal(true),
     host: signal({ name: "atlas", user: "ann" }),
     error: signal(""),
+    typing: signal(false),
     outdated: signal(false),
+    hostId: "h",
+    startServer: vi.fn(),
     logout: vi.fn(),
   };
-  const sessions = {
-    list: signal(panes),
-    shown: signal(panes[0]?.pane ?? 0),
-    gone: signal<PaneInfo | undefined>(undefined),
-    keyboard: true,
-    show: vi.fn(),
-    create: vi.fn(),
-    end: vi.fn(),
-    open: vi.fn(),
-    close: vi.fn(),
-  };
+  stops.push(workspace.follow(link));
+  const listed = (to: typeof server, ...panes: PaneInfo[]) =>
+    act(() => to.say({ case: "listReply", value: { panes } }, to.all("list")[0]!.id));
+  listed(server, ...panes);
+  const event = (pane: number, kind: object) => act(() => server.say({ case: "event", value: { pane, kind: kind as never } }));
   const views: FakeView[] = [];
   const events: ViewEvents[] = [];
   const terminals = {
     createView: (_: HTMLElement, on: ViewEvents) => (events.push(on), views.push(new FakeView()), views.at(-1)!),
     loadFont: () => Promise.resolve(),
   };
-  const draw = () =>
-    act(() => render(<App link={link as unknown as Link} sessions={sessions as unknown as Sessions} terminals={terminals} />, document.body));
-  return { link, sessions, views, events, draw };
+  const draw = () => act(() => render(<App link={link as unknown as Link} workspace={workspace} terminals={terminals} />, document.body));
+  const stream = () => workspace.streams.of(workspace.arrangement.focused.value)!;
+  return { link, workspace, server, listed, event, views, events, draw, stream };
 }
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>(".row")];
+/** The pane on screen that has the focus. */
+const focused = () => $(".pane.focused");
+const password = () => $<HTMLInputElement>(".slot:not([hidden]) input[type=password]");
 const key = (target: Element, init: KeyboardEventInit) =>
   act(() => void target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })));
 
+let stops: (() => void)[] = [];
 beforeEach(() => {
+  localStorage.clear();
   // happy-dom draws no dialogs.
   HTMLDialogElement.prototype.showModal ??= function () {};
 });
-afterEach(() => act(() => render(null, document.body)));
+afterEach(() => {
+  act(() => render(null, document.body));
+  stops.splice(0).forEach((stop) => stop());
+});
 
 it("says how to mend a server too far from the page in version", () => {
   const { link, draw } = fake();
@@ -72,20 +80,20 @@ it("titles are shown as text", () => {
   draw();
   expect($("img")).toBeNull();
   expect($(".row .name").textContent).toBe(HOSTILE);
-  expect($(".pane h2").textContent).toBe(HOSTILE);
+  expect(focused().querySelector("h2")!.textContent).toBe(HOSTILE);
   expect($(".row .folder").textContent).toBe(HOSTILE);
   expect(document.title).toBe(`${HOSTILE} · atlas`);
 });
 
 it("shows a row for each session, and the shown one's pane", () => {
-  const { draw, sessions } = fake(pane(1, { title: "ann@atlas: ~/api" }), pane(2, { name: "htop", asksSecret: true }));
+  const { draw, workspace } = fake(pane(1, { title: "ann@atlas: ~/api" }), pane(2, { name: "htop", asksSecret: true }));
   draw();
   expect(rows().map((r) => r.textContent)).toEqual(["shell~/api", "htop~/apineeds you"]);
   expect(rows().map((r) => r.querySelector("svg")!.getAttribute("data-icon"))).toEqual(["shell", "monitor"]);
   expect(rows().map((r) => r.getAttribute("aria-current"))).toEqual(["true", null]);
   expect($(".pane header").textContent).toBe("atlasshell~/api");
   act(() => rows()[1]!.click());
-  expect(sessions.show).toHaveBeenCalledWith(2);
+  expect(workspace.arrangement.focused.value).toBe(2);
 });
 
 it("keeps the window, and the terminal, while reconnecting", async () => {
@@ -102,16 +110,17 @@ it("keeps the window, and the terminal, while reconnecting", async () => {
 });
 
 it("creates a session with the keyboard shortcut, and gets back to the list", () => {
-  const { draw, sessions } = fake(pane(1));
+  const { draw, workspace } = fake(pane(1));
+  const create = vi.spyOn(workspace, "create");
   draw();
   key(document.body, { code: "KeyN", altKey: true, shiftKey: true });
-  expect(sessions.create).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledOnce();
   key(document.body, { code: "KeyS", altKey: true, shiftKey: true });
   expect(document.activeElement).toBe(rows()[0]);
 });
 
 it("ends a session from the row's menu, asking first", () => {
-  const { draw, sessions } = fake(pane(1, { name: "build" }));
+  const { draw, server } = fake(pane(1, { name: "build" }));
   draw();
   rows()[0]!.focus();
   key(rows()[0]!, { key: "F10", shiftKey: true });
@@ -124,9 +133,9 @@ it("ends a session from the row's menu, asking first", () => {
   act(() => void rows()[0]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
   act(() => $<HTMLButtonElement>('[role="menuitem"]').click());
   expect($("dialog p").textContent).toBe("End build? The program in it will be closed.");
-  expect(sessions.end).not.toHaveBeenCalled();
+  expect(server.all("kill")).toEqual([]);
   act(() => $<HTMLButtonElement>("dialog .primary").click());
-  expect(sessions.end).toHaveBeenCalledWith(1);
+  expect(server.all("kill")).toMatchObject([{ pane: 1 }]);
   expect($("dialog")).toBeNull();
 });
 
@@ -142,15 +151,16 @@ it("keeps a menu inside the window", () => {
 });
 
 it("takes a held shortcut once", () => {
-  const { draw, sessions } = fake(pane(1));
+  const { draw, workspace } = fake(pane(1));
+  const create = vi.spyOn(workspace, "create");
   draw();
   key(document.body, { code: "KeyN", altKey: true, shiftKey: true });
   key(document.body, { code: "KeyN", altKey: true, shiftKey: true, repeat: true });
-  expect(sessions.create).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledOnce();
 });
 
 it("puts the focus on a neighbouring row after ending a session", () => {
-  const { draw, sessions } = fake(pane(1), pane(2), pane(3));
+  const { draw, event } = fake(pane(1), pane(2), pane(3));
   draw();
   const end = (row: number) => {
     rows()[row]!.focus();
@@ -160,7 +170,7 @@ it("puts the focus on a neighbouring row after ending a session", () => {
   };
   end(1);
   expect(document.activeElement).toBe(rows()[2]);
-  act(() => void (sessions.list.value = [pane(1), pane(3)]));
+  event(2, { case: "exited", value: 0 });
   expect(document.activeElement).toBe(rows()[1]);
   end(1);
   expect(document.activeElement).toBe(rows()[0]);
@@ -176,36 +186,41 @@ it("has Log out in the host block's menu", () => {
 });
 
 it("opens the password field with ⇧⌥P, and when the shown session asks", async () => {
-  const { draw, sessions } = fake(pane(1, { canCheckSecret: true }));
+  const { draw, stream, event } = fake(pane(1, { canCheckSecret: true }));
   draw();
-  await vi.waitFor(() => expect(sessions.open).toHaveBeenCalled());
-  const stream = sessions.open.mock.calls[0]![0] as PaneStream;
-  act(() => void (stream.state.value = "live"));
-  act(() => void (sessions.list.value = [pane(1, { canCheckSecret: true, asksSecret: true })]));
+  await vi.waitFor(() => expect(stream()).toBeDefined());
+  act(() => void (stream().state.value = "live"));
+  event(1, { case: "asksSecret", value: true });
   expect($(".ask .who input")).toHaveProperty("value", "ann@atlas");
-  key($("#secret-password"), { key: "Escape" });
+  key(password(), { key: "Escape" });
   expect($(".ask")).toBeNull();
-  act(() => void (sessions.list.value = [pane(1, { canCheckSecret: true })]));
+  event(1, { case: "asksSecret", value: false });
   key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
   expect($(".ask").textContent).toContain("Foo can't check this prompt.");
 });
 
 it("keeps an ended session's pane while its field holds typing", async () => {
-  const { draw, sessions } = fake(pane(1), pane(2));
+  const { draw, stream, event, views } = fake(pane(1, { name: "done", canCheckSecret: true }), pane(2));
   draw();
-  act(() => {
-    sessions.gone.value = pane(1, { name: "done" });
-    sessions.list.value = [pane(2)];
-  });
-  expect($(".pane h2").textContent).toBe("done");
+  await vi.waitFor(() => expect(stream()).toBeDefined());
+  act(() => void (stream().state.value = "live"));
+  event(1, { case: "asksSecret", value: true });
+  password().value = "half";
+  event(1, { case: "exited", value: 0 });
+  expect(focused().querySelector("h2")!.textContent).toBe("done");
+  expect($(".ask [role=status]").textContent).toBe("The session ended. Nothing was sent.");
+  expect([views.length, rows().length]).toEqual([1, 1]);
+  key(password(), { key: "Escape" });
+  await vi.waitFor(() => expect(focused().querySelector("h2")!.textContent).toBe("shell"));
+  expect(views[0]!.disposed).toBe(true);
 });
 
 /** The shown session, on screen, with its stream and what its terminal says. */
 async function onScreen() {
   const all = fake(pane(1, { canCheckSecret: true }));
   all.draw();
-  await vi.waitFor(() => expect(all.sessions.open).toHaveBeenCalled());
-  const stream = all.sessions.open.mock.calls[0]![0] as PaneStream;
+  await vi.waitFor(() => expect(all.stream()).toBeDefined());
+  const stream = all.stream();
   act(() => void (stream.state.value = "live"));
   const chord = () => key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
   return { ...all, stream, chord };
@@ -217,7 +232,7 @@ it("tells the program of no return to a terminal it never heard was left", async
   const [out, back] = [new Uint8Array([1]), new Uint8Array([2])];
   chord();
   events[0]!.focus(false, out);
-  key($("#secret-password"), { key: "Escape" });
+  key(password(), { key: "Escape" });
   events[0]!.focus(true, back);
   events[0]!.focus(false, out);
   events[0]!.focus(true, back);
@@ -267,47 +282,51 @@ it("leaves ⇧⌥P alone while a menu or a dialog is open", async () => {
 });
 
 it("leaves the keyboard alone for a session shown without it", async () => {
-  const { draw, sessions, views } = fake(pane(1));
-  sessions.keyboard = false;
+  const { draw, workspace, views, stream } = fake(pane(1), pane(2));
+  workspace.arrangement.show({ session: 2 }, false);
   draw();
-  await vi.waitFor(() => expect(sessions.open).toHaveBeenCalled());
+  await vi.waitFor(() => expect(stream()).toBeDefined());
   expect(views[0]!.log).not.toContain("focus");
 });
 
 it("keeps a typed-into field when a new connection no longer lists its session", async () => {
-  const sessions = new Sessions();
-  const first = connection(sessions.events);
-  const link = {
-    client: signal<FooClient | undefined>(first.client),
-    state: signal<LinkState>("online"),
-    serverUp: signal(true),
-    host: signal({ name: "atlas", user: "ann" }),
-    error: signal(""),
-    typing: signal(false),
-    outdated: signal(false),
-    startServer: vi.fn(),
-    logout: vi.fn(),
-  };
-  const stop = sessions.follow(link);
-  const views: FakeView[] = [];
-  const terminals = { createView: () => (views.push(new FakeView()), views.at(-1)!), loadFont: () => Promise.resolve() };
-  act(() => render(<App link={link as unknown as Link} sessions={sessions} terminals={terminals} />, document.body));
-  const listed = (server: typeof first, ...panes: PaneInfo[]) =>
-    act(() => server.say({ case: "listReply", value: { panes } }, server.all("list")[0]!.id));
   const more = { session: 0, tab: 0, canCheckSecret: true };
-  listed(first, pane(1, { ...more, asksSecret: true }), pane(2, more));
+  const { draw, link, workspace, server: first, listed, views } = fake(pane(1, { ...more, asksSecret: true }), pane(2, more));
+  draw();
   await vi.waitFor(() => expect(first.all("attach")).toHaveLength(1));
   first.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.SCREEN_TEXT, cols: 80, rows: 24 } }, first.all("attach")[0]!.id);
   first.snapshot(1, "");
-  await vi.waitFor(() => expect($("#secret-password")).not.toBeNull());
-  $<HTMLInputElement>("#secret-password").value = "half";
+  await vi.waitFor(() => expect(password()).not.toBeNull());
+  password().value = "half";
   act(() => first.say({ case: "event", value: { pane: 1, kind: { case: "asksSecret", value: false } } }));
 
   act(() => void (link.client.value = undefined));
-  const next = connection(sessions.events);
+  const next = connection(workspace.events);
   act(() => void (link.client.value = next.client));
   listed(next, pane(2, more));
-  expect([sessions.shown.value, sessions.gone.value?.pane, views.length]).toEqual([1, 1, 1]);
+  expect([workspace.arrangement.focused.value, workspace.model.panes.value.has(1), views.length]).toEqual([1, false, 1]);
   expect($(".ask [role=status]").textContent).toBe("The program stopped asking. Nothing was sent.");
-  stop();
+});
+
+it("shows a session's tabs when it has several, and places its panes", async () => {
+  const workspaceOf = fake();
+  const { draw, workspace, server, views } = workspaceOf;
+  server.client.version = 3;
+  const leaf = (id: number) => ({ weight: 1, kind: { case: "pane" as const, value: id } });
+  const split = { weight: 1, kind: { case: "split" as const, value: { split: 9, children: [leaf(1), leaf(2)] } } };
+  const tabs = [{ tab: 1, root: split }, { tab: 3, name: "logs", root: leaf(3) }];
+  act(() => void workspace.events.list!({ panes: [pane(1), pane(2), pane(3)], sessions: [{ session: 1, name: "", tabs }], nowMs: 0n } as never));
+  draw();
+  await vi.waitFor(() => expect(views).toHaveLength(2));
+  const slots = () => [...document.querySelectorAll<HTMLElement>(".slot:not([hidden])")].map((s) => [s.style.left, s.style.width]);
+  expect(slots()).toEqual([["0%", "50%"], ["50%", "50%"]]);
+  const names = () => [...document.querySelectorAll<HTMLButtonElement>(".tabs button")];
+  expect(names().map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([["shell", "true"], ["logs", null]]);
+  const cards = [...document.querySelectorAll(".slot")];
+  act(() => names()[1]!.click());
+  await vi.waitFor(() => expect(views).toHaveLength(3));
+  expect(slots()).toEqual([["0%", "100%"]]);
+  // The others stay as they were, hidden.
+  expect([...document.querySelectorAll(".slot")].slice(0, 2)).toEqual(cards);
+  expect(views.some((view) => view.disposed)).toBe(false);
 });

@@ -64,7 +64,7 @@ test("getpass: the field takes the keyboard, and the program gets what was typed
   await answer(page, secret);
   await term.shows(`got ${digest(secret)}`);
   await expect(form(page)).toHaveCount(0);
-  await expect(page.locator(".term textarea")).toBeFocused();
+  await expect(page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
   expect(await term.text()).not.toContain(secret);
 });
 
@@ -82,7 +82,7 @@ for (const sudo of ["sudo", "sudo-rs"]) {
     await term.enter(`clear; ${sudo} -k; ${sudo} id -u`);
     await answer(page, "not the password");
     // The next prompt has its field without being asked for.
-    await expect(page.locator(".term")).toContainText(/try again|incorrect|Authentication failed/i);
+    await expect(page.locator(".slot:not([hidden]) .term")).toContainText(/try again|incorrect|Authentication failed/i);
     await expect(field(page)).toHaveValue("");
     await answer(page, PASSWORD);
     await term.shows(/^0$/m);
@@ -144,7 +144,7 @@ test("a field filled when its prompt ends is emptied, and Return sends nothing",
   await expect(field(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(form(page)).toHaveCount(0);
-  await expect(page.locator(".term textarea")).toBeFocused();
+  await expect(page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
   await nowhere(host, term, "canaryfilled");
 });
 
@@ -212,7 +212,7 @@ for (const close of ["Enter", "Escape"]) {
     await expect(field(page)).toBeFocused();
     await page.keyboard.press(close);
     await expect(form(page)).toHaveCount(0);
-    await expect(page.locator(".term textarea")).toBeFocused();
+    await expect(page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
     await term.enter("echo back$((1+1))");
     await term.shows(/^back2$/m);
   });
@@ -314,6 +314,6 @@ test("Ctrl-C closes the field and reaches the program", async ({ page, host, fau
   await page.keyboard.press("Control+c");
   await expect(form(page)).toHaveCount(0);
   await term.shows("KeyboardInterrupt");
-  await expect(page.locator(".term textarea")).toBeFocused();
+  await expect(page.locator(".slot:not([hidden]) .term textarea")).toBeFocused();
   await nowhere(host, term, "canaryinterrupted");
 });

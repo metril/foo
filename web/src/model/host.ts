@@ -47,7 +47,11 @@ export class HostModel {
   private ahead = Date.now() - performance.now();
   constructor(private readonly hostId: () => string) {}
 
-  /** One pane, there or not yet. `panes` is for listing them. */
+  /**
+   * One pane, there or not yet. `panes` is for listing them. A List may drop the
+   * signal of a gone pane that nothing is subscribed to, so a `computed` over it
+   * must be kept subscribed, or made afresh: else it can stay stale for good.
+   */
   pane(id: number): ReadonlySignal<PaneInfo | undefined> {
     return this.each.get(id);
   }

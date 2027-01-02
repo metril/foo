@@ -17,7 +17,7 @@ async function counted(term: Term, last: number): Promise<void> {
 /** The column each of `chars` is drawn at, on the row that has them all. */
 function columns(page: Page, chars: string[]): Promise<number[]> {
   return page.evaluate((chars) => {
-    const rows = [...document.querySelectorAll(".term .xterm-rows > div")];
+    const rows = [...document.querySelectorAll(".slot:not([hidden]) .term .xterm-rows > div")];
     const text = (row: Element) => row.textContent!.replaceAll("\u00a0", " ");
     const ruler = rows.find((row) => text(row).startsWith("0123456789"))!;
     const left = (row: Element, char: string) => {
@@ -51,8 +51,8 @@ test("WebGL draws where the browser has it", async ({ page, host, faults, browse
   await new Term(page).ready();
   const has = await page.evaluate(() => !!document.createElement("canvas").getContext("webgl2"));
   test.skip(!has, `headless ${browserName} has no WebGL 2`);
-  await expect(page.locator(".term .xterm-screen canvas").first()).toBeAttached();
-  await expect(page.locator(".term .xterm-rows")).toHaveCount(0);
+  await expect(page.locator(".slot:not([hidden]) .term .xterm-screen canvas").first()).toBeAttached();
+  await expect(page.locator(".slot:not([hidden]) .term .xterm-rows")).toHaveCount(0);
 });
 
 for (const [program, start, ready, quit] of [
@@ -93,7 +93,7 @@ test("colours and newer emoji are the same after a reload", async ({ page, host,
 
 /** For each row of the screen with a red cell, the column of the first. */
 async function redColumns(page: Page, rows: number, cols: number): Promise<number[]> {
-  const png = (await page.locator(".term .xterm-screen").screenshot()).toString("base64");
+  const png = (await page.locator(".slot:not([hidden]) .term .xterm-screen").screenshot()).toString("base64");
   return page.evaluate(
     async ([png, rows, cols]) => {
       const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
@@ -156,7 +156,7 @@ test("several lines are pasted as they are", async ({ page, host, faults }) => {
   });
   await page.keyboard.press("ControlOrMeta+c");
   await page.evaluate(() => document.getElementById("from")!.remove());
-  await page.locator(".term .xterm-screen").click();
+  await page.locator(".slot:not([hidden]) .term .xterm-screen").click();
   await term.enter("clear; echo ready; cat > pasted; echo got$((1+1))");
   // By then the shell has given the terminal to `cat`, brackets and all.
   await term.shows(/^ready$/m);
@@ -178,7 +178,7 @@ async function copy(page: Page, text: string): Promise<void> {
   }, text);
   await page.keyboard.press("ControlOrMeta+c");
   await page.evaluate(() => document.getElementById("from")!.remove());
-  await page.locator(".term .xterm-screen").click();
+  await page.locator(".slot:not([hidden]) .term .xterm-screen").click();
 }
 
 for (const name of ["bash", "zsh"]) {
@@ -263,7 +263,7 @@ test("only the page in use reports the focus", async ({ page, context, host, fau
   await term.shows(/^ready$/m);
   const reports = async (on: Term) => ((await on.rows()).join("").match(/\^\[\[[IO]/g) ?? []).map((r) => r.at(-1)).join("");
   const list = (on: Page) => on.keyboard.press("Shift+Alt+S");
-  const back = (on: Page) => on.locator(".term .xterm-screen").click();
+  const back = (on: Page) => on.locator(".slot:not([hidden]) .term .xterm-screen").click();
 
   await list(page);
   await back(page);

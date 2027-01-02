@@ -14,6 +14,8 @@ export class PaneStream {
   readonly field = signal(false);
   /** The password field keeps the keyboard: the pane stays on screen. */
   holding = false;
+  /** Whether a layout change has to leave the pane where it is. */
+  keeps = () => this.holding;
   /** Called when the password field closes. */
   released?: () => void;
 
@@ -43,6 +45,7 @@ export class PaneStream {
   private current = false;
   /** Where that ends, while a replay is under way. */
   private replayEnd?: bigint;
+  private first = false;
   private frame = 0;
   private disposed = false;
   /** Keeps what is handed to the view in order. */
@@ -79,9 +82,13 @@ export class PaneStream {
     return this.client.request({ case: "sendSecret", value: create(SendSecretSchema, { pane: this.pane, value }) });
   }
 
-  /** Asks for the pane, from where the view is once it has processed what it holds. */
-  attach(client: FooClient): void {
+  /**
+   * Asks for the pane, from where the view is once it has processed what it
+   * holds; `first` if it goes before the others.
+   */
+  attach(client: FooClient, first = false): void {
     this.stop();
+    this.first = first;
     const ask = this.asked;
     this.state.value = "attaching";
     this.then(async () => {
@@ -95,7 +102,22 @@ export class PaneStream {
       client.request({ case: "attach", value }).catch((error: unknown) => {
         if (error instanceof FooError && error.code === "no_such_pane") this.ended();
       });
+      if (this.first) this.tellServer();
     });
+  }
+
+  /**
+   * The pane is the focused one of several, which the server serves first.
+   * Not said while another's size applies, as saying so would take that over.
+   */
+  prefer(): void {
+    // Not asked for yet: it is said with the attachment.
+    if (!this.client) this.first = true;
+    else if (this.active) this.tellServer();
+  }
+
+  private tellServer(): void {
+    this.client?.request({ case: "focus", value: create(FocusSchema, { pane: this.pane }) }).catch(() => {});
   }
 
   detach(): void {
@@ -230,7 +252,7 @@ export class PaneStream {
     if (!this.client) return;
     if (!this.active) {
       this.active = true;
-      this.client.request({ case: "focus", value: create(FocusSchema, { pane: this.pane }) }).catch(() => {});
+      this.tellServer();
     }
     this.fit();
   }
@@ -244,8 +266,10 @@ export class PaneStream {
   fit(): void {
     this.frame ||= requestAnimationFrame(() => {
       this.frame = 0;
+      // Detached, as a hidden one is, it is not measured.
+      if (!this.client) return;
       const size = this.view.size();
-      if (!this.client || (size.cols === this.sent?.cols && size.rows === this.sent.rows)) return;
+      if ((size.cols === this.sent?.cols && size.rows === this.sent.rows)) return;
       this.tell(size);
       this.client.request({ case: "resize", value: create(ResizeSchema, { pane: this.pane, ...size }) }).catch(() => {});
     });

@@ -17,6 +17,8 @@ export interface TerminalView {
   restore(bytes: Uint8Array): Promise<void>;
   reset(): void;
   focus(): void;
+  /** The ground of the focused pane, or of the others. */
+  ground?(focused: boolean): void;
   /** Whether the keyboard is in the terminal. */
   hasKeyboard(): boolean;
   /** What to tell the program now, if it asked about the focus and the keyboard is here. */

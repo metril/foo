@@ -26,7 +26,10 @@ export class PerPane<T> {
     }
   }
 
-  /** Drops the panes that are gone. One still read stays, to be told if it is back. */
+  /**
+   * Drops the panes that are gone. One still read stays, to be told if it is
+   * back. What reads a dropped one without subscribing is never told again.
+   */
   prune(known: (pane: number) => boolean): void {
     for (const [pane, one] of this.each) if (!one.read && !known(pane)) this.each.delete(pane);
   }
