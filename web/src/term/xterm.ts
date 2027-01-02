@@ -44,13 +44,33 @@ export const createView: CreateView = (el, on) => {
   const widths = useServerWidths(term);
   swallowQueries(term.parser);
   term.open(el);
-  try {
-    const webgl = new WebglAddon();
-    webgl.onContextLoss(() => webgl.dispose());
-    term.loadAddon(webgl);
-  } catch {
-    // No WebGL: xterm.js draws with elements.
-  }
+  let webgl: WebglAddon | undefined;
+  /** Draws with WebGL, or gives its context back. */
+  const draw = (on: boolean) => {
+    if (on === !!webgl) return;
+    if (on) {
+      try {
+        const addon = new WebglAddon();
+        // xterm.js then draws with elements, until the next time on screen.
+        addon.onContextLoss(() => {
+          addon.dispose();
+          if (webgl === addon) webgl = undefined;
+        });
+        term.loadAddon((webgl = addon));
+      } catch {
+        // No WebGL, or no context to be had: elements.
+        webgl = undefined;
+      }
+      return;
+    }
+    const canvases = [...el.querySelectorAll<HTMLCanvasElement>(".xterm-screen canvas")];
+    webgl!.dispose();
+    webgl = undefined;
+    // A disposed canvas keeps its context until it is collected, and a page has
+    // only some sixteen.
+    for (const canvas of canvases) canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+  };
+  draw(true);
 
   // ⌘C is the browser's; elsewhere Ctrl+C must reach the program.
   term.attachCustomKeyEventHandler((event) => {
@@ -127,6 +147,7 @@ export const createView: CreateView = (el, on) => {
     },
     reset,
     focus: () => term.focus(),
+    onScreen: draw,
     ground: (focused) => {
       const next = focused ? "--term" : "--card";
       if (next === ground) return;
@@ -148,6 +169,7 @@ export const createView: CreateView = (el, on) => {
       return Array.from({ length: term.rows }, (_, y) => buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? "").join("\n");
     },
     dispose: () => {
+      draw(false);
       observer.disconnect();
       light.removeEventListener("change", recolor);
       term.dispose();

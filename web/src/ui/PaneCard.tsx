@@ -90,6 +90,9 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
     };
   }, []);
 
+  // Before it is placed, and so measured.
+  useLayoutEffect(() => made?.view.onScreen?.(visible), [made, visible]);
+
   useLayoutEffect(() => {
     if (made && visible) streams.place(pane);
     else streams.unplace(pane);

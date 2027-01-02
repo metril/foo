@@ -17,6 +17,8 @@ export interface TerminalView {
   restore(bytes: Uint8Array): Promise<void>;
   reset(): void;
   focus(): void;
+  /** Off screen it gives up what it draws with, and takes it again on screen. */
+  onScreen?(on: boolean): void;
   /** The ground of the focused pane, or of the others. */
   ground?(focused: boolean): void;
   /** Whether the keyboard is in the terminal. */
