@@ -67,7 +67,7 @@ def test_resize_during_output(setup, server):
     for step, (cols, rows) in enumerate([(120, 40), (60, 15), (100, 30), (40, 10), (90, 28)]):
         pane.resize(cols, rows)
         pane.wait(f"^n{20 + 40 * (step + 1)}$", history=True)
-    pane.send("\x03")
+    pane.interrupt()
     pane.line("stty size")
     # And the prompt after it, so that nothing more is to come.
     pane.wait("^28 90\n[^\n]*\\$$")

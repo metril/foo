@@ -32,7 +32,7 @@ def test_black_hole(setup, server):
         drop(address, "-D")
     client.state("ready", timeout=60)
     pane.wait(f"^n{before + 100}$", timeout=40, history=True)
-    pane.send("\x03")
+    pane.interrupt()
     pane.echo_works()
     # Every line as it arrived, the lost link and the resume in between.
     seen = [int(n) for n in re.findall(rb"n(\d+)\r\n", pane.stream())]
@@ -58,7 +58,7 @@ def test_server_killed(setup, server):
     client.server("server", "start")
     client.ready()
     pane.wait(f"^n{before + 100}$", timeout=30, history=True)
-    pane.send("\x03")
+    pane.interrupt()
     pane.echo_works()
     assert_consecutive(numbers(pane.text(history=True)), start=1)
     assert host.server_status()["pid"] != pid
@@ -92,7 +92,7 @@ def test_stop_and_upgrade(setup, server):
     assert host.run("sha256sum <~/.local/bin/foo").split()[-2] == SECOND_SHA256
     before = numbers(pane.text(history=True))[-1]
     pane.wait(f"^n{before + 20}$", timeout=30, history=True)
-    pane.send("\x03")
+    pane.interrupt()
     pane.echo_works()
     assert_consecutive(numbers(pane.text(history=True)), start=1)
     pane.line("echo again=$$")

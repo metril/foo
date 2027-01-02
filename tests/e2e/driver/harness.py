@@ -233,12 +233,25 @@ class Pane:
         # And the prompt after it, so that the screen is at rest.
         self.wait(f"^ok{1000 + _counter}\\n.*[$%#>]$")
 
+    def interrupt(self):
+        """Ctrl-C, again if need be, until the prompt is back. The signal goes to
+        the command in front, and a shell running a loop misses it if that one
+        has just ended."""
+        for left in reversed(range(5)):
+            self.send("\x03")
+            try:
+                return self.wait("[$%#>]\\n*\\z", timeout=5)
+            except AssertionError:
+                if not left:
+                    raise
+
     def stream(self):
         return base64.b64decode(self.call("record")["base64"])
 
 
 def numbers(text):
-    return [int(n) for n in re.findall(r"^n(\d+)\r?$", text, re.MULTILINE)]
+    """The counter's numbers. One may follow the echo of a Ctrl-C that the loop outlived."""
+    return [int(n) for n in re.findall(r"^(?:\^C)?n(\d+)\r?$", text, re.MULTILINE)]
 
 
 def assert_consecutive(found, start=None):
