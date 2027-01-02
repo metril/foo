@@ -1421,6 +1421,25 @@ button.dock svg,
   margin: auto;
 }
 
+/* In a narrow header "Dock back" is its icon, which leaves room to split. */
+@container (width < 520px) {
+  button.dock {
+    justify-content: center;
+    width: 28px;
+    padding: 0;
+  }
+
+  button.dock span {
+    display: none;
+  }
+}
+
+@container (260px <= width < 420px) {
+  .single .pane header button.split {
+    display: grid;
+  }
+}
+
 /* What the header says comes before splitting. */
 @container (width < 600px) {
   .pane header:has(.mode:not(:empty)) button.split {

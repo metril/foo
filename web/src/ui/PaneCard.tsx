@@ -220,7 +220,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
           {button("splitRight", "splitRight", "split")}
           {button("splitDown", "splitDown", "split")}
           {workspace.own ? (
-            <button class="dock" title={`${commands.undock.label} (${shown("undock")})`} onClick={() => commands.undock.run(pane)}>
+            <button class="dock" aria-label={commands.undock.label} title={`${commands.undock.label} (${shown("undock")})`} onClick={() => commands.undock.run(pane)}>
               <Icon name="dock" />
               <span>{commands.undock.label}</span>
             </button>

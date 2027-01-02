@@ -89,6 +89,10 @@ test("gives a pane a window by the button, where it works as before, and takes i
   const third = Number(await own.locator(".pane.focused").getAttribute("data-pane"));
   expect(third).not.toBe(second);
   await keyboard(own, third);
+  // Side by side in 800 px, "Dock back" leaves room for both splits.
+  for (const id of [second, third]) {
+    for (const name of ["Split right", "Split down", "Dock back"]) await expect(pane(own, id).getByRole("button", { name })).toBeVisible();
+  }
   await shot(own, "single-split", browserName);
   await tmux(own, "ArrowLeft");
   await keyboard(own, second);
