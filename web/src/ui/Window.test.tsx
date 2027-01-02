@@ -378,3 +378,18 @@ it("never remounts or closes a field with text in it, whatever another client do
   await vi.waitFor(() => expect(password()).toBeNull());
   expect(document.querySelector<HTMLElement>('.slot:not([hidden]) .pane')!.dataset.pane).toBe("2");
 });
+
+it("opens the field of the focused pane alone with ⇧⌥P", async () => {
+  const more = { canCheckSecret: true };
+  const { draw, workspace, server, views } = fake();
+  server.client.version = 3;
+  const leaf = (id: number) => ({ weight: 1, kind: { case: "pane" as const, value: id } });
+  const root = { weight: 1, kind: { case: "split" as const, value: { split: 9, children: [leaf(1), leaf(2)] } } };
+  const sessions = [{ session: 1, name: "", tabs: [{ tab: 1, root }] }];
+  act(() => void workspace.events.list!({ panes: [pane(1, more), pane(2, more)], sessions, nowMs: 0n } as never));
+  draw();
+  await vi.waitFor(() => expect(views).toHaveLength(2));
+  act(() => [1, 2].forEach((id) => void (workspace.streams.of(id)!.state.value = "live")));
+  key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
+  expect([...document.querySelectorAll(".ask")].map((ask) => ask.closest<HTMLElement>(".pane")!.dataset.pane)).toEqual(["1"]);
+});
