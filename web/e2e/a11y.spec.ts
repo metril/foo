@@ -350,7 +350,8 @@ test("Tab goes through the list and on to a pane, and what it passes has keys of
     seen.push(await here(page));
   }
   for (const name of ["Activity", "Go to a session or pane", "New session", "treeitem", "Filter the list", "Width of the list", "Split right", "Split down", "Open in its own window", "Close pane", "terminal"]) {
-    expect(seen, seen.join(", ")).toContain(name);
+    // The eye's name also says how many need you, once an agent has reported.
+    expect(seen.some((got) => got === name || got.startsWith(`${name},`)), `${name} in ${seen.join("; ")}`).toBe(true);
   }
   // The other pane's buttons are behind the terminal, which keeps Tab: the
   // focused pane has their keys, and one leads to the other.
