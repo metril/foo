@@ -68,17 +68,29 @@ it("counts the sessions that need you and walks their panes in the list's order,
   expect(nextNeeding(host([[[1]]]), view.seen, 1)).toBeUndefined();
 });
 
-it("ranks and matches 500 panes in under 2 ms", () => {
+/** Work of a fixed size and of the same kind, which says how fast the machine is just now. */
+const plain = () =>
+  Array.from({ length: 3000 }, (_, i) => ({ text: `Session ${(i * 7919) % 3000}\n~/Work/api\nBash` }))
+    .filter(({ text }) => text.toLowerCase().includes("work"))
+    .sort((a, b) => (a.text < b.text ? -1 : 1)).length;
+
+const timed = (work: () => unknown) => {
+  const start = performance.now();
+  work();
+  return performance.now() - start;
+};
+
+// The goal is 2 ms. A slow or busy machine does not decide: the time is held
+// against that of the plain work, measured by turns with it. It has been 0.8 to
+// 1.0 of that, idle and very busy; three times slower is 2.5 or more.
+it("ranks and matches 500 panes in the time the machine takes for the goal of 2 ms", () => {
   const model = host(Array.from({ length: 125 }, (_, i) => [[i * 4 + 1, i * 4 + 2], [i * 4 + 3, i * 4 + 4]]));
   const recent = [7, 300, 12];
   expect(found(model, "bash", recent).length).toBe(875);
-  // The best of several: a busy machine slows some.
-  const times = Array.from({ length: 200 }, () => {
-    const start = performance.now();
-    hits(model, "bash ~", recent, view);
-    return performance.now() - start;
-  });
-  expect(Math.min(...times)).toBeLessThan(2);
+  // The best of several of each: what the machine can do, without its pauses.
+  const times = Array.from({ length: 200 }, () => [timed(() => hits(model, "bash ~", recent, view)), timed(plain)] as const);
+  const [ranking, base] = [0, 1].map((i) => Math.min(...times.map((t) => t[i]!)));
+  expect(ranking! / base!).toBeLessThan(1.6);
 });
 
 it("puts what the name alone matches first: an exact one, then one that begins so, then the rest", () => {

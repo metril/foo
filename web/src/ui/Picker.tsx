@@ -6,7 +6,7 @@ import { untracked } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { giveBack, inOwnWindow, mac, ui, where } from "../commands.ts";
 import { peek } from "../list.ts";
-import { type Hit, hits, keyOf, matcher, ranker, textOf } from "../model/rank.ts";
+import { type Hit, hits, finder, keyOf } from "../model/rank.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
 import { useRepeats, useViews, type View } from "./rows.tsx";
@@ -68,13 +68,13 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
   // Filtered and ranked as the words or the rows change, not as a state does: a
   // row that is found stays, where it is.
   const found = useMemo(() => {
-    const match = matcher(query);
-    const rank = ranker(query);
+    const find = finder(query);
     return new Map(
       all
         .flatMap(({ entry, key, view }) => {
           const now = view?.peek();
-          return now && match(textOf(now, entry.where)) ? [[key, rank(now.name)] as const] : [];
+          const rank = now && find(now, entry.where);
+          return rank === undefined ? [] : [[key, rank] as const];
         })
         .sort((a, b) => a[1] - b[1]),
     );

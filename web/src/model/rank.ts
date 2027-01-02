@@ -31,9 +31,11 @@ export const keyOf = ({ session, tab, pane }: Pick<Hit, "session" | "tab" | "pan
 // Most text is ASCII, and the mark of a path, which have no accents to take off.
 const fold = (text: string) => (/[^\0-\x7f›]/.test(text) ? text.normalize("NFD").replace(/\p{M}/gu, "") : text).toLowerCase();
 
+const wordsOf = (query: string) => fold(query).split(/\s+/).filter(Boolean);
+
 /** What asks whether every word of `query` is in a text, ignoring case and accents. */
 export function matcher(query: string): (text: string) => boolean {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = wordsOf(query);
   return (text) => {
     const within = fold(text);
     return words.every((word) => within.includes(word));
@@ -42,23 +44,32 @@ export function matcher(query: string): (text: string) => boolean {
 
 export const matches = (query: string, text: string) => matcher(query)(text);
 
-/**
- * How well `query` names what is called `name`, the best first: exactly, by
- * how it begins, by all its words, or not without its folder or state.
- */
-export function ranker(query: string): (name: string) => number {
-  const asked = fold(query).split(/\s+/).filter(Boolean).join(" ");
-  const match = matcher(query);
-  return (name) => {
-    if (!asked) return 0;
-    const called = fold(name);
-    return called === asked ? 0 : called.startsWith(asked) ? 1 : match(name) ? 2 : 3;
-  };
-}
-
 /** What the words are looked for in. */
 export const textOf = ({ name, folder, words, state }: Pick<PaneView, "name" | "folder" | "words" | "state">, where: string) =>
   `${name}\n${where}\n${folder}\n${words}\n${NEEDS[state]}`;
+
+/**
+ * What says how well `query` finds a row, the best first, and nothing for one
+ * it does not find: its name exactly, by how it begins, by all its words, or
+ * not without what else is looked in. The query is folded once, and each text
+ * of a row once.
+ */
+export function finder(query: string): (view: Parameters<typeof textOf>[0], where: string) => number | undefined {
+  const words = wordsOf(query);
+  const asked = words.join(" ");
+  return (view, where) => {
+    // No word has a line's end in it, so the name can be folded apart.
+    const name = fold(view.name);
+    const rest = fold(textOf({ ...view, name: "" }, where));
+    let named = true;
+    for (const word of words) {
+      if (name.includes(word)) continue;
+      if (!rest.includes(word)) return;
+      named = false;
+    }
+    return !asked || name === asked ? 0 : name.startsWith(asked) ? 1 : named ? 2 : 3;
+  };
+}
 
 /**
  * Every session with its tabs and panes under it: those that need you first, a
@@ -116,11 +127,13 @@ function all(model: HostModel, recent: readonly number[], { seen, sessions }: Of
 export function hits(model: HostModel, query: string, recent: readonly number[], view: Of): Hit[] {
   const found = all(model, recent, view);
   if (!query.trim()) return found;
-  const match = matcher(query);
-  const rank = ranker(query);
+  const find = finder(query);
   // Each is ranked once, not at every comparison.
   return found
-    .flatMap((hit) => (match(textOf(hit.view, hit.where)) ? [[rank(hit.view.name), hit] as const] : []))
+    .flatMap((hit) => {
+      const rank = find(hit.view, hit.where);
+      return rank === undefined ? [] : [[rank, hit] as const];
+    })
     .sort((a, b) => a[0] - b[0])
     .map(([, hit]) => hit);
 }
