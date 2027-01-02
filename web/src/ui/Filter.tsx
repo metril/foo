@@ -4,12 +4,13 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 import { closeFilter, commands, shown, ui } from "../commands.ts";
 import { Icon } from "./icons.tsx";
 
-export function Filter() {
+/** `found`: the keys of what the words found, among the rows that hold it. */
+export function Filter({ found }: { found?: ReadonlySet<string> }) {
   const open = ui.filter.value;
   return (
     <div class="foot">
       {open ? (
-        <Field query={open.query} />
+        <Field query={open.query} found={found} />
       ) : (
         <button
           class="icon round"
@@ -26,7 +27,7 @@ export function Filter() {
 
 const rows = () => [...document.querySelectorAll<HTMLElement>(".sidebar .rows .row[data-key]")];
 
-function Field({ query }: { query: string }) {
+function Field({ query, found }: { query: string; found?: ReadonlySet<string> }) {
   const ref = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -42,7 +43,7 @@ function Field({ query }: { query: string }) {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") closeFilter(true);
     else if (event.key === "ArrowDown") rows()[0]?.focus();
-    else if (event.key === "Enter") query.trim() && rows()[0]?.click();
+    else if (event.key === "Enter") rows().find((row) => found?.has(row.dataset.key!))?.click();
     else return;
     event.preventDefault();
   };

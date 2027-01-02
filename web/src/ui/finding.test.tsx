@@ -356,3 +356,14 @@ it("closes the picker at a click on its backdrop, not at the press, which it kee
   await settle();
   expect([$("dialog"), active().dataset.key]).toEqual([null, "s1"]);
 });
+
+it("opens by Return in the filter the first row the words found, not one listed for what it holds", async () => {
+  const { workspace, status } = page([[1], [2, 3]], names);
+  status(3, { program: "htop" });
+  run("filter");
+  type(filter(), "htop");
+  expect(rowNames()).toEqual(["orders", "htop"]);
+  press("Enter");
+  await settle();
+  expect(workspace.arrangement.focused.value).toBe(3);
+});

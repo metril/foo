@@ -214,7 +214,7 @@ export function SessionList({ link, workspace, over, needs }: { link: Link; work
             </div>
             {list}
           </div>
-          <Filter />
+          <Filter found={matched} />
         </>
       )}
       <div
