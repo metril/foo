@@ -21,11 +21,15 @@ function under(pane: number, x: number, y: number): Over | undefined {
   return { pane: Number(other.dataset.pane), edge };
 }
 
-export function dragHeader(workspace: Workspace, pane: number, from: { clientX: number; clientY: number }): void {
+export function dragHeader(workspace: Workspace, pane: number, from: PointerEvent): void {
   if (!workspace.online.peek() || !workspace.model.layouts.peek()) return;
   const { clientX, clientY } = from;
+  // So that a release outside the window is heard.
+  (from.currentTarget as Element).setPointerCapture(from.pointerId);
   let started = false;
   const move = (event: PointerEvent) => {
+    // Let go where nothing said so.
+    if (!event.buttons) return stop();
     if (!started && Math.hypot(event.clientX - clientX, event.clientY - clientY) < SLACK) return;
     // Cancelled by Escape.
     if (started && !ui.drag.peek()) return stop();

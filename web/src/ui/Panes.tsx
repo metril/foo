@@ -98,10 +98,15 @@ function GapLine({ workspace, gap, full, at, of, area }: {
   const start = (event: PointerEvent) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    (event.currentTarget as Element).setPointerCapture(event.pointerId);
     const from = weights();
     const size = pixels();
     const origin = down ? event.clientY : event.clientX;
-    const drag = (e: PointerEvent) => size && move(from, ((down ? e.clientY : e.clientX) - origin) / size);
+    const drag = (e: PointerEvent) => {
+      // Let go where nothing said so.
+      if (!e.buttons) stop();
+      else if (size) move(from, ((down ? e.clientY : e.clientX) - origin) / size);
+    };
     const stop = () => {
       removeEventListener("pointermove", drag);
       removeEventListener("pointerup", stop);

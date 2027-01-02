@@ -738,8 +738,8 @@ const sized = () => {
   vi.spyOn($(".panes"), "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 1000, height: 500 } as DOMRect);
 };
 const frame = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
-const pointer = (type: string, x: number, y = 100, target: Element | Window = window) =>
-  act(() => void target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true, cancelable: true })));
+const pointer = (type: string, x: number, y = 100, target: Element | Window = window, buttons = type === "pointerup" ? 0 : 1) =>
+  act(() => void target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, buttons, bubbles: true, cancelable: true })));
 const weights = (server: ReturnType<typeof connection>) => server.all("setWeights").map((w) => [...w.weights]);
 
 it("resizes by a gap: drawn at once, sent once a frame, and the last always", async () => {
@@ -761,6 +761,31 @@ it("resizes by a gap: drawn at once, sent once a frame, and the last always", as
   pointer("pointermove", 2000);
   pointer("pointerup", 2000);
   expect(weights(server).at(-1)).toEqual([9120, 880]);
+});
+
+it("keeps the pointer through a drag, and ends one whose button was let go unheard", async () => {
+  const { server } = await arranged([[1, 2]]);
+  sized();
+  const captured: Element[] = [];
+  const capture = HTMLElement.prototype.setPointerCapture;
+  HTMLElement.prototype.setPointerCapture = function () {
+    captured.push(this);
+  };
+  const gap = $(".gap");
+  pointer("pointerdown", 500, 100, gap);
+  pointer("pointermove", 600, 100, window, 0);
+  pointer("pointermove", 700);
+  await frame();
+  expect(weights(server)).toEqual([]);
+  const header = focused().querySelector("header")!;
+  pointer("pointerdown", 10, 10, header);
+  pointer("pointermove", 60);
+  expect(ui.drag.value).toBeDefined();
+  pointer("pointermove", 70, 100, window, 0);
+  expect(ui.drag.value).toBeUndefined();
+  pointer("pointerup", 80);
+  expect([captured, server.all("place")]).toEqual([[gap, header], []]);
+  HTMLElement.prototype.setPointerCapture = capture;
 });
 
 it("resizes by the arrows on a focused gap, and evens it by a double click", async () => {
