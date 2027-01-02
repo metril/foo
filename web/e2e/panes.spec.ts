@@ -199,4 +199,11 @@ test("the prefix in the password field keeps both keys from it", async ({ page, 
   await expect(field).toHaveValue("abc");
   await page.keyboard.press("Enter");
   await term.shows("got-3");
+  // The prefix twice is not the program's either, while the field has the keyboard.
+  await term.enter("read -rs -p 'Again: ' x; echo; echo also-${#x}");
+  await expect(field).toBeFocused();
+  await tmux(page, "Control+b");
+  await page.keyboard.type("abcd");
+  await page.keyboard.press("Enter");
+  await term.shows("also-4");
 });
