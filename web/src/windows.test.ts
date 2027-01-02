@@ -648,3 +648,17 @@ async function run(seed: number): Promise<void> {
 it("shows every pane in exactly one place, whatever happens", async () => {
   for (let seed = 1; seed <= 500; seed++) await run(seed);
 });
+
+it("forgets where the window of a pane that is gone was", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  const c = child(world, { pane: 1 });
+  await settle();
+  const boxes = () => Object.keys(JSON.parse(a.session.get("foo.windows") ?? "{}").boxes ?? {});
+  change((now) => now.delete(1));
+  c.own.leaving();
+  c.at.gone();
+  await wait(10_000);
+  expect(boxes()).toHaveLength(0);
+});

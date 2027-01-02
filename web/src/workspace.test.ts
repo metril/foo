@@ -894,3 +894,24 @@ it("ends the zoom of a pane that is followed to another tab", async () => {
   await settle();
   expect([shown(), ws.arrangement.zoomed.value]).toEqual([1, 0]);
 });
+
+it("keeps nothing for panes, tabs and sessions that are gone", async () => {
+  const { ws, event, settle } = await host(session(1, [1], [2]), session(3, [3]));
+  ws.arrangement.show({ session: 3 });
+  ws.arrangement.show({ session: 1, tab: 2 });
+  ws.arrangement.ending(2);
+  event(2, { case: "exited", value: 0 });
+  event(3, { case: "exited", value: 0 });
+  event(0, { case: "session", value: session(1, [1]) });
+  event(0, { case: "sessionClosed", value: 3 });
+  await settle();
+  const kept = ws.arrangement;
+  expect([
+    [...kept["ended"]],
+    [...kept["tabs"].keys()],
+    [...kept["panes"].keys()],
+    kept["tabsUsed"],
+    kept["panesUsed"],
+    kept["used"].value,
+  ]).toEqual([[], [1], [1], [1], [1], [1]]);
+});

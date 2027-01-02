@@ -458,6 +458,12 @@ export class Windows {
 
   private save(): void {
     this.changed.value = this.changed.peek() + 1;
+    // Where windows of what is gone were. Not while the host has told nothing.
+    const scope = this.panes.scope.peek();
+    for (const place of scope ? this.boxes.keys() : []) {
+      const what = outNamed(place.slice(scope.length + 1));
+      if (!place.startsWith(`${scope}.`) || !isOut(what) || !this.panes.has(what)) this.boxes.delete(place);
+    }
     try {
       this.env.storage.setItem(
         SAVED,

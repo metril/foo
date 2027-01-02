@@ -485,6 +485,8 @@ export class Arrangement {
       if (entry && this.used.peek()[0] !== entry.session) {
         this.used.value = [entry.session, ...this.used.peek().filter((id) => id !== entry.session)];
       }
+      // Only with something shown: a host that is away costs nothing.
+      if (entry) this.forget(visible);
       this.streams.show(visible, focused);
       if (passed !== undefined) {
         this.give(passed && !aside);
@@ -493,6 +495,20 @@ export class Arrangement {
       this.onDrawn();
     });
     this.save();
+  }
+
+  /** Drops what is kept for panes, tabs and sessions that are gone. */
+  private forget(visible: ReadonlySet<number>): void {
+    const panes = this.model.panes.peek();
+    const sessions = this.model.sessions.peek();
+    const ids = new Set(sessions.map((s) => s.session));
+    const tabs = new Set(sessions.flatMap((s) => s.tabs.map((t) => t.tab)));
+    // One that has ended may still be drawn, for its password field.
+    for (const pane of this.ended) if (!panes.has(pane) && !visible.has(pane)) this.ended.delete(pane);
+    for (const session of this.tabs.keys()) if (!ids.has(session)) this.tabs.delete(session);
+    for (const tab of this.panes.keys()) if (!tabs.has(tab)) this.panes.delete(tab);
+    this.tabsUsed = this.tabsUsed.filter((tab) => tabs.has(tab));
+    if (this.used.peek().some((id) => !ids.has(id))) this.used.value = this.used.peek().filter((id) => ids.has(id));
   }
 
   /** The pane of the same tab that has the place `was` had. */
