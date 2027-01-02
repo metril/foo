@@ -218,6 +218,7 @@ for (const what of ["web", "server"] as const) {
     const term = await shell(host, page, faults);
     await term.enter(count(400));
     await term.shows("<50>");
+    faults.endsWeb = what === "web";
     await host.crash(what);
     await expect(page.locator(".sidebar.lost")).toBeVisible();
     if (what === "web") await host.web();

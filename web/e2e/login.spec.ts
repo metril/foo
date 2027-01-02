@@ -84,6 +84,7 @@ test("logging out from the page forgets the key", async ({ page, host, faults })
 
 test("logging out with the host out of reach forgets the key", async ({ page, host, faults }) => {
   await logIn(page, faults, await host.web());
+  faults.endsWeb = true;
   await host.run(["web", "stop"]);
   // Takes connections and never answers, so that the page stays connecting.
   const deaf = createTcpServer();
@@ -100,8 +101,6 @@ test("logging out with the host out of reach forgets the key", async ({ page, ho
   await page.reload();
   await expect(loginCard(page)).toBeVisible();
   await expect(page.locator(".sidebar")).toHaveCount(0);
-  // Firefox reports the attempt that logging out gave up.
-  faults.errors = faults.errors.filter((e) => !e.includes("was interrupted while the page was loading"));
 });
 
 test("a password logs in, and a wrong one says so", async ({ page, host, faults }) => {
@@ -185,6 +184,7 @@ test("foo web stopped and started again", async ({ page, host, faults }) => {
   const term = await shell(host, page, faults);
   await term.enter("echo before$((1+1))");
   await term.shows(/^before2$/m);
+  faults.endsWeb = true;
   await host.run(["web", "stop"]);
   await expect(page.locator(".sidebar.lost")).toContainText("Reconnecting…");
   await host.web();

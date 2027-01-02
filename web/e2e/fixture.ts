@@ -166,7 +166,12 @@ export interface Faults {
   away: string[];
   /** The hosts that are this test's own. */
   hosts: Set<string>;
+  /** The test ends `foo web` under the page, on purpose. */
+  endsWeb?: boolean;
 }
+
+/** What Firefox says of a socket that the end of `foo web` cut. */
+const CUT = /The connection to ws:\/\/\S+\/ws was interrupted while the page was loading\./;
 
 export async function watch(context: BrowserContext, faults: Faults): Promise<void> {
   // xterm.js draws with elements without WebGL, so the screen can be read.
@@ -209,7 +214,8 @@ export const test = base.extend<{ host: Host; faults: Faults }>({
       const faults: Faults = { errors: [], away: [], hosts: new Set() };
       await watch(context, faults);
       await use(faults);
-      expect(faults.errors, "CSP violations and errors").toEqual([]);
+      const errors = faults.endsWeb ? faults.errors.filter((e) => !CUT.test(e)) : faults.errors;
+      expect(errors, "CSP violations and errors").toEqual([]);
       expect(faults.away, "requests that left the host").toEqual([]);
     },
     { auto: true },
