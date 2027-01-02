@@ -6,7 +6,7 @@ import { untracked } from "@preact/signals";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { giveBack, inOwnWindow, mac, ui, where } from "../commands.ts";
 import { peek } from "../list.ts";
-import { type Hit, hits, keyOf, matcher, textOf } from "../model/rank.ts";
+import { type Hit, hits, keyOf, matcher, ranker, textOf } from "../model/rank.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
 import { useRepeats, useViews, type View } from "./rows.tsx";
@@ -65,18 +65,25 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
     return of && views.tab(of);
   };
   const all = entries.map((entry) => ({ entry, key: keyOf(entry), view: viewOf(entry) }));
-  // Filtered as the words or the rows change, not as a state does: a row that
-  // is found stays.
+  // Filtered and ranked as the words or the rows change, not as a state does: a
+  // row that is found stays, where it is.
   const found = useMemo(() => {
     const match = matcher(query);
-    return new Set(
-      all.flatMap(({ entry, key, view }) => {
-        const now = view?.peek();
-        return now && match(textOf(now, entry.where)) ? [key] : [];
-      }),
+    const rank = ranker(query);
+    return new Map(
+      all
+        .flatMap(({ entry, key, view }) => {
+          const now = view?.peek();
+          return now && match(textOf(now, entry.where)) ? [[key, rank(now.name)] as const] : [];
+        })
+        .sort((a, b) => a[1] - b[1]),
     );
   }, [query, entries]);
-  const rows = all.filter(({ key, view }) => found.has(key) && !!view?.peek());
+  const byKey = new Map(all.map((row) => [row.key, row]));
+  const rows = [...found.keys()].flatMap((key) => {
+    const row = byKey.get(key);
+    return row?.view?.peek() ? [row] : [];
+  });
   const same = useRepeats(
     (["session", "tab", "pane"] as const).map((kind) => rows.filter((row) => row.entry.kind === kind).map((row) => [row.key, row.view!] as const)),
   );
@@ -85,7 +92,16 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
   const here = listed >= 0 ? listed : at === undefined ? 0 : Math.max(0, Math.min(place.current, rows.length - 1));
   place.current = here;
   const highlighted = rows[here]?.key;
-  const shownKeys = new Set(rows.map((row) => row.key));
+  // A row is indented under its session, and its tab, only while it follows them.
+  const above = { session: -1, tab: -1 };
+  const under = rows.map(({ entry: { kind, session, tab } }) => {
+    if (kind === "session") Object.assign(above, { session, tab: -1 });
+    else if (session !== above.session) Object.assign(above, { session: -1, tab: -1 });
+    const held = kind !== "session" && session === above.session;
+    const tabbed = kind === "pane" && held && tab === above.tab;
+    if (kind === "tab" && held) above.tab = tab!;
+    return { held, tabbed };
+  });
 
   const close = () => void (ui.dialog.value = undefined);
   const choose = (key: string | undefined, beside = false) => {
@@ -200,9 +216,7 @@ function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean
           onPointerDown={(event) => event.preventDefault()}
         >
           {rows.map(({ entry, key, view }, i) => {
-            const { session, tab, pane } = entry;
-            const tabbed = pane !== undefined && shownKeys.has(`t${tab}`);
-            const held = entry.kind !== "session" && shownKeys.has(`s${session}`);
+            const { held, tabbed } = under[i]!;
             return (
               <HitRow
                 key={key}

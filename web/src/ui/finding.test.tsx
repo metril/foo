@@ -367,3 +367,25 @@ it("opens by Return in the filter the first row the words found, not one listed 
   await settle();
   expect(workspace.arrangement.focused.value).toBe(3);
 });
+
+it("opens by the picker the session named by the words before one in a folder that holds them", async () => {
+  const { workspace } = page(three, { 1: "web", 2: "orders", 3: "api" });
+  run("picker");
+  type(field(), "api");
+  expect(chosen()).toBe("api");
+  press("Enter");
+  await settle();
+  expect(workspace.arrangement.focused.value).toBe(3);
+});
+
+it("indents a row only right under the row that holds it", () => {
+  const { status } = page([[1], [2, 3], [4]], { 1: "web", 2: "top", 4: "top queue" });
+  status(3, { program: "htop" });
+  run("picker");
+  type(field(), "top");
+  // Ranked after another session, the pane says where it is rather than stand under it.
+  expect(all(".hit").map((el) => [el.id, el.style.paddingLeft !== ""])).toEqual([["hit-s2", false], ["hit-s4", false], ["hit-p3", false], ["hit-p2", false]]);
+  expect($("#hit-p3 .sub").textContent).toContain("› top");
+  type(field(), "");
+  expect($("#hit-p3").style.paddingLeft).not.toBe("");
+});

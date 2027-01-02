@@ -80,3 +80,12 @@ it("ranks and matches 500 panes in under 2 ms", () => {
   });
   expect(Math.min(...times)).toBeLessThan(2);
 });
+
+it("puts what the name alone matches first: an exact one, then one that begins so, then the rest", () => {
+  const model = host([[[1]], [[2]], [[3]], [[4]]], { 1: "web", 2: "old api", 3: "api tests", 4: "api" }, { 1: { cwd: "/home/ann/api-docs" } });
+  // Used in the order 1, 2, 3, and the current one last: words outrank both.
+  expect(found(model, "API", [4, 1, 2, 3])).toEqual(["s4", "s3", "s2", "s1"]);
+  expect(found(model, "", [4, 1, 2, 3])).toEqual(["s1", "s2", "s3", "s4"]);
+  // Within a rank the order stands.
+  expect(found(model, "a", [4, 1, 2, 3])).toEqual(["s3", "s4", "s2", "s1"]);
+});

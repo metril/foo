@@ -42,6 +42,20 @@ export function matcher(query: string): (text: string) => boolean {
 
 export const matches = (query: string, text: string) => matcher(query)(text);
 
+/**
+ * How well `query` names what is called `name`, the best first: exactly, by
+ * how it begins, by all its words, or not without its folder or state.
+ */
+export function ranker(query: string): (name: string) => number {
+  const asked = fold(query).split(/\s+/).filter(Boolean).join(" ");
+  const match = matcher(query);
+  return (name) => {
+    if (!asked) return 0;
+    const called = fold(name);
+    return called === asked ? 0 : called.startsWith(asked) ? 1 : match(name) ? 2 : 3;
+  };
+}
+
 /** What the words are looked for in. */
 export const textOf = ({ name, folder, words, state }: Pick<PaneView, "name" | "folder" | "words" | "state">, where: string) =>
   `${name}\n${where}\n${folder}\n${words}\n${NEEDS[state]}`;
@@ -103,7 +117,12 @@ export function hits(model: HostModel, query: string, recent: readonly number[],
   const found = all(model, recent, view);
   if (!query.trim()) return found;
   const match = matcher(query);
-  return found.filter((hit) => match(textOf(hit.view, hit.where)));
+  const rank = ranker(query);
+  // Each is ranked once, not at every comparison.
+  return found
+    .flatMap((hit) => (match(textOf(hit.view, hit.where)) ? [[rank(hit.view.name), hit] as const] : []))
+    .sort((a, b) => a[0] - b[0])
+    .map(([, hit]) => hit);
 }
 
 /**
