@@ -333,6 +333,8 @@ test("the list, the menu and the dialog work by keyboard", async ({ page, host, 
   await expect(rows.nth(0)).toBeFocused();
   await page.keyboard.press("Shift+F10");
   await page.keyboard.press("Enter");
+  // The dialog comes once the host has answered.
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.getByRole("button", { name: "End" })).toBeFocused();
   await page.keyboard.press("Enter");
