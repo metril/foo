@@ -4,6 +4,7 @@ import { signal } from "@preact/signals";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { commands, ui } from "../commands.ts";
 import { Attached_Mode, ListReplySchema, type PaneInfo } from "../gen/foo_pb.ts";
 import type { Link, LinkState } from "../link/link.ts";
 import { panesOf } from "../model/status.ts";
@@ -600,6 +601,43 @@ it("repeats the arrows without the prefix for half a second", async () => {
   // Round the end, and each one gives another half second.
   expect([press("ArrowRight", { at: 1800 }), at()]).toEqual([true, 1]);
   expect([press("ArrowRight", { at: 2400 }), at()]).toEqual([false, 1]);
+  // Held down, it repeats in that time, and after it nothing gets through.
+  prefix();
+  press("ArrowRight", { at: 3000, code: "ArrowRight" });
+  const held = (when: number) => press("ArrowRight", { at: when, code: "ArrowRight", repeat: true });
+  expect([held(3400), at(), held(4000), at()]).toEqual([true, 3, true, 3]);
+});
+
+it("swallows the repeats of a key it took until the key is let go", async () => {
+  const { server } = await arranged([[1]]);
+  const up = (code: string) => act(() => void dispatchEvent(new KeyboardEvent("keyup", { key: code, code })));
+  const held = (key: string, code = key, target?: Element) => press(key, { code, repeat: true }, target);
+  // The key after the prefix.
+  prefix();
+  press("z", { code: "KeyZ" });
+  expect([held("z", "KeyZ"), held("z", "KeyZ")]).toEqual([true, true]);
+  up("KeyZ");
+  expect(held("z", "KeyZ")).toBe(false);
+  // Return, which ends the Move mode.
+  act(() => commands.movePane.run(1));
+  expect(ui.moving.value).toBeDefined();
+  press("Enter", { code: "Enter" });
+  expect([ui.moving.value, held("Enter")]).toEqual([undefined, true]);
+  // Escape from the key list, and Return from a name field.
+  after("?");
+  press("Escape", { code: "Escape" }, $("dialog"));
+  expect([$("dialog"), held("Escape")]).toEqual([null, true]);
+  after(",");
+  const name = $(".rename");
+  press("Backspace", { code: "Backspace" }, name);
+  // Held in the field, it goes on working there.
+  expect(held("Backspace", "Backspace", name)).toBe(false);
+  press("Enter", { code: "Enter" }, name);
+  expect([$(".rename"), held("Enter")]).toEqual([null, true]);
+  // Nothing is held after the window was left.
+  act(() => void dispatchEvent(new Event("blur")));
+  expect(held("Enter")).toBe(false);
+  expect(inputs(server)).toEqual([]);
 });
 
 it("closes a pane as the host says: an idle shell ends and its neighbour gets the keyboard", async () => {

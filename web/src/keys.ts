@@ -54,8 +54,15 @@ export function install(workspace: Workspace): () => void {
   let tail = false;
   /** Until when arrows repeat without the prefix, on the events' clock. */
   let until = 0;
+  /**
+   * The keys whose press was a command's or a mode's, or that of a dialog, menu
+   * or name field, kept with it. Held down, they type nothing anywhere else.
+   */
+  const taken = new Map<string, Element | null>();
+  const codeOf = (event: KeyboardEvent) => event.code || event.key;
 
   const eat = (event: Event) => {
+    if (event.type === "keydown") taken.set(codeOf(event as KeyboardEvent), null);
     event.preventDefault();
     event.stopImmediatePropagation();
     eating = true;
@@ -100,6 +107,16 @@ export function install(workspace: Workspace): () => void {
     // Firefox would open its bookmarks, wherever the keyboard is.
     if (prefix) event.preventDefault();
     eating = false;
+    const code = codeOf(event);
+    const target = event.target as Element | null;
+    const owner = target?.closest?.(OWN) ?? document.querySelector("dialog, [role=menu]");
+    if (!event.repeat) taken.delete(code);
+    else if (taken.has(code)) {
+      // An arrow that resizes or moves repeats in its time, and a key of a
+      // field or list goes on in it.
+      const arrow = event.key.startsWith("Arrow") && event.timeStamp < until;
+      if (!arrow && !(owner && owner === taken.get(code))) return eat(event);
+    }
     // The Space that ends a dead key's composition.
     if (tail && (event.key === " " || event.key === "Dead" || event.key === "Process")) {
       if (event.key === " ") tail = false;
@@ -111,8 +128,8 @@ export function install(workspace: Workspace): () => void {
       eat(event);
       return void (ui.drag.value = undefined);
     }
-    const target = event.target as Element | null;
-    if (target?.closest?.(OWN) || document.querySelector("dialog, [role=menu]")) {
+    if (owner) {
+      taken.set(code, owner);
       until = 0;
       return end();
     }
@@ -171,11 +188,15 @@ export function install(workspace: Workspace): () => void {
     // What a composition left in a terminal's textarea is not typed after all.
     if (done && event.target instanceof HTMLTextAreaElement) event.target.value = "";
   };
-  const keyup = () => void (eating = false);
+  const keyup = (event: KeyboardEvent) => {
+    taken.delete(codeOf(event));
+    eating = false;
+  };
   const blur = () => {
     end();
     until = 0;
     eating = tail = false;
+    taken.clear();
   };
   const pointer = () => {
     end();
