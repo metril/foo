@@ -157,7 +157,7 @@ export function PaneMenu() {
   };
   const of = (group: Group) => Object.values(commands).filter((c) => c.group === group).map((c) => c.id);
   const items: MenuItem[] = [
-    ...list("splitRight", "splitDown", "zoom", "undock", "paste", "password", "closePane"),
+    ...list("splitRight", "splitDown", "zoom", "undock", "copyMode", "paste", "password", "closePane"),
     ...group("Arrange", "movePane", "toTab", "toSession", "swapPrev", "swapNext"),
     ...group("Resize", ...of("Resize")),
     ...group("Go to pane", ...of("Move")),
@@ -174,7 +174,18 @@ export function PaneMenu() {
   return <Menu key={`${pane}.${x}.${y}`} x={x} y={y} items={items} close={close} />;
 }
 
-const GROUPS: Group[] = ["Find", "Panes", "Move", "Resize", "Tabs", "Sessions", "Other"];
+/** In copy mode, as tmux's. */
+const COPY_KEYS: [string, string[]][] = [
+  ["Move", ["← ↑ ↓ →", "h j k l"]],
+  ["By word; in the line", ["w b e", "0 ^ $"]],
+  ["Page; half a page", ["Page Up", "Page Down", "Ctrl+U Ctrl+D"]],
+  ["Top; bottom", ["g G"]],
+  ["Select; whole lines", ["Space v", "V"]],
+  ["Copy and leave", ["Return", "y"]],
+  ["Search; again", ["/ ?", "n N"]],
+  ["Leave", ["q", "Esc"]],
+];
+const GROUPS: Group[] = ["Find", "Panes", "Move", "Resize", "Copy mode", "Tabs", "Sessions", "Other"];
 
 /** What can be pressed, made from the commands, with this platform's keys. */
 export function Keys({ workspace }: { workspace: Workspace }) {
@@ -194,12 +205,14 @@ export function Keys({ workspace }: { workspace: Workspace }) {
   const arranges = !!workspace.model.layouts.value;
   const alone = !!workspace.own;
   const works = (c: Command) =>
-    offered(c.id) && (arranges || c.group === "Find" || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession"));
+    offered(c.id) && (arranges || c.group === "Find" || c.group === "Copy mode" || c.group === "Other" || (c.group === "Sessions" && c.id !== "renameSession"));
   const rows = (group: Group) => {
     const listed = Object.values(commands)
       .filter((c) => c.group === group && (c.keys.length || c.id === "movePane") && !/^(tab|session)\d/.test(c.id) && works(c))
       // It has no key: it is in the pane's menu.
       .map((c): [string, string[]] => [c.label, c.id === "movePane" ? [`${keysOf("menu")[0]}, Arrange`] : keysOf(c.id)]);
+    // Its keys are its own, not commands: see `term/copy.ts`.
+    if (group === "Copy mode") listed.push(...COPY_KEYS);
     if (group === "Find" && !alone) listed.push(["Filter, in the list", ["/"]]);
     // Ten rows would say no more than one.
     if (group === "Sessions" && !alone) listed.push(["Session by number", [`${shown("session1")} … ${shown("session9")}`]]);

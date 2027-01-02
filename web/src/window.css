@@ -768,6 +768,64 @@ dialog::backdrop {
   padding: 0;
 }
 
+/* The search field, where "copy" and the position stand. */
+label.copy-search {
+  display: flex;
+  flex: 0 1 180px;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+input.copy-search {
+  flex: 1;
+  width: 0;
+  min-width: 20px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 7px;
+}
+
+input.copy-search[data-missed] {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 18%, var(--field));
+}
+
+/* In a narrow header the position says it alone, and the field has the room. */
+@container (width < 200px) {
+  .mode .word,
+  label.copy-search > span {
+    display: none;
+  }
+
+  .pane header {
+    gap: 4px;
+    padding: 0 4px;
+  }
+}
+
+/* Said by a screen reader, seen by nobody. */
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: pre;
+}
+
+/* Copy mode's own cursor, over the terminal: the program's is a pale block. */
+.xterm-screen .copy-cursor {
+  position: absolute;
+  z-index: 10;
+  /* The character under it stays readable. */
+  background: color-mix(in srgb, var(--warn) 30%, transparent);
+  box-shadow: inset 0 0 0 1px var(--warn), 0 0 0 1px var(--warn);
+  pointer-events: none;
+}
+
 button.zoomed {
   flex: none;
   height: 22px;
@@ -1456,7 +1514,7 @@ div.status button {
 
 /* What the header says comes before splitting. */
 @container (width < 600px) {
-  .pane header:has(.mode:not(:empty)) button.split {
+  .pane header:has(.mode:not(:empty), .copy-search) button.split {
     display: none;
   }
 }

@@ -40,6 +40,8 @@ export class PaneStream {
   endedHere = () => Date.now() - this.submitted < EXIT_MS;
   /** Called when the password field closes. */
   released?: () => void;
+  /** Called when the pane comes to ask for a password, before a field is made. */
+  prompted?: () => void;
 
   /** Where the attachment was asked for; undefined while detached. */
   private client?: FooClient;

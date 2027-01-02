@@ -1,5 +1,7 @@
 // Everything Foo needs from a terminal, so that the rest can be tested without one.
 
+import type { CopyMode } from "./copy.ts";
+
 export interface TerminalSize {
   cols: number;
   rows: number;
@@ -27,6 +29,8 @@ export interface TerminalView {
   hasKeyboard(): boolean;
   /** Whether the program is on the alternate screen. */
   alternate(): boolean;
+  /** Reading back by keyboard. While it is on, nothing typed or pointed reaches the program. */
+  copy?: CopyMode;
   /** What to tell the program now, if it asked about the focus and the keyboard is here. */
   focusReport(): Uint8Array | undefined;
   /** The cursor's place in the element, in pixels. */

@@ -10,6 +10,7 @@ import { commands, type CommandId, shown, ui, PREFIX } from "../commands.ts";
 import { dragHeader } from "./drag.ts";
 import { PaneStream } from "../pane.ts";
 import { SecretPrompt } from "../secret.ts";
+import type { CopyMode } from "../term/copy.ts";
 import type { CreateView, TerminalView } from "../term/view.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -39,6 +40,50 @@ let typedAt = -Infinity;
 
 const percent = (part: number) => `${part * 100}%`;
 
+/** The words to look for, in the header while they are typed. */
+function Search({ copy, view, down, missed }: { copy: CopyMode; view: TerminalView; down: boolean; missed: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => ref.current!.focus(), []);
+  const close = () => {
+    copy.halt();
+    copy.search.value = undefined;
+    view.focus();
+  };
+  return (
+    <label class="copy-search">
+      <span aria-hidden="true">{down ? "/" : "?"}</span>
+      <input
+        ref={ref}
+        class="copy-search"
+        aria-label={down ? "Search down" : "Search up"}
+        data-missed={missed || undefined}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck={false}
+        onInput={() => {
+          copy.halt();
+          if (missed) copy.search.value = { down, missed: false };
+        }}
+        onKeyDown={(event) => {
+          // Safari says of the key that ends a composition only that it was 229.
+          if (event.isComposing || event.keyCode === 229 || (event.key !== "Enter" && event.key !== "Escape")) return;
+          event.preventDefault();
+          const words = event.currentTarget.value;
+          if (event.key === "Escape" || !words) return close();
+          const answer = (found: boolean) => (found ? close() : void (copy.search.value = { down, missed: true }));
+          const found = copy.find(words, down);
+          if (typeof found === "boolean") answer(found);
+          else void found.then(answer);
+        }}
+        onBlur={(event) => {
+          const input = event.currentTarget;
+          queueMicrotask(() => input.isConnected && document.activeElement !== input && (copy.search.value = undefined));
+        }}
+      />
+    </label>
+  );
+}
+
 /** One for each pane that has a terminal: give it the pane's number as its key. */
 export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props) {
   const { arrangement, model, streams } = workspace;
@@ -46,7 +91,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
   const [made, setMade] = useState<{ stream: PaneStream; view: TerminalView }>();
   const [prompt, setPrompt] = useState<SecretPrompt>();
   /** What the terminal's events are for. */
-  const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
+  const live = useRef<{ view?: TerminalView; stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
   /** To this pane's own program. */
   const own = (bytes: Uint8Array, report = false) => {
     live.prompt?.typed(bytes);
@@ -80,7 +125,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
     let unheard = false;
     void terminals.loadFont().then(() => {
       if (gone) return;
-      view = terminals.createView(ref.current!, {
+      view = live.view = terminals.createView(ref.current!, {
         input,
         report: (bytes) => own(bytes, true),
         resize: () => {
@@ -94,13 +139,15 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
         moved: () => moves.value++,
         // Losing the keyboard to the password field is not leaving the pane.
         focus: (focused, report) => {
-          if (!focused) unheard = !!live.prompt?.open.peek();
+          if (!focused) unheard = !!(live.prompt?.open.peek() || view!.copy?.search.peek());
           // The person's focus, not the page's own.
           else if (!live.giving) workspace.use();
           live.stream?.focused(focused, unheard ? undefined : report);
         },
       });
       const stream = (live.stream = new PaneStream(pane, view));
+      // A password is asked for: the keyboard goes back to where it was typed.
+      stream.prompted = () => view?.copy?.leave();
       stream.typedInto = () => stream.hasKeyboard() || !!live.prompt?.field.focused();
       streams.open(stream);
       setMade({ stream, view });
@@ -168,8 +215,13 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
         // Already open, it only needs the keyboard.
         ref.current!.closest("section")!.querySelector<HTMLElement>("input[type=password]")?.focus();
       },
-      send: input,
-      paste: (text: string) => live.stream?.paste(text),
+      send: (bytes: Uint8Array) => void (live.view?.copy?.on || input(bytes)),
+      // A paste asked for by name ends the reading back.
+      paste: (text: string) => {
+        live.view?.copy?.leave();
+        live.stream?.paste(text);
+      },
+      copy: () => live.view?.copy,
     };
     ui.panes.set(pane, card);
     return () => void (ui.panes.get(pane) === card && ui.panes.delete(pane));
@@ -181,6 +233,9 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
   const over = ui.drag.value?.over;
   const said = ui.said.value;
   const moving = ui.moving.value?.pane === pane;
+  const copy = made?.view.copy;
+  const at = copy?.place.value;
+  const search = copy?.search.value;
   const mode = moving
     ? "Move: arrows, Return keeps, Esc cancels"
     : focused && ui.prefix.value
@@ -237,6 +292,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
       >
         <header
           onPointerDown={(event) => {
+            if ((event.target as Element).matches("input")) return;
             event.preventDefault();
             if ((event.target as Element).closest("button")) return;
             arrangement.focus(pane);
@@ -257,6 +313,11 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
           <span class="folder">{view.folder}</span>
           <span class="fill" />
           <span class="mode" role="status" title={mode || undefined}>{mode}</span>
+          {copy && search ? <Search copy={copy} view={made!.view} down={search.down} missed={search.missed} /> : at && !mode && <span class="mode">
+              <span class="word">copy </span>
+              {at.at}/{at.of}
+            </span>}
+          {copy && <span class="spoken" aria-live="polite">{copy.said.value}</span>}
           {arrangement.zoomed.value === pane && (
             <button class="zoomed" title={`Zoomed (${shown("zoom")})`} onClick={() => commands.zoom.run(pane)}>Zoomed</button>
           )}

@@ -7,6 +7,7 @@ import { isShell } from "./model/programs.ts";
 import { nextNeeding } from "./model/rank.ts";
 import { panesOf, sessionView } from "./model/status.ts";
 import { beside, border, find, layout, type Move, prune, type Rect, shifted, smallest } from "./model/tree.ts";
+import type { CopyMode } from "./term/copy.ts";
 import type { Workspace } from "./workspace.ts";
 
 export const PREFIX = "Ctrl+B";
@@ -42,9 +43,9 @@ export type CommandId =
   | "newTab" | "closeTab" | "renameTab" | "nextTab" | "prevTab" | "lastTab" | TabKey
   | "splitRight" | "splitDown" | "closePane" | "zoom" | "movePane" | "toTab" | "toSession" | "swapPrev" | "swapNext"
   | Way | "nextPane" | "lastPane" | Resize | "paste" | "password" | "menu" | "keys" | "undock" | "reopen"
-  | "picker" | "pickSession" | "filter" | "activity" | "nextNeeds";
+  | "picker" | "pickSession" | "filter" | "activity" | "nextNeeds" | "copyMode" | "copyPage";
 
-export type Group = "Find" | "Sessions" | "Tabs" | "Panes" | "Move" | "Resize" | "Other";
+export type Group = "Find" | "Sessions" | "Tabs" | "Panes" | "Move" | "Resize" | "Copy mode" | "Other";
 
 export interface Command {
   id: CommandId;
@@ -106,7 +107,7 @@ export interface Ui {
   /** Said in a pane's header. */
   said: Signal<{ pane: number; text: string } | undefined>;
   /** What each pane's card can be asked for. */
-  panes: Map<number, { password(): void; send(bytes: Uint8Array): void; paste(text: string): void }>;
+  panes: Map<number, { password(): void; send(bytes: Uint8Array): void; paste(text: string): void; copy(): CopyMode | undefined }>;
 }
 
 const state = (): Ui => ({
@@ -396,6 +397,16 @@ const nextTab = (by: number) => () => {
 
 const lastSession = () => workspace.arrangement.order.value.find((id) => id !== current()?.session && workspace.here(id));
 
+/** Not while a password is asked for, which is not to be read past. */
+const readable = (id: number) => !workspace.model.panes.value.get(id)?.asksSecret && ui.panes.get(id)?.copy();
+const reading = (label: string, key: string, page: boolean) =>
+  pane(label, "Copy mode", [after(key)], readable, (id) => {
+    workspace.arrangement.focus(id);
+    const copy = ui.panes.get(id)?.copy();
+    copy?.enter();
+    if (page) copy?.page(-1);
+  });
+
 const split = (label: string, down: boolean, keys: Shortcut[]) =>
   pane(label, "Panes", keys, (id) => layouts() && here(id), (id) => void workspace.split(id, down));
 
@@ -543,6 +554,8 @@ const DEFS: Record<CommandId, Def> = {
     ]),
   ) as Record<Resize, Def>),
 
+  copyMode: reading("Scroll back and copy", "[", false),
+  copyPage: reading("Scroll back a page", "PageUp", true),
   paste: pane("Paste", "Other", [after("]")], (id) => ui.panes.has(id), (id) => void paste(id)),
   password: pane("Password field", "Other", [everywhere("KeyP")], (id) => ui.panes.has(id), (id) => ui.panes.get(id)?.password()),
   menu: pane("Pane menu", "Other", [after(">")], (id) => here(id), (id) => {
@@ -570,7 +583,7 @@ export const commands = Object.fromEntries(
 ) as Record<CommandId, Command>;
 
 /** What makes sense for one tab with no list: all a window of its own offers. */
-const ALONE = /^(split|resize|swap|closePane|zoom|movePane|left|right|up|down|nextPane|lastPane|paste|password|menu|keys|undock)/;
+const ALONE = /^(split|resize|swap|closePane|zoom|movePane|left|right|up|down|nextPane|lastPane|paste|password|menu|keys|undock|copy)/;
 export const offered = (id: CommandId) => !workspace?.own || ALONE.test(id);
 
 /**
@@ -633,7 +646,7 @@ export function afterPrefix(
   )?.id;
 }
 
-const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Slash: "/", Period: "." };
+const NAMES: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Slash: "/", Period: ".", PageUp: "Page Up" };
 
 function written(k: Shortcut, isMac: boolean): string {
   const name = k.prefix ? (NAMES[k.key!] ?? k.key!) : (NAMES[k.code!] ?? k.code!.replace(/^(Key|Digit)/, ""));

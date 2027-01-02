@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { CopyMode } from "./copy.ts";
 import { swallowQueries } from "./queries.ts";
 import { FOCUS_IN, FOCUS_OUT, isMouse, isReport } from "./reports.ts";
 import type { CreateView, TerminalView } from "./view.ts";
@@ -22,11 +23,32 @@ export function openLink(event: MouseEvent, uri: string): void {
   if ((event.ctrlKey || event.metaKey) && /^https?:\/\//i.test(uri)) window.open(uri, "_blank", "noopener,noreferrer");
 }
 
+/**
+ * The page's one way to the clipboard; without https, the browser's own copying,
+ * which WebKit does only of text selected in the field with the keyboard.
+ */
+function clip(text: string, field: HTMLTextAreaElement): Promise<void> {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  field.value = text;
+  field.select();
+  const done = document.execCommand("copy");
+  field.value = "";
+  return done ? Promise.resolve() : Promise.reject(new Error("refused"));
+}
+
 export const createView: CreateView = (el, on) => {
   const light = matchMedia("(prefers-color-scheme: light)");
   let ground = "--term";
+  /** In copy mode the program's cursor is not shown, as tmux shows only its own. */
+  let reading = false;
   const colors = () => ({
-    theme: { background: css(ground), foreground: css("--term-text"), cursor: css("--term-text"), selectionBackground: css("--term-select") },
+    theme: {
+      background: css(ground),
+      foreground: css("--term-text"),
+      cursor: reading ? "#00000000" : css("--term-text"),
+      cursorAccent: reading ? css("--term-text") : undefined,
+      selectionBackground: css("--term-select"),
+    },
     // The palette is made for a dark ground.
     minimumContrastRatio: light.matches ? 4.5 : 1,
   });
@@ -76,10 +98,7 @@ export const createView: CreateView = (el, on) => {
   term.attachCustomKeyEventHandler((event) => {
     if (!(event.ctrlKey && event.shiftKey && event.code === "KeyC")) return true;
     event.preventDefault();
-    if (event.type === "keydown" && term.hasSelection()) {
-      if (navigator.clipboard) void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
-      else document.execCommand("copy");
-    }
+    if (event.type === "keydown" && term.hasSelection()) void clip(term.getSelection(), term.textarea!).catch(() => {});
     return false;
   });
 
@@ -94,11 +113,12 @@ export const createView: CreateView = (el, on) => {
     // Not there: xterm.js has sent it already, for a key that ended it.
     if (!data || at < 0) return;
     textarea.value = textarea.value.slice(0, at) + textarea.value.slice(at + data.length);
-    term.input(data);
+    if (!copy.on) term.input(data);
   });
 
   const encoder = new TextEncoder();
-  const paste = (text: string) => term.paste(text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
+  // Not while reading back, where xterm.js would also jump to the end for it.
+  const paste = (text: string) => void (copy.on || term.paste(text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")));
   // Pastes are taken over, without control characters but tab and the ends of
   // lines: xterm.js brackets the text as it is, and one could end the paste
   // early or act on the terminal. Nor can it then look like a report. Dropped
@@ -115,8 +135,17 @@ export const createView: CreateView = (el, on) => {
   // Whether a pointer event is being handled: the wheel and an Alt click make
   // arrow keys, which only this tells from typed ones.
   const pointing = () => /^(wheel|mouse|pointer|touch)|gesture/.test(window.event?.type ?? "");
+  const copy = new CopyMode(term, el, {
+    clip: (text) => clip(text, term.textarea!),
+    changed: (on) => {
+      reading = on;
+      // No input method composes while the keys are the page's.
+      term.textarea!.readOnly = on;
+      recolor();
+    },
+  });
   term.onData((data) => {
-    if (isReport(data)) return;
+    if (isReport(data) || copy.on) return;
     const bytes = encoder.encode(data);
     if (isMouse(data) || pointing()) on.report(bytes);
     else on.input(bytes);
@@ -129,7 +158,7 @@ export const createView: CreateView = (el, on) => {
   };
   term.textarea!.addEventListener("focus", focus(true));
   term.textarea!.addEventListener("blur", focus(false));
-  term.onBinary((data) => on.report(Uint8Array.from(data, (c) => c.charCodeAt(0))));
+  term.onBinary((data) => void (copy.on || on.report(Uint8Array.from(data, (c) => c.charCodeAt(0)))));
 
   term.onWriteParsed(() => on.printed());
   term.onScroll(() => on.moved());
@@ -147,20 +176,27 @@ export const createView: CreateView = (el, on) => {
 
   const observer = new ResizeObserver(() => on.resize());
   observer.observe(el);
-  const recolor = () => Object.assign(term.options, colors());
+  function recolor() {
+    Object.assign(term.options, colors());
+  }
   light.addEventListener("change", recolor);
 
   const hasKeyboard = () => document.activeElement === term.textarea;
   const write = (bytes: Uint8Array) => new Promise<void>((done) => term.write(bytes, done));
   /** Also what programs changed: the mode for clusters, and the colours. */
   const reset = () => {
+    copy.lost();
     term.reset();
     widths.reset();
     recolor();
   };
   return {
     size,
-    setSize: (cols, rows) => term.resize(cols, rows),
+    setSize: (cols, rows) => {
+      term.resize(cols, rows);
+      copy.resized();
+    },
+    copy,
     write,
     restore: (bytes) => {
       reset();
@@ -192,6 +228,7 @@ export const createView: CreateView = (el, on) => {
       return Array.from({ length: term.rows }, (_, y) => buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? "").join("\n");
     },
     dispose: () => {
+      copy.dispose();
       draw(false);
       observer.disconnect();
       light.removeEventListener("change", recolor);

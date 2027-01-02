@@ -1,8 +1,9 @@
 // The keyboard: the prefix and the key after it, the repeating arrows, the Move
 // mode and the chords. It listens before anything else does, and what it takes
 // reaches neither a terminal nor a field. Nothing here waits on a timer.
-import { afterPrefix, atRow, type CommandId, commands, mac, shortcut, ui, type Way } from "./commands.ts";
+import { afterPrefix, atRow, type CommandId, commands, mac, say, shortcut, ui, type Way } from "./commands.ts";
 import { beside, layout, type Move, moved, neighbour } from "./model/tree.ts";
+import { withCtrl } from "./term/copy.ts";
 import type { Workspace } from "./workspace.ts";
 
 /** After an arrow's command, more arrows need no prefix for this long, as tmux's `-r`. */
@@ -24,7 +25,7 @@ function walks(key: string, from: EventTarget | null, to: EventTarget | null): b
 }
 
 /** Where the keys are their own. */
-const OWN = "dialog, [role=menu], .rename";
+const OWN = "dialog, [role=menu], .rename, .copy-search";
 const AFTER_KEY = ["keypress", "beforeinput", "input", "compositionstart", "compositionupdate", "compositionend", "paste"] as const;
 
 export const isPrefix = (event: KeyboardEvent) =>
@@ -72,7 +73,7 @@ export function install(workspace: Workspace): () => void {
    * The keys that are down: where each was pressed, and whether its repeats are
    * to type nothing. Held, a key goes on only where it was pressed.
    */
-  const down = new Map<string, { at: EventTarget | null; pane: number; spent?: boolean; again?: CommandId }>();
+  const down = new Map<string, { at: EventTarget | null; pane: number; spent?: boolean; again?: CommandId; copy?: boolean }>();
   const codeOf = (event: KeyboardEvent) => event.code || event.key;
 
   const eat = (event: Event) => {
@@ -82,6 +83,14 @@ export function install(workspace: Workspace): () => void {
     event.preventDefault();
     event.stopImmediatePropagation();
     eating = true;
+  };
+  /** The focused pane's copy mode, if it is on and `at` is the pane's card or terminal. */
+  const reading = (at: EventTarget | null) => {
+    const el = at as Element | null;
+    const pane = arrangement.focused.peek();
+    if (!el?.matches?.(".pane, .term textarea") || el.closest(".pane")?.getAttribute("data-pane") !== String(pane)) return;
+    const copy = ui.panes.get(pane)?.copy();
+    return copy?.on ? copy : undefined;
   };
   const end = () => void (ui.prefix.value = false);
   const run = (id: CommandId | undefined) => {
@@ -134,6 +143,8 @@ export function install(workspace: Workspace): () => void {
     const pane = arrangement.focused.peek();
     const key = down.get(code);
     if (!event.repeat || !key) down.set(code, { at: event.target, pane });
+    // Held as the mode ends, it types nothing.
+    else if (key.copy && !ui.panes.get(key.pane)?.copy()?.on) return eat(event);
     else if (key.again && !owner && key.at === event.target && key.pane === pane) {
       // An arrow that resizes, for as long as it stays down.
       eat(event);
@@ -204,21 +215,36 @@ export function install(workspace: Workspace): () => void {
       return;
     }
     const id = shortcut(event, mac);
-    if (!id) return;
-    eat(event);
-    // Held down, a shortcut counts once.
-    if (!event.repeat) run(id);
+    if (id) {
+      eat(event);
+      // Held down, a shortcut counts once.
+      if (!event.repeat) run(id);
+      return;
+    }
+    const copy = reading(event.target);
+    if (!copy || MODIFIERS.has(event.key)) return;
+    // Nothing reaches the terminal. The browser keeps ⌘, the function keys, and
+    // the Ctrl keys the mode has no use for, as the ones that zoom.
+    event.stopImmediatePropagation();
+    if (event.metaKey || /^F\d+$/.test(event.key) || (event.ctrlKey && !event.altKey && !withCtrl(event))) return;
+    event.preventDefault();
+    eating = true;
+    const held = down.get(code);
+    if (held) held.copy = true;
+    if (event.isComposing || event.key === "Process" || event.key === "Dead") return;
+    copy.key(event, () => say(pane, "The browser refused to copy."));
   };
 
   const follows = (event: Event) => {
     const mode = ui.moving.peek();
     // With nothing of the page's waiting, a composition that begins is the
     // person's own, whether or not the one before it was seen to end.
-    if (event.type === "compositionstart" && !ui.prefix.peek() && !mode && !tail) {
+    const read = reading(event.target);
+    if (event.type === "compositionstart" && !ui.prefix.peek() && !mode && !tail && !read) {
       composing = eating = false;
       return;
     }
-    if (!eating && !composing && !tail && !mode && !ui.prefix.peek()) return;
+    if (!eating && !composing && !tail && !mode && !read && !ui.prefix.peek()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const { data, isComposing } = event as InputEvent;

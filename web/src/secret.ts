@@ -82,7 +82,10 @@ export class SecretPrompt {
     this.stop = effect(() => {
       const state = pane.state.value;
       const { asksSecret, canCheckSecret } = info.value;
-      untracked(() => this.changed(state, asksSecret && canCheckSecret));
+      untracked(() => {
+        if (asksSecret) pane.prompted?.();
+        this.changed(state, asksSecret && canCheckSecret);
+      });
     });
   }
 
@@ -106,6 +109,7 @@ export class SecretPrompt {
   openByHand(): void {
     if (this.pane.state.peek() !== "live") return;
     clearTimeout(this.timer);
+    this.pane.prompted?.();
     this.takes = true;
     if (this.state === "closed") this.to(this.asking ? "asking" : "byHand");
   }

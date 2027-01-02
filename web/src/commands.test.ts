@@ -66,12 +66,12 @@ it("reads the keys after the prefix by event.key, as tmux does", () => {
   const tmux: Record<string, CommandId> = {
     "%": "splitRight", '"': "splitDown", o: "nextPane", ";": "lastPane", x: "closePane", z: "zoom", "{": "swapPrev", "}": "swapNext",
     "!": "toTab", c: "newTab", n: "nextTab", p: "prevTab", l: "lastTab", ",": "renameTab", "&": "closeTab", "(": "prevSession",
-    ")": "nextSession", L: "lastSession", $: "renameSession", d: "takeOut", s: "pickSession", w: "picker", "]": "paste", "?": "keys", ">": "menu", 0: "tab0", 9: "tab9",
+    ")": "nextSession", L: "lastSession", $: "renameSession", d: "takeOut", s: "pickSession", w: "picker", "]": "paste", "[": "copyMode", PageUp: "copyPage", "?": "keys", ">": "menu", 0: "tab0", 9: "tab9",
   };
   for (const [k, id] of Object.entries(tmux)) expect([k, after(k, { shiftKey: true })]).toEqual([k, id]);
   expect([after("ArrowLeft"), after("ArrowUp", { ctrlKey: true }), after("ArrowDown", { altKey: true })]).toEqual(["left", "resizeUp", "resizeDownMore"]);
   // Not yet offered, and what is no key of tmux's.
-  for (const k of ["[", "PageUp", "q", "Escape", "Enter"]) expect(after(k)).toBeUndefined();
+  for (const k of ["q", "Escape", "Enter"]) expect(after(k)).toBeUndefined();
   expect([after("x", { ctrlKey: true }), after("x", { metaKey: true }), after("x", { altKey: true }), after("ArrowLeft", { shiftKey: true })]).toEqual([
     undefined, undefined, undefined, undefined,
   ]);
