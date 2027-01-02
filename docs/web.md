@@ -112,19 +112,22 @@ copy it. Browsers also restrict the clipboard there.
 
 ## Shell integration
 A login shell started by Foo marks its prompts and commands (OSC 133) and
-reports its folder (OSC 7): bash 4.4 or later, zsh and fish 3 or later. No
-startup file is changed, and shells started from that one are left alone. To
+reports its folder (OSC 7): bash 5.1 or later, zsh and fish 3 or later. The
+marks are printed by hooks: `PS1`, `PROMPT` and the like are left as they are.
+No startup file is changed, and shells started from that one are left alone. To
 turn it off, put this at the top of `config.toml`; new shells read it:
 
 ```toml
 shell_integration = false
 ```
 
-- A shell is left without marks when they could change how it behaves: a system
-  `zshenv` that sets `ZDOTDIR`, a home with no zsh startup file, a `DEBUG` trap
-  without bash-preexec, an exported `PS0` or `PROMPT_COMMAND`, or a
-  `conf.d/foo.fish` of your own.
-- A theme that replaces zsh's hooks removes the marks.
+- A shell is left without marks when they could change how it behaves: an older
+  bash, a system `zshenv` that sets `ZDOTDIR`, a home with no zsh startup file,
+  a `DEBUG` trap without bash-preexec, an exported or read-only `PS0` or
+  `PROMPT_COMMAND`, `set -a` on in bash, an exported function whose name bash's
+  posix mode would lose, or a `conf.d/foo.fish` of your own.
+- A theme that replaces zsh's hooks removes the marks. Taking the hooks out
+  after the first command leaves that command shown as running.
 - bash, and zsh without `prompt_sp` and `prompt_cr`, mark a prompt with
   `133;P`, since `A` would start a new line on the server's screen only.
 - A prompt theme may send the marks too; that does no harm.
@@ -132,6 +135,15 @@ shell_integration = false
   shown as running.
 - fish 4 marks commands itself, on or off. It ends a command when `read` shows
   its prompt, so closing the pane then counts the shell as idle.
+
+Where a shell still differs from one without Foo:
+- `set -e` in a bash startup file does not end the shell when a later command
+  there fails.
+- `$0` inside `.zshenv` is not that file's path.
+- A distribution's fish 3, with `XDG_DATA_DIRS` unset, also reads `conf.d` files
+  under `/usr/local/share/fish`.
+- bash older than 5.1: after a startup file ending in `return N`, the first `$?`
+  is N rather than the status before it.
 
 ## Passwords
 When a program asks for a password, a field opens at the prompt. A password

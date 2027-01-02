@@ -78,14 +78,22 @@ pub fn prepare(shell: &Path, runtime: &Path, env: &mut Vec<(OsString, OsString)>
             // One already in posix mode stays in it. bash expands ENV, so a
             // path with these in it would not be found.
             let path = script.as_os_str().as_encoded_bytes();
-            if var("POSIXLY_CORRECT").is_some() || path.iter().any(|b| b"$`\\".contains(b)) {
+            if var("POSIXLY_CORRECT").is_some()
+                || path.iter().any(|b| b"$`\\".contains(b))
+                || std::env::vars_os().any(|(name, _)| lost_in_posix_mode(&name))
+            {
                 return Vec::new();
             }
             if let Some(theirs) = var("ENV") {
                 set("_foo_env", theirs);
             }
-            if var("HISTFILE").is_some() {
-                set("_foo_histfile", "1".into());
+            for (name, flag) in [
+                ("HISTFILE", "_foo_histfile"),
+                ("MAILCHECK", "_foo_mailcheck"),
+            ] {
+                if var(name).is_some() {
+                    set(flag, "1".into());
+                }
             }
             set("ENV", script.into());
             vec!["--posix".into()]
@@ -124,6 +132,16 @@ pub fn prepare(shell: &Path, runtime: &Path, env: &mut Vec<(OsString, OsString)>
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether `name` is an exported function that bash in posix mode does not take
+/// in, as it allows fewer characters in a name.
+fn lost_in_posix_mode(name: &OsStr) -> bool {
+    let function = name
+        .as_encoded_bytes()
+        .strip_prefix(b"BASH_FUNC_")
+        .and_then(|rest| rest.strip_suffix(b"%%"));
+    function.is_some_and(|f| !f.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
 /// Whether the system's zshenv, read before ours, may choose a ZDOTDIR of its

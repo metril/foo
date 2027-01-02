@@ -272,9 +272,9 @@ fn marks_surround_a_command_and_carry_its_status() {
             ("C", prompt),
             "{marks:?}"
         );
-        // fish 3 is given no B.
-        if kind != Fish || marks_itself(kind, path) {
-            assert_eq!(marks[at + 2], "B", "{marks:?}");
+        // Nothing in Foo reads B, so the prompt is left as it is.
+        if !marks_itself(kind, path) {
+            assert!(marks.iter().all(|m| m != "B"), "{marks:?}");
         }
         let all = t.output();
         let output = find(all, "OUTPUT");
@@ -325,7 +325,9 @@ fn environment(host: &Host, on: bool) -> BTreeSet<String> {
         }
         Fish => {
             "begin; echo status=$status; env; status is-login; echo login=$status; \
-             set -S XDG_DATA_DIRS; fish -c env; end"
+             set -S XDG_DATA_DIRS; \
+             printf '%s\\n' $fish_function_path $fish_complete_path $__fish_vendor_confdirs \
+             $__fish_vendor_functionsdirs $__fish_vendor_completionsdirs; fish -c env; end"
         }
     };
     let mut t = host.open();
@@ -554,10 +556,7 @@ fn odd_startup_files(only: Kind) {
 fn what_takes_the_hooks_out_leaves_no_command_open() {
     each(|kind, path| {
         let lines: &[&str] = match kind {
-            Bash => &[
-                "PROMPT_COMMAND=:",
-                "unset PROMPT_COMMAND; PROMPT_COMMAND=()",
-            ],
+            Bash => &["PROMPT_COMMAND=()"],
             Zsh => &["precmd_functions=()"],
             Fish => return,
         };
@@ -568,12 +567,8 @@ fn what_takes_the_hooks_out_leaves_no_command_open() {
         t.run("true");
         t.run("true");
         let marks = t.marks();
-        match kind {
-            // The first element was replaced; the last still closes.
-            Bash => assert!(t.closed(), "{marks:?}"),
-            // Only the command that did it is left open.
-            _ => assert_eq!(t.commands(), 2, "{marks:?}"),
-        }
+        // Only the command that did it is left open.
+        assert_eq!(t.commands(), 2, "{kind:?} {marks:?}");
     });
 }
 
@@ -725,9 +720,9 @@ fn an_installer_waiting_for_the_first_prompt_stays_last() {
         t.sync();
         t.run("declare -p PROMPT_COMMAND > $HOME/hooks");
         let hooks = fs::read_to_string(host.home().join("hooks")).unwrap();
-        let (ours, installer) = (hooks.find("_foo_after"), hooks.find("__bp_install "));
+        let (ours, installer) = (hooks.find("_foo_prompt"), hooks.find("__bp_install "));
         assert!(ours.is_some() && ours < installer, "{hooks}");
-        assert_eq!(hooks.matches("_foo_after").count(), 1, "{hooks}");
+        assert_eq!(hooks.matches("_foo_prompt").count(), 1, "{hooks}");
         let all = String::from_utf8_lossy(t.output());
         assert!(!all.contains("not a valid identifier"), "{all}");
     }
@@ -791,6 +786,303 @@ fn marks_sent_twice_still_give_the_status() {
     t.sync();
     let marks = t.marks();
     assert_eq!(marks.iter().filter(|m| *m == "D;7").count(), 2, "{marks:?}");
+}
+
+/// Lines typed one after another, each given a prompt, on and off. Each may
+/// write to `$OUT`; what they wrote must be the same.
+fn same(host: &Host, lines: &[&str]) -> BTreeSet<String> {
+    let seen = |on: bool| {
+        host.integration(on);
+        let out = host.out(if on { "same-on" } else { "same-off" });
+        let _ = fs::remove_file(&out);
+        let mut t = host.open();
+        for line in lines {
+            t.send(&format!(
+                "{}\r",
+                line.replace("$OUT", out.to_str().unwrap())
+            ));
+        }
+        t.sync();
+        let text = fs::read_to_string(out).unwrap_or_default();
+        text.lines().map(str::to_owned).collect::<BTreeSet<_>>()
+    };
+    let (on, off) = (seen(true), seen(false));
+    let differ: Vec<_> = on
+        .symmetric_difference(&off)
+        .filter(|l| !allowed(host.kind, l))
+        .collect();
+    assert!(differ.is_empty(), "{:?}: {differ:#?}", host.kind);
+    off
+}
+
+/// Ours, what holds our hooks, and what differs between any two shells.
+fn allowed(kind: Kind, line: &str) -> bool {
+    let names: &[&str] = match kind {
+        Bash => &[
+            "FOO_PANE",
+            "_foo",
+            "PROMPT_COMMAND",
+            "PS0",
+            "RANDOM",
+            "SECONDS",
+            "EPOCH",
+            "BASHPID",
+            "PPID",
+            "BASH_MONOSECONDS",
+            "systemd_osc_context",
+        ],
+        _ => &[
+            "FOO_PANE",
+            "_foo",
+            "precmd_functions",
+            "preexec_functions",
+            "RANDOM",
+            "SECONDS",
+            "EPOCH",
+            "PPID",
+            "TTY=",
+            "'$'=",
+        ],
+    };
+    names.iter().any(|n| line.contains(n))
+}
+
+#[test]
+fn the_variables_and_functions_are_as_without_foo_after_some_prompts() {
+    each(|kind, path| {
+        let dump = match kind {
+            Bash => "{ declare -p; declare -F; shopt; set -o; trap -p; } > $OUT",
+            Zsh => "{ typeset -p; print -l ${(ok)functions}; setopt; trap; } > $OUT",
+            Fish => return,
+        };
+        same(
+            &Host::new(kind, path),
+            &["true", "false", "cd /usr/share", "", "echo a b", dump],
+        );
+    });
+}
+
+#[test]
+fn a_prompt_changes_nothing_a_command_can_see() {
+    each(|kind, path| {
+        let lines: &[&str] = match kind {
+            Bash => &[
+                "[[ abc =~ (b) ]]",
+                "cd /usr/share",
+                "echo \"m ${BASH_REMATCH[*]}\" >> $OUT",
+                "false|true|(exit 3)",
+                "echo \"s $? ${PIPESTATUS[*]}\" >> $OUT",
+                "true one two",
+                "echo \"u $_\" >> $OUT",
+                "getopts ab o -a -b",
+                "cd /",
+                "echo \"g $OPTIND $o\" >> $OUT",
+                "IFS=:",
+                "cd /usr",
+                "echo \"i ${IFS@Q} $-\" >> $OUT",
+            ],
+            Zsh => &[
+                "[[ abc =~ (b) ]]",
+                "exec 3>&1",
+                "cd /usr/share",
+                "echo \"m $MATCH $match $mbegin $mend\" >> $OUT",
+                "false|true|(exit 3)",
+                "echo \"s $? $pipestatus\" >> $OUT",
+                "true one two",
+                "echo \"u $_\" >> $OUT",
+                "getopts ab o -a -b",
+                "cd /",
+                "echo \"g $OPTIND $o\" >> $OUT",
+                "IFS=:",
+                "cd /usr",
+                "echo \"i ${(q)IFS} $-\" >> $OUT",
+            ],
+            Fish => return,
+        };
+        let host = Host::new(kind, path);
+        if kind == Bash {
+            // As a prompt that shows the branch does.
+            host.file(".profile", "PROMPT_COMMAND='PS1=\"> \"'\n");
+        }
+        let off = same(&host, lines);
+        assert_eq!(off.len(), 5, "{kind:?} {off:?}");
+    });
+}
+
+#[test]
+fn a_prompt_command_that_is_added_to_keeps_the_status() {
+    let Some(path) = Bash.find() else { return };
+    let host = Host::new(Bash, &path);
+    host.file(".profile", "PROMPT_COMMAND=\"true; $PROMPT_COMMAND\"\n");
+    let mut t = host.open();
+    t.sync();
+    let sevens = |t: &Term| t.marks().iter().filter(|m| *m == "D;7").count();
+    for (n, line) in [
+        "true",
+        "PROMPT_COMMAND=\"history -a; $PROMPT_COMMAND\"",
+        // As sourcing .bashrc again does.
+        ". ~/.profile",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        t.run(line);
+        t.run("sh -c 'exit 7'");
+        assert!(sevens(&t) == n + 1 && t.closed(), "{line}: {:?}", t.marks());
+    }
+}
+
+#[test]
+fn tracing_shows_nothing_of_ours() {
+    each(|kind, path| {
+        let file = match kind {
+            Bash => ".profile",
+            Zsh => ".zshrc",
+            Fish => return,
+        };
+        for startup in ["", "set -x\n"] {
+            let host = Host::new(kind, path);
+            host.file(file, startup);
+            let mut t = host.open();
+            t.sync();
+            for line in ["set -x", "cd /usr/share", "false", "set +x"] {
+                t.run(line);
+            }
+            let all = String::from_utf8_lossy(t.output());
+            // A trace line starts with `+`.
+            let ours: Vec<_> = all
+                .split(['\r', '\n'])
+                // A mark may precede it on the same line.
+                .filter_map(|l| l.find('+').map(|at| &l[at..]))
+                .filter(|l| ["_foo", "]133", "]7;"].iter().any(|n| l.contains(n)))
+                .collect();
+            assert!(ours.is_empty(), "{kind:?} {startup:?} {ours:#?}");
+            assert!(t.closed() && t.commands() > 4, "{:?}", t.marks());
+        }
+    });
+}
+
+#[test]
+fn read_only_and_exported_variables_say_nothing_and_pass_nothing_on() {
+    each(|kind, path| {
+        type Case = (&'static str, &'static [&'static str]);
+        let cases: &[Case] = match kind {
+            Bash => &[
+                ("", &["export PS1=\"(v) $PS1\""]),
+                ("", &["set -a", "true", "false"]),
+                ("", &["readonly PS1 PS0 PROMPT_COMMAND"]),
+                ("set -a\n", &[]),
+                ("readonly PROMPT_COMMAND=:\n", &[]),
+                ("readonly PS0=x\n", &[]),
+                ("export PROMPT_COMMAND=:\n", &[]),
+                ("export LC_ALL=C.UTF-8; readonly LC_ALL\n", &["cd /usr"]),
+                ("readonly i=1 c=2 n=3 url=4 code=5\n", &["cd /usr"]),
+            ],
+            Zsh => &[
+                ("", &["export PS1=\"(v) $PS1\""]),
+                ("", &["set -a", "true", "false"]),
+                ("", &["readonly PS1"]),
+                ("setopt allexport\n", &["true"]),
+                ("readonly PS1\n", &[]),
+                ("readonly i=1 c=2 out=3 url=4 code=5\n", &["cd /usr"]),
+                ("typeset -r preexec_functions\n", &[]),
+            ],
+            Fish => return,
+        };
+        for &(startup, lines) in cases {
+            let host = Host::new(kind, path);
+            host.file(if kind == Bash { ".profile" } else { ".zshrc" }, startup);
+            let shell = kind.name();
+            let dump = format!("{{ env; {shell} -c env; }} > $OUT; {shell} -ic true 2>> $OUT");
+            let mut all = lines.to_vec();
+            all.extend(["false", &dump]);
+            let mut t = host.open();
+            let out = host.out("env");
+            for line in &all {
+                t.send(&format!(
+                    "{}\r",
+                    line.replace("$OUT", out.to_str().unwrap())
+                ));
+            }
+            t.sync();
+            let env = host.read("env");
+            assert!(
+                !env.contains("_foo"),
+                "{kind:?} {startup:?} {lines:?}: {env}"
+            );
+            let seen = String::from_utf8_lossy(t.output());
+            for word in ["read-only", "readonly variable", "_foo", "not found"] {
+                let said = seen.lines().any(|l| l.contains(word));
+                assert!(!said, "{kind:?} {startup:?} {lines:?}: {seen}");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_function_posix_mode_would_lose_leaves_bash_alone() {
+    let Some(path) = Bash.find() else { return };
+    let host = Host::stopped(Bash, &path).started(&[("BASH_FUNC_a-b%%", "() { echo ab; }")]);
+    let off = same(&host, &["declare -F a-b >> $OUT"]);
+    assert_eq!(off.len(), 1, "{off:?}");
+    let mut t = host.open();
+    t.sync();
+    assert_eq!(t.marks(), Vec::<String>::new());
+}
+
+#[test]
+fn a_startup_file_that_returns_early_gives_the_same_status() {
+    each(|kind, path| {
+        let file = match kind {
+            Bash => ".profile",
+            Zsh => ".zshenv",
+            Fish => return,
+        };
+        for text in [
+            "true\nreturn 3\n",
+            "(exit 5)\nreturn 3\n",
+            "false\nreturn\n",
+            "(exit 4)\n",
+            "inner() { return 2; }\ninner\n",
+        ] {
+            let host = Host::new(kind, path);
+            host.file(file, text);
+            let off = same(&host, &["echo \"s $?\" >> $OUT"]);
+            assert_eq!(off.len(), 1, "{kind:?} {text:?}");
+        }
+    });
+}
+
+#[test]
+fn ctrl_c_in_a_startup_file_leaves_nothing_of_ours() {
+    each(|kind, path| {
+        let (file, dump) = match kind {
+            Bash => (
+                ".profile",
+                "{ echo \"s $?\"; declare -F; trap -p; compgen -v _foo; }",
+            ),
+            Zsh => (".zshenv", "{ echo \"s $?\"; typeset +m '_foo*'; trap; }"),
+            Fish => return,
+        };
+        let run = |on: bool| {
+            let host = Host::new(kind, path);
+            host.file(file, "echo RUN\"\"NING\nsleep 20\n");
+            host.integration(on);
+            let mut t = host.open();
+            t.c.see(t.pane, "RUNNING");
+            t.send("\x03");
+            t.c.listen(Duration::from_millis(500));
+            let out = host.out("left");
+            t.run(&format!("{dump} > {}", out.display()));
+            host.read("left")
+        };
+        let (on, off) = (run(true), run(false));
+        match kind {
+            // zsh goes on to the next file, and its marks with it.
+            Zsh => assert_eq!(on.lines().next(), off.lines().next(), "{on}"),
+            _ => assert_eq!(on, off),
+        }
+    });
 }
 
 #[test]

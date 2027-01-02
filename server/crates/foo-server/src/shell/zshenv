@@ -1,6 +1,7 @@
 # Foo points ZDOTDIR here for a login zsh, so this is read in place of your
 # .zshenv. It puts ZDOTDIR back, asks for the marks from the first prompt on
-# (OSC 133 and OSC 7), and reads your .zshenv.
+# (OSC 133 and OSC 7), and reads your .zshenv. The prompt and its variables are
+# left alone.
 if [[ -n ${_foo_zdotdir+x} ]]; then
   builtin export ZDOTDIR="$_foo_zdotdir"
   builtin unset _foo_zdotdir
@@ -8,66 +9,68 @@ else
   builtin unset ZDOTDIR
 fi
 
-# Defined before your files are read, so that no alias of yours applies.
+# Defined before your files are read, so that no alias of yours applies. Each
+# hook is redirected, so that `set -x` shows nothing of it.
 if [[ -o interactive ]]; then
   builtin typeset -g +x _foo_folder= _foo_open= _foo_ready=
-  builtin typeset -g +x _foo_b=$'%{\e]133;B\a%}'
 
   # The marks that go before a prompt.
   _foo_precmd() {
-    builtin local code=$? percent= mark='A'
-    [[ -o promptpercent ]] && percent=1
-    # A starts a new line on the server's screen, and not on the one you look
-    # at, unless zsh has already made sure of the first column; P never does.
-    [[ -o promptsp && -o promptcr ]] || mark='P;k=i'
-    builtin emulate -L zsh
-    builtin local out=
-    if [[ -n $_foo_open ]]; then
-      out=$'\e]133;D;'$code$'\a'
-      _foo_open=
-    fi
-    if [[ $PWD != "$_foo_folder" ]]; then
-      _foo_folder=$PWD
-      () {
-        builtin setopt localoptions nomultibyte
-        builtin local c url=
-        for c in ${(s::)PWD}; do
-          if [[ $c == [a-zA-Z0-9/._~-] ]]; then
-            url+=$c
-          else
-            url+=%${(l:2::0:)$(([##16] #c))}
-          fi
-        done
-        out+=$'\e]7;file://'$HOST$url$'\a'
-      }
-    fi
-    out+=$'\e]133;'$mark$'\a'
-    { builtin print -rn -- "$out" >/dev/tty } 2>/dev/null
-    _foo_ready=1
-    # An exported prompt would pass the mark on, and a final % would take it in.
-    if [[ -n $percent && ${(t)PS1} != *export* && $PS1 != *"$_foo_b"* && $PS1 != *% ]]; then
-      PS1=$PS1$_foo_b
-    fi
+    {
+      builtin local _foo_code=$? _foo_mark=A
+      # A starts a new line on the server's screen, and not on the one you look
+      # at, unless zsh has already made sure of the first column; P never does.
+      [[ -o promptsp && -o promptcr ]] || _foo_mark='P;k=i'
+      builtin emulate -L zsh
+      builtin local _foo_out=
+      if [[ -n $_foo_open ]]; then
+        _foo_out=$'\e]133;D;'$_foo_code$'\a'
+        _foo_open=
+      fi
+      if [[ $PWD != "$_foo_folder" ]]; then
+        _foo_folder=$PWD
+        () {
+          builtin setopt localoptions nomultibyte
+          builtin local _foo_c _foo_url=
+          for _foo_c in ${(s::)PWD}; do
+            if [[ $_foo_c == [a-zA-Z0-9/._~-] ]]; then
+              _foo_url+=$_foo_c
+            else
+              _foo_url+=%${(l:2::0:)$(([##16] #_foo_c))}
+            fi
+          done
+          _foo_out+=$'\e]7;file://'$HOST$_foo_url$'\a'
+        }
+      fi
+      _foo_out+=$'\e]133;'$_foo_mark$'\a'
+      builtin print -rn -- "$_foo_out" >/dev/tty
+      _foo_ready=1
+    } 2>/dev/null
   }
 
   # Before a command. Without a prompt of ours since the last one, our precmd
   # has been taken out, and nothing would close what this opens.
   _foo_preexec() {
-    builtin emulate -L zsh
-    PS1=${PS1%"$_foo_b"}
-    # What replaces the shell never ends for it.
-    builtin local replaces='(^|[;&|])[[:space:]]*exec[[:space:]]'
-    [[ -n $_foo_ready && ! $3 =~ $replaces ]] || return 0
-    _foo_ready= _foo_open=1
-    { builtin print -rn -- $'\e]133;C\a' >/dev/tty } 2>/dev/null
+    {
+      builtin emulate -L zsh
+      builtin setopt extendedglob
+      # What replaces the shell never ends for it. A pattern, not `=~`, which
+      # would change your $MATCH.
+      [[ -n $_foo_ready && $3 != (|*[\;\&\|])[[:space:]]#exec[[:space:]]* ]] || return 0
+      _foo_ready= _foo_open=1
+      builtin print -rn -- $'\e]133;C\a' >/dev/tty
+    } 2>/dev/null
   }
 
   # At the first prompt, after every startup file, move behind the other hooks.
   _foo_start() {
-    _foo_precmd
-    builtin emulate -L zsh
-    precmd_functions=(${precmd_functions:#_foo_start} _foo_precmd)
-    preexec_functions+=(_foo_preexec)
+    {
+      _foo_precmd
+      builtin emulate -L zsh
+      [[ ${(t)precmd_functions} != *readonly* ]] &&
+        precmd_functions=(${precmd_functions:#_foo_start} _foo_precmd)
+      [[ ${(t)preexec_functions} != *readonly* ]] && preexec_functions+=(_foo_preexec)
+    } 2>/dev/null
   }
   precmd_functions+=(_foo_start)
 fi

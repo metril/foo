@@ -8,6 +8,16 @@ if set -q _foo_data_dir
     else
         set -gx XDG_DATA_DIRS $rest
     end
+    # fish made its lists of folders from XDG_DATA_DIRS before it read this.
+    for name in fish_function_path fish_complete_path __fish_vendor_confdirs __fish_vendor_functionsdirs __fish_vendor_completionsdirs
+        set -q $name; and set $name (string match -v -- "$_foo_data_dir/*" $$name)
+    end
+    # Without the variable, a fish 3 built for elsewhere has no /usr/local here.
+    if set -q _foo_data_unset; and string match -q '3.*' -- $version; and test "$__fish_data_dir" != /usr/local/share/fish
+        for name in fish_function_path fish_complete_path __fish_vendor_confdirs __fish_vendor_functionsdirs __fish_vendor_completionsdirs
+            set -q $name; and set $name (string match -v -- '/usr/local/share/fish/*' $$name)
+        end
+    end
     set -e _foo_data_dir
     set -e _foo_data_unset
 

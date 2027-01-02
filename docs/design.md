@@ -89,8 +89,9 @@ The server is optional. Connecting never asks about it.
 ## Shell integration
 For login shells it starts, the server makes bash, zsh and fish send OSC 133
 and OSC 7, through `ZDOTDIR`, `--posix` with `ENV`, and `XDG_DATA_DIRS`; the
-scripts are in the runtime directory. No startup file is touched, and the shell
-behaves as without Foo: when in doubt a mark is left out.
+scripts are in the runtime directory. No startup file, prompt or prompt variable
+is touched, and the shell behaves as without Foo: when in doubt a mark is left
+out.
 
 ## Attaching from an SSH tab
 Running `foo` on a host you reached with plain `ssh` in a Foo tab opens that session natively, over the connection you already have.
