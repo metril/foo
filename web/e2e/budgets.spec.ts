@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, type Faults, type Host, logIn, popup, shell, Term, test, Wire } from "./fixture.ts";
+import { FrameReader, OUTPUT, SNAPSHOT } from "../src/wire/frames.ts";
 
 const budgets = JSON.parse(readFileSync(join(import.meta.dirname, "../../docs/budgets.json"), "utf8")) as Record<string, number>;
 /** CI's machines are slower and shared. */
@@ -95,6 +96,33 @@ test("20 MB of output", async ({ page, host, faults }) => {
   await term.type(`clear; yes ${"0123456789".repeat(7)} | head -c 20000000; echo; echo END$((1+1))`);
   const time = await timed(page, "END2", () => page.keyboard.press("Enter"));
   within("web_flood_ms", time, budgets.web_flood_ms! * SLACK);
+});
+
+// The 20 MB flood measures mostly the server, which drops a backlog over 1 MiB
+// for a snapshot. This one stays under that, so the page takes every byte.
+test("900 KB of output, every byte to the page", async ({ page, host, faults }) => {
+  const term = await shell(host, page, faults);
+  const wire = new Wire(page);
+  await term.reload();
+  await term.ready();
+  const times: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    await term.type(`clear; yes ${"0123456789".repeat(7)} | head -c 900000; echo; echo END$((${i}+100))`);
+    await wire.quiet(200);
+    wire.down.length = 0;
+    times.push(await timed(page, `END${i + 100}`, () => page.keyboard.press("Enter")));
+    let snapshots = 0;
+    let output = 0;
+    const frames = new FrameReader((type, _, payload) => {
+      if (type === SNAPSHOT) snapshots++;
+      if (type === OUTPUT) output += payload.length;
+    });
+    for (const frame of wire.down) if (typeof frame !== "string") frames.push(frame);
+    expect(snapshots, "nothing was dropped for a snapshot").toBe(0);
+    expect(output).toBeGreaterThan(900_000);
+  }
+  console.log(`RESULT 900 KB, each: ${times.map(Math.round).join(" ")} ms`);
+  within("web_flood_page_ms", median(times), budgets.web_flood_page_ms! * SLACK);
 });
 
 /** A server's log: lines that compress as real ones do, the same each run. */
@@ -250,11 +278,12 @@ test("an idle page sends nothing and runs no timer", async ({ page, host, faults
   await page.waitForTimeout(5_000);
   const after = await read();
   expect([after.ran - before, after.pending], "timers while idle").toEqual([0, []]);
+  expect(wire.frames, "frames while idle").toBe(0);
   within("idle_bytes_up", bytes(wire.up));
   within("idle_bytes_down", bytes(wire.down));
 });
 
-test("memory after fifty panes have come and gone", async ({ page, context, host, faults }) => {
+test("memory after fifty panes, tabs and session switches", async ({ page, context, host, faults }) => {
   const term = await shell(host, page, faults);
   const cdp = await context.newCDPSession(page);
   const held = async () => {
@@ -265,18 +294,32 @@ test("memory after fifty panes have come and gone", async ({ page, context, host
     return { kib: usedSize / 1024, nodes, listeners: jsEventListeners };
   };
   const focused = page.locator(".pane.focused");
-  const cycle = async () => {
-    const first = (await focused.getAttribute("data-pane"))!;
+  const tmux = async (key: string) => {
     await page.keyboard.press("Control+b");
-    await page.keyboard.press("%");
-    await expect(focused).not.toHaveAttribute("data-pane", first);
-    await expect(focused.locator(".xterm-rows")).toContainText("$");
-    await expect(focused.locator("textarea")).toBeFocused();
-    await page.keyboard.press("Control+b");
-    await page.keyboard.press("x");
-    await expect(page.locator(".pane")).toHaveCount(1);
+    await page.keyboard.press(key);
+  };
+  const on = async (pane: string) => {
+    await expect(focused).toHaveAttribute("data-pane", pane);
     await expect(focused.locator("textarea")).toBeFocused();
   };
+  const cycle = async () => {
+    const first = (await focused.getAttribute("data-pane"))!;
+    // A pane beside it, then a tab: both made and ended.
+    for (const make of ["%", "c"]) {
+      await tmux(make);
+      await expect(focused).not.toHaveAttribute("data-pane", first);
+      await expect(focused.locator(".xterm-rows")).toContainText("$");
+      await expect(focused.locator("textarea")).toBeFocused();
+      await tmux("x");
+      await on(first);
+    }
+    // To the other session and back.
+    await tmux(")");
+    await expect(focused).not.toHaveAttribute("data-pane", first);
+    await tmux("(");
+    await on(first);
+  };
+  await host.session();
   // What is made once is made before the first look.
   for (let i = 0; i < 5; i++) await cycle();
   await term.ready();

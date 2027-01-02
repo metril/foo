@@ -16,6 +16,7 @@
   "web_page_bytes": 400000,
   "web_key_ms": 27,
   "web_flood_ms": 1500,
+  "web_flood_page_ms": 300,
   "web_recent_bytes": 2048,
   "web_panes_kept_kib": 2048
 }
