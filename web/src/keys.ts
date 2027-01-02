@@ -48,7 +48,7 @@ export function install(workspace: Workspace): () => void {
   const { arrangement } = workspace;
   /** The last keydown was taken, so what follows from it is too. */
   let eating = false;
-  /** A composition is under way whose character is the key after the prefix. */
+  /** A composition that began after the prefix: all of it is the page's. */
   let composing = false;
   /** A dead key was taken: its composition, and a Space that ends it, go nowhere. */
   let tail = false;
@@ -67,9 +67,7 @@ export function install(workspace: Workspace): () => void {
     event.stopImmediatePropagation();
     eating = true;
   };
-  const end = () => {
-    ui.prefix.value = composing = false;
-  };
+  const end = () => void (ui.prefix.value = false);
   const run = (id: CommandId | undefined) => {
     if (!id || !commands[id].enabled()) return;
     ui.said.value = undefined;
@@ -116,6 +114,10 @@ export function install(workspace: Workspace): () => void {
       // field or list goes on in it.
       const arrow = event.key.startsWith("Arrow") && event.timeStamp < until;
       if (!arrow && !(owner && owner === taken.get(code))) return eat(event);
+    }
+    if (composing) {
+      if (event.isComposing || event.key === "Process" || event.key === "Unidentified") return eat(event);
+      composing = false;
     }
     // The Space that ends a dead key's composition.
     if (tail && (event.key === " " || event.key === "Dead" || event.key === "Process")) {
@@ -179,14 +181,22 @@ export function install(workspace: Workspace): () => void {
 
   const follows = (event: Event) => {
     const mode = ui.moving.peek();
-    if (!eating && !tail && !mode && !ui.prefix.peek()) return;
+    if (!eating && !composing && !tail && !mode && !ui.prefix.peek()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const data = (event as InputEvent).data;
-    const done = event.type === "compositionend" || event.type === "input";
+    const { data, isComposing } = event as InputEvent;
+    const ended = event.type === "compositionend";
+    const done = ended || event.type === "input";
+    // Its first character is the key. The rest of it goes nowhere.
     if (ui.prefix.peek() && composing && done && data) typed(data[0]!, event.timeStamp);
     // What a composition left in a terminal's textarea is not typed after all.
     if (done && event.target instanceof HTMLTextAreaElement) event.target.value = "";
+    // Over, or text that was never a composition. Firefox sends an `input` after the end.
+    if (composing && (ended || (event.type === "input" && !isComposing))) {
+      composing = false;
+      eating = true;
+      end();
+    }
   };
   const keyup = (event: KeyboardEvent) => {
     taken.delete(codeOf(event));
@@ -195,11 +205,12 @@ export function install(workspace: Workspace): () => void {
   const blur = () => {
     end();
     until = 0;
-    eating = tail = false;
+    eating = tail = composing = false;
     taken.clear();
   };
   const pointer = () => {
     end();
+    composing = false;
     until = 0;
     ui.moving.value = undefined;
   };

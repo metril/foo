@@ -575,6 +575,36 @@ it("reads a composing keyboard's character, and the dead key of a double quote",
   box.remove();
 });
 
+it("takes the whole of a composition that began after the prefix", async () => {
+  const { server, workspace } = await arranged([[1, 2]]);
+  const box = document.body.appendChild(document.createElement("textarea"));
+  /** An event of the input method; whether the page took it. */
+  const ime = (type: string, data = "", isComposing = true) => {
+    let reached = false;
+    const hear = () => (reached = true);
+    box.addEventListener(type, hear);
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperties(event, { data: { value: data }, isComposing: { value: isComposing } });
+    act(() => void box.dispatchEvent(event));
+    box.removeEventListener(type, hear);
+    return !reached;
+  };
+  const composing = (key: string) => press(key, { code: "KeyZ", isComposing: true }, box);
+  prefix();
+  expect([composing("Process"), ime("compositionstart"), ime("compositionupdate", "z"), ime("input", "z")]).toEqual([true, true, true, true]);
+  expect(workspace.arrangement.zoomed.value).toBe(1);
+  // The person goes on composing: all of it is still the page's.
+  act(() => void dispatchEvent(new KeyboardEvent("keyup", { key: "z", code: "KeyZ" })));
+  box.value = "zz";
+  expect([composing("Process"), ime("beforeinput", "zz"), ime("input", "zz"), composing(" ")]).toEqual([true, true, true, true]);
+  expect([ime("compositionend", "zz"), box.value]).toEqual([true, ""]);
+  // Firefox's `input` after the end.
+  expect(ime("input", "zz", false)).toBe(true);
+  expect([press("a", { code: "KeyA" }, box), ime("input", "a", false)]).toEqual([false, false]);
+  expect(inputs(server)).toEqual([]);
+  box.remove();
+});
+
 it("takes no key while a dialog, a menu or a name field has the keyboard", async () => {
   const { server } = await arranged([[1]]);
   after("?");
