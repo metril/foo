@@ -55,7 +55,7 @@ interface Item {
 
 const items = (root: Element) => [...root.querySelectorAll<HTMLElement>(".act")];
 
-export function Activity({ workspace, host, panel }: { workspace: Workspace; host: string; panel?: "top" | "bottom" }) {
+export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "top" | "bottom" }) {
   const { arrangement, model } = workspace;
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -96,7 +96,7 @@ export function Activity({ workspace, host, panel }: { workspace: Workspace; hos
   } else order.current = fresh;
 
   const match = matcher(query);
-  const list = order.current.filter(({ view }) => match(textOf(view, host)));
+  const list = order.current.filter(({ view }) => match(textOf(view, "")));
   const stop = list.some((item) => item.session === at) ? at : list[0]?.session;
   const needing = fresh.filter((item) => item.under === "needs").length;
   // Said once, as it opens: not at each change.
@@ -183,7 +183,6 @@ export function Activity({ workspace, host, panel }: { workspace: Workspace; hos
             view={shown.get(session)!}
             under={under}
             heading={list[i - 1]?.under !== under}
-            host={host}
             ages={ages}
             stop={session === stop}
             current={current === session}
@@ -230,7 +229,6 @@ interface RowProps {
   view: ReadonlySignal<View | undefined>;
   under: State;
   heading: boolean;
-  host: string;
   ages: Ages;
   stop: boolean;
   current: boolean;
@@ -238,7 +236,7 @@ interface RowProps {
   go(session: number, pane: number): void;
 }
 
-function ActRow({ session, view: shown, under, heading, host, ages, stop, current, focus, go }: RowProps) {
+function ActRow({ session, view: shown, under, heading, ages, stop, current, focus, go }: RowProps) {
   const view = shown.value;
   if (!view) return null;
   return (
@@ -257,7 +255,9 @@ function ActRow({ session, view: shown, under, heading, host, ages, stop, curren
         </span>
         <span class="what">
           <span class="name" dir="auto">{view.name}</span>
-          <span class="sub" dir="auto">{host}</span>
+          <span class="sub path">
+            <bdi dir="ltr">{view.folder}</bdi>
+          </span>
           {view.text && <span class="text" dir="auto">{view.text}</span>}
         </span>
         <span class="when">

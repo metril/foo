@@ -100,10 +100,10 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
         )}
         <Panes workspace={workspace} host={host} terminals={terminals} />
       </main>
-      {!onSide && ui.activity.value && <Activity workspace={workspace} host={host?.name ?? ""} panel={side as "top" | "bottom"} />}
+      {!onSide && ui.activity.value && <Activity workspace={workspace} panel={side as "top" | "bottom"} />}
       <PaneMenu />
       <EndDialog workspace={workspace} />
-      <Picker workspace={workspace} host={host?.name ?? ""} />
+      <Picker workspace={workspace} />
       {ui.dialog.value?.kind === "keys" && <Keys workspace={workspace} />}
     </div>
   );

@@ -14,14 +14,14 @@ import { useRepeats, useViews, type View } from "./rows.tsx";
 /** As many as have a number to jump by. */
 const JUMPS = 9;
 
-type Entry = Pick<Hit, "kind" | "session" | "tab" | "pane" | "where">;
+type Entry = Pick<Hit, "kind" | "session" | "tab" | "pane" | "where" | "dir">;
 
-export function Picker({ workspace, host }: { workspace: Workspace; host: string }) {
+export function Picker({ workspace }: { workspace: Workspace }) {
   const dialog = ui.dialog.value;
-  return dialog?.kind === "picker" ? <Open workspace={workspace} host={host} sessions={dialog.sessions} /> : null;
+  return dialog?.kind === "picker" ? <Open workspace={workspace} sessions={dialog.sessions} /> : null;
 }
 
-function Open({ workspace, host, sessions }: { workspace: Workspace; host: string; sessions: boolean }) {
+function Open({ workspace, sessions }: { workspace: Workspace; sessions: boolean }) {
   const { arrangement, model, seen } = workspace;
   const ref = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -42,7 +42,7 @@ function Open({ workspace, host, sessions }: { workspace: Workspace; host: strin
     () =>
       untracked(() => {
         const now = new Map(
-          hits(model, "", arrangement.recentPanes(), { host, sessions, seen: (pane) => seen.at(pane) }).map((hit) => [keyOf(hit), hit]),
+          hits(model, "", arrangement.recentPanes(), { sessions, seen: (pane) => seen.at(pane) }).map((hit) => [keyOf(hit), hit]),
         );
         const kept = order.current.flatMap((entry) => {
           const still = now.get(keyOf(entry));
@@ -203,6 +203,7 @@ function Open({ workspace, host, sessions }: { workspace: Workspace; host: strin
                 view={view!}
                 depth={Number(held) + Number(tabbed)}
                 where={held || tabbed ? "" : entry.where}
+                dir={entry.dir}
                 same={same.has(key)}
                 chosen={key === highlighted}
                 number={i < JUMPS ? `${jump}${i + 1}` : ""}
@@ -228,7 +229,9 @@ interface HitProps {
   of: string;
   view: ReadonlySignal<View | undefined>;
   depth: number;
+  /** Of a tab or pane listed by itself, its session and that one's folder. */
   where: string;
+  dir: string;
   same: boolean;
   chosen: boolean;
   number: string;
@@ -236,18 +239,20 @@ interface HitProps {
   choose(key: string, beside: boolean): void;
 }
 
-function HitRow({ of, view, depth, where, same, chosen, number, over, choose }: HitProps) {
+function HitRow({ of, view, depth, where, dir, same, chosen, number, over, choose }: HitProps) {
   const now = view.value;
   if (!now) return null;
-  const dir = same ? (now.folder.split("/").filter(Boolean).at(-1) ?? now.folder) : "";
-  const sub = [where, dir].filter(Boolean).join(" · ");
+  // A session says its folder, which also tells two of a name apart.
+  const session = of.startsWith("s");
+  const tail = !session && same ? (now.folder.split("/").filter(Boolean).at(-1) ?? now.folder) : "";
+  const path = session ? now.folder : [where && `${dir} › ${where}`, tail].filter(Boolean).join(" · ");
   return (
     <div
       id={`hit-${of}`}
       class={`hit ${now.state}`}
       role="option"
       aria-selected={chosen}
-      aria-label={[now.name, sub, now.words].filter(Boolean).join(", ")}
+      aria-label={[now.name, path, now.words].filter(Boolean).join(", ")}
       style={depth ? { paddingLeft: `${12 + 22 * depth}px` } : undefined}
       // Only where the pointer moves: a list that scrolls under it changes nothing.
       onPointerMove={() => chosen || over(of)}
@@ -257,7 +262,10 @@ function HitRow({ of, view, depth, where, same, chosen, number, over, choose }: 
         <Icon name={now.icon} />
       </span>
       <span class="name" dir="auto">{now.name}</span>
-      <span class="sub" dir="auto">{sub}</span>
+      {/* Cut from the left, where a path says least. */}
+      <span class="sub path">
+        <bdi dir="ltr">{path}</bdi>
+      </span>
       <span class="state">{now.words}</span>
       <kbd>{number}</kbd>
     </div>

@@ -325,3 +325,21 @@ it("finds a server's panes by the picker below version 3 too", async () => {
   await settle();
   expect(workspace.arrangement.focused.value).toBe(2);
 });
+
+it("shows the session's folder where a host's name stood, in the picker and in Activity", () => {
+  const { status } = page([[1], [2, 3]], names);
+  status(3, { program: "htop" });
+  run("picker");
+  expect(all(".hit .sub").map((el) => el.textContent)).toEqual(["~/api", "", "", "~/api"]);
+  expect($(".hit .sub bdi").getAttribute("dir")).toBe("ltr");
+  expect($("#hit-s1").getAttribute("aria-label")).toBe("web, ~/api");
+  type(field(), "htop orders");
+  // Without its session's row, a pane says which session, after the folder.
+  expect(all(".hit .sub").map((el) => el.textContent)).toEqual(["~/api › orders"]);
+  type(field(), "atlas");
+  expect(hitNames()).toEqual([]);
+  press("Escape");
+  status(2, { attention: { atMs: 999_000n } });
+  run("activity");
+  expect($(".act .sub").textContent).toBe("~/api");
+});

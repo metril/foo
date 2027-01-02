@@ -1296,6 +1296,12 @@ dialog.picker {
   text-overflow: ellipsis;
 }
 
+/* A path is cut at its start, and stands at the left while it fits. */
+.sub.path {
+  direction: rtl;
+  text-align: left;
+}
+
 .hit .state {
   flex: none;
   color: var(--muted);

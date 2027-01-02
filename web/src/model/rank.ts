@@ -12,12 +12,12 @@ export interface Hit {
   tab?: number;
   pane?: number;
   view: PaneView;
-  /** The host, and of a tab or pane its session. */
+  /** Of a tab or pane, its session's name and folder; else nothing. */
   where: string;
+  dir: string;
 }
 
 export interface Of {
-  host: string;
   seen(pane: number): Look | undefined;
   /** Sessions alone, without their tabs and panes. */
   sessions?: boolean;
@@ -52,7 +52,7 @@ export const textOf = ({ name, folder, words, state }: Pick<PaneView, "name" | "
  * pane that is the only one of its kind says no more than what holds it.
  * `recent`: panes by how lately they had the focus, the current one first.
  */
-function all(model: HostModel, recent: readonly number[], { host, seen, sessions }: Of): Hit[] {
+function all(model: HostModel, recent: readonly number[], { seen, sessions }: Of): Hit[] {
   const home = model.home.value;
   const info = (pane: number) => model.pane(pane).value;
   const used = new Map(recent.map((pane, i) => [pane, i]));
@@ -80,19 +80,19 @@ function all(model: HostModel, recent: readonly number[], { host, seen, sessions
 
   return groups.flatMap(({ session, view }) => {
     const id = session.session;
-    const found: Hit[] = [{ kind: "session", session: id, view, where: host }];
+    const found: Hit[] = [{ kind: "session", session: id, view, where: "", dir: "" }];
     if (sessions) return found;
-    const where = `${host} › ${view.name}`;
+    const held = { where: view.name, dir: view.folder };
     for (const tab of last(session.tabs, (tab) => panesOf(tab.root).includes(current!))) {
       if (session.tabs.length > 1) {
         const of = tabView(tab, info, seen, home, undefined, viewOf);
-        if (of) found.push({ kind: "tab", session: id, tab: tab.tab, view: of, where });
+        if (of) found.push({ kind: "tab", session: id, tab: tab.tab, view: of, ...held });
       }
       const panes = panesOf(tab.root);
       if (panes.length < 2) continue;
       for (const pane of last(panes, (pane) => pane === current)) {
         const of = info(pane);
-        if (of) found.push({ kind: "pane", session: id, tab: tab.tab, pane, view: viewOf(of, seen(pane)), where });
+        if (of) found.push({ kind: "pane", session: id, tab: tab.tab, pane, view: viewOf(of, seen(pane)), ...held });
       }
     }
     return found;

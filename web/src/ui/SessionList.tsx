@@ -39,7 +39,7 @@ export function SessionList({ link, workspace, over, needs }: { link: Link; work
   const matched = useMemo(
     () =>
       query
-        ? untracked(() => new Set(hits(model, query, [], { host: host?.name ?? "", seen: (pane) => workspace.seen.at(pane) }).map(keyOf)))
+        ? untracked(() => new Set(hits(model, query, [], { seen: (pane) => workspace.seen.at(pane) }).map(keyOf)))
         : undefined,
     [query, sessions],
   );
@@ -195,7 +195,7 @@ export function SessionList({ link, workspace, over, needs }: { link: Link; work
         </button>
       </div>
       {ui.activity.value ? (
-        <Activity workspace={workspace} host={host?.name ?? ""} />
+        <Activity workspace={workspace} />
       ) : (
         <>
           <div class="rows" role="tree" aria-label="Sessions">

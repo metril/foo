@@ -27,7 +27,7 @@ function host(sessions: number[][][], names: Record<number, string> = {}, told: 
   return model;
 }
 
-const view = { host: "atlas", seen: () => undefined };
+const view = { seen: () => undefined };
 const found = (model: HostModel, query = "", recent: number[] = [], sessions = false) =>
   hits(model, query, recent, { ...view, sessions }).map(keyOf);
 
@@ -51,13 +51,12 @@ it("lists a session's tabs and panes under it, the current one at the end", () =
   expect(found(model, "", [1], true)).toEqual(["s4", "s6", "s1"]);
 });
 
-it("finds by name, host, folder and state", () => {
+it("finds by name, folder and state", () => {
   const model = host([[[1]], [[2, 3]]], { 1: "Orders", 2: "Deploy" }, { 1: { cwd: "/home/ann/work/api" }, 3: { program: "htop", rang: true } });
   expect(found(model, "orders")).toEqual(["s1"]);
   expect(found(model, "work/api")).toEqual(["s1"]);
   expect(found(model, "needs you")).toEqual(["s2", "p3"]);
   expect(found(model, "deploy htop")).toEqual(["p3"]);
-  expect(found(model, "atlas").length).toBe(4);
   expect(found(model, "zebra")).toEqual([]);
 });
 
@@ -72,11 +71,11 @@ it("counts the sessions that need you and walks their panes in the list's order,
 it("ranks and matches 500 panes in under 2 ms", () => {
   const model = host(Array.from({ length: 125 }, (_, i) => [[i * 4 + 1, i * 4 + 2], [i * 4 + 3, i * 4 + 4]]));
   const recent = [7, 300, 12];
-  expect(found(model, "atlas", recent).length).toBe(875);
+  expect(found(model, "bash", recent).length).toBe(875);
   // The best of several: a busy machine slows some.
   const times = Array.from({ length: 200 }, () => {
     const start = performance.now();
-    hits(model, "atlas bash", recent, view);
+    hits(model, "bash ~", recent, view);
     return performance.now() - start;
   });
   expect(Math.min(...times)).toBeLessThan(2);
