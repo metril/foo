@@ -556,7 +556,7 @@ const DEFS: Record<CommandId, Def> = {
     },
     group: "Panes", keys: [everywhere("KeyO"), { code: "KeyU", meta: true, alt: true, mac: true }],
     enabled: (p) => !!workspace.own || (online() && known(focused(p))),
-    run: (p) => void (workspace.own ? workspace.own.dock() : workspace.undock({ pane: focused(p) })),
+    run: (p) => void (workspace.own ? workspace.own.dock(focused(p)) : workspace.undock({ pane: focused(p) })),
   },
   reopen: {
     label: "Reopen windows", group: "Other", keys: [],

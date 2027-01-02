@@ -155,6 +155,7 @@ export class Workspace {
       tabOf: (pane) => tabs().find((t) => panesOf(t.root).includes(pane))?.tab,
     });
     this.windows.refused = () => this.notice("Your browser kept its window behind.");
+    this.windows.docked = (pane) => this.reveal(pane);
     return this.windows;
   }
 
@@ -213,9 +214,9 @@ export class Workspace {
 
   /** Closes whatever windows have panes of this. */
   dockBack(what: Partial<Shown>): void {
-    for (const pane of this.panesIn(what)) {
-      if (!this.shows(pane)) this.windows?.dock({ pane });
-    }
+    const back = this.panesIn(what).filter((pane) => !this.shows(pane));
+    for (const pane of back) this.windows?.dock({ pane });
+    if (back[0]) this.reveal(back[0]);
   }
 
   /** The windows a reload found closed, as many as the browser lets open. */

@@ -23,7 +23,7 @@ export type Message =
   | { t: "logout" | "login" }
   | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front"; key: string; win: string; what: Out }
   | { t: "here"; key: string; win: string; what: Out; panes: number[] }
-  | { t: "bye"; key: string; win: string; what: Out; box?: Box; dock?: boolean };
+  | { t: "bye"; key: string; win: string; what: Out; box?: Box; dock?: boolean; at?: number };
 
 const id = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
 const isOut = (what: unknown): what is Out => {
@@ -51,7 +51,7 @@ function message(data: unknown): Message | undefined {
     case "bye":
       if (!isName(m.key) || !isName(m.win) || !isOut(m.what)) return;
       if (m.t === "here" && !(Array.isArray(m.panes) && m.panes.length <= 256 && m.panes.every(id))) return;
-      if (m.t === "bye" && m.box !== undefined && !isBox(m.box)) return;
+      if (m.t === "bye" && ((m.box !== undefined && !isBox(m.box)) || (m.at !== undefined && !id(m.at)))) return;
       return m as Message;
   }
 }
@@ -174,6 +174,8 @@ export class Windows {
   private raised?: { id: string; timer: ReturnType<typeof setTimeout> };
   /** Called when a window would not come to the front. */
   refused = () => {};
+  /** Called when a window that this page opened was asked to give `pane` back. */
+  docked = (_pane: number) => {};
   /** Open elsewhere now. */
   readonly out: ReadonlySignal<readonly Out[]>;
   /** Were open before the reload. */
@@ -363,7 +365,16 @@ export class Windows {
       case "bye":
         if (!entry) return;
         if (m.box) this.boxes.set(idOf(m.key, m.what), m.box);
-        if (m.dock || this.popups.get(name)?.closed) return this.drop(name);
+        if (m.dock) {
+          this.drop(name);
+          const { at } = m;
+          if (!entry.mine || !at || m.key !== this.panes.scope.peek()) return;
+          // Firefox gives no element the keyboard while the other window is still there.
+          if (!this.env.locks) return this.docked(at);
+          void this.env.locks.request(lockName(entry.key, entry.win), { mode: "shared" }, () => this.docked(at));
+          return;
+        }
+        if (this.popups.get(name)?.closed) return this.drop(name);
         this.leaving(name, entry, GRACE_MS);
         return this.save();
       case "front":
@@ -540,13 +551,16 @@ export class Own {
     if (this.key && this.held) this.bus.post({ t: "here", key: this.key, win: this.win, what: this.what, panes: [...this.panes.peek()] });
   }
 
-  /** The window is going, perhaps to be back. */
-  leaving(dock = false): void {
-    if (this.key && this.held) this.bus.post({ t: "bye", key: this.key, win: this.win, what: this.what, box: this.env.box(this.what), ...(dock && { dock }) });
+  /** The window is going, perhaps to be back; `dock`, as it was asked to, and for `at`. */
+  leaving(dock = false, at?: number): void {
+    if (!this.key || !this.held) return;
+    const box = this.env.box(this.what);
+    this.bus.post({ t: "bye", key: this.key, win: this.win, what: this.what, box, ...(dock && { dock }), ...(at && { at }) });
   }
 
-  dock(): void {
-    this.leaving(true);
+  /** `at`: the pane that the person asked to have back in the main page. */
+  dock(at?: number): void {
+    this.leaving(true, at);
     this.env.close();
   }
 

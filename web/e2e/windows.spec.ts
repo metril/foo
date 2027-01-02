@@ -366,3 +366,38 @@ test("never draws in the main page what is split off in a pane's window, nor res
   expect(await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen])).toEqual([String(first)]);
   expect(await term.text()).not.toContain("re1sized");
 });
+
+test("gives a second window of a pane the keyboard when it takes the pane over", async ({ page, context, host, faults }) => {
+  const [, second] = await split(host, page, faults);
+  const own = await opened(page, () => undock(pane(page, second)).click());
+  const again = await context.newPage();
+  await visit(again, own.url());
+  await expect(again.locator(".status")).toHaveText("It is open in another window.");
+  await own.close();
+  await keyboard(again, second);
+});
+
+test("shows a pane again where it was by \"Dock back\", and leaves the view when its window is closed", async ({ page, host, faults }) => {
+  const [first, second] = await split(host, page, faults);
+  const other = await host.session();
+  const away = async () => {
+    const own = await opened(page, () => undock(pane(page, second)).click());
+    await rows(page).last().click();
+    await expect(pane(page, other)).toBeVisible();
+    await expect(pane(page, first)).toBeHidden();
+    return own;
+  };
+
+  const back = await away();
+  // Firefox: the window may be gone before the click has returned.
+  await dock(back).click().catch(() => expect(back.isClosed()).toBe(true));
+  await expect(pane(page, second)).toBeVisible();
+  await keyboard(page, second);
+
+  const own = await away();
+  await own.close();
+  await page.evaluate(() => void dispatchEvent(new Event("focus")));
+  await expect(page.locator(".sidebar .row", { hasText: "own window" })).toHaveCount(0);
+  await expect(pane(page, other)).toBeVisible();
+  await expect(pane(page, first)).toBeHidden();
+});

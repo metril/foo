@@ -421,6 +421,22 @@ it("opens another window for a pane that has left its first", async () => {
   expect([again.shows(), c.shows(), a.hidden()]).toEqual([[2], [5], [2, 5]]);
 });
 
+it("says which pane an explicit Dock back brings home, to the page that opened it alone", async () => {
+  const world = browser();
+  const a = main(world);
+  const docked = vi.fn();
+  const other = vi.fn();
+  a.windows.docked = docked;
+  a.windows.undock({ pane: 1 });
+  const b = main(world);
+  b.windows.docked = other;
+  const c = child(world, { pane: 1 });
+  await settle();
+  c.own.dock(1);
+  await settle();
+  expect([docked.mock.calls, other.mock.calls, a.hidden(), b.hidden()]).toEqual([[[1]], [], [], []]);
+});
+
 /** A small generator, so that a failure is seen again from its seed. */
 function random(seed: number): (n: number) => number {
   let state = seed;

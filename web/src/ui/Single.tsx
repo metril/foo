@@ -53,6 +53,13 @@ export function Single({ link, workspace, terminals }: { link: Link; workspace: 
     if (state === "gone" && had.current) window.close();
   }, [state]);
 
+  // One that takes its pane over from another window takes the keyboard too.
+  const waited = useRef(false);
+  useLayoutEffect(() => {
+    if (state === "elsewhere") waited.current = true;
+    else if (state === "open" && waited.current) arrangement.focus(arrangement.focused.peek());
+  }, [state]);
+
   useLayoutEffect(() => {
     if (ui.said.peek()?.pane !== focused) ui.said.value = undefined;
   }, [focused]);
