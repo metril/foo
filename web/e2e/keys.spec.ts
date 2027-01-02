@@ -304,12 +304,20 @@ test("the key list opens at its top, scrolls by keys, and keeps the keyboard", a
   await tmux(page, "?");
   await expect(page.getByRole("heading", { name: "Keyboard shortcuts" })).toBeInViewport({ ratio: 1 });
   expect(await scrolled()).toBe(0);
+  // There at once, by each key: a glide loses the next key in Chromium.
+  const most = await dialog.evaluate((el) => el.scrollHeight - el.clientHeight);
   await page.keyboard.press("ArrowDown");
-  await expect.poll(scrolled).toBeGreaterThan(0);
+  expect(await scrolled()).toBe(40);
   await page.keyboard.press("PageDown");
-  await expect.poll(scrolled).toBeGreaterThan(150);
-  for (const key of ["PageUp", "PageUp", "ArrowUp"]) await page.keyboard.press(key);
-  await expect.poll(scrolled).toBe(0);
+  expect(await scrolled()).toBeGreaterThan(150);
+  await page.keyboard.press("End");
+  expect(await scrolled()).toBe(most);
+  await page.keyboard.press("Home");
+  expect(await scrolled()).toBe(0);
+  await page.keyboard.press("Space");
+  expect(await scrolled()).toBeGreaterThan(150);
+  for (const key of ["PageUp", "ArrowUp"]) await page.keyboard.press(key);
+  expect(await scrolled()).toBe(0);
   for (let i = 0; i < 3; i++) {
     await page.keyboard.press("Tab");
     expect(await page.evaluate(() => !!document.activeElement?.closest("dialog"))).toBe(true);

@@ -236,10 +236,16 @@ export function Keys({ workspace }: { workspace: Workspace }) {
       onKeyDown={(event) => {
         const { key, repeat, target, currentTarget } = event;
         const button = currentTarget.querySelector("button")!;
+        // Scrolled here, and at once: the browser's own scroll glides, and
+        // Chromium drops a page asked for as one ends. Space is the button's there.
+        const page = currentTarget.clientHeight * 0.875;
+        const by = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page, Home: -Infinity, End: Infinity, " ": event.shiftKey ? -page : page }[key];
         // Between itself and its one button, not out to the browser's.
         if (key === "Tab") (target === button ? currentTarget : button).focus();
         // On the button, Return presses it.
         else if (key === "Escape" || (key === "Enter" && target === currentTarget && !repeat)) close();
+        else if (by && !event.ctrlKey && !event.metaKey && !event.altKey && (key !== " " || target === currentTarget))
+          currentTarget.scrollTop = Math.max(0, Math.min(currentTarget.scrollTop + by, currentTarget.scrollHeight));
         else return;
         event.preventDefault();
       }}
