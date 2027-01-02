@@ -168,9 +168,19 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   const before = useRef<{ current?: number; at?: string }>(undefined);
   /** The row of the click, which a double-click is about. */
   const first = useRef<string | undefined>(undefined);
+  /** A button is down on the list. */
+  const pointing = useRef(false);
+  /** What is to follow the release of a press that outlasted that time. */
+  const overdue = useRef<() => void>(undefined);
   useEffect(() => {
     if (!hold) return;
-    const timer = setTimeout(() => setHold(undefined), DOUBLE_MS);
+    // Only this one: a click since then has its own.
+    const end = () => setHold((now) => (now === hold ? undefined : now));
+    const timer = setTimeout(() => {
+      if (!pointing.current) return end();
+      // Nothing moves under a press: after its click, which comes with the release.
+      overdue.current = () => setTimeout(end);
+    }, DOUBLE_MS);
     return () => clearTimeout(timer);
   }, [hold]);
   const shift = useRef(false);
@@ -352,8 +362,6 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     event.preventDefault();
   };
 
-  /** A button is down on the list. */
-  const pointing = useRef(false);
   const follow = () => {
     const row = itemOf(document.activeElement);
     if (row && nav.current?.contains(row)) setAt(row.dataset.key);
@@ -369,6 +377,8 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       removeEventListener("pointerup", over);
       removeEventListener("pointercancel", over);
       follow();
+      overdue.current?.();
+      overdue.current = undefined;
     };
     addEventListener("pointerup", over);
     addEventListener("pointercancel", over);

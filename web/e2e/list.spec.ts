@@ -349,3 +349,23 @@ test("keeps the side and the width, resizes the panes once, and hides and comes 
   await expect(rows(page).nth(1)).toHaveAttribute("aria-current", "true");
   await expect(page.locator(".pane.focused textarea")).toBeFocused();
 });
+
+test("takes a press that is down when a double-click's time ends", async ({ page, host, faults }) => {
+  const ids = await fill(host, 4);
+  await logIn(page, faults, await host.web());
+  await ready(page);
+  const row = (i: number) => page.locator(`.sidebar .row[data-session="${ids[i]}"]`);
+  await row(1).click();
+  await row(0).click();
+  await expect(page.locator('.sidebar [data-key^="p"]')).toHaveCount(2);
+  // Past the time of the clicks above, then one that is held across its own.
+  await page.waitForTimeout(600);
+  await row(1).click();
+  const box = (await row(3).boundingBox())!;
+  await page.mouse.move(box.x + 40, box.y + box.height / 2);
+  await page.waitForTimeout(400);
+  await page.mouse.down();
+  await page.waitForTimeout(200);
+  await page.mouse.up();
+  await expect(row(3)).toHaveAttribute("aria-current", "true");
+});

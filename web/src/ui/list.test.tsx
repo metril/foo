@@ -83,6 +83,7 @@ beforeEach(() => {
   sessionStorage.clear();
 });
 afterEach(() => {
+  vi.useRealTimers();
   act(() => render(null, document.body));
   stops.splice(0).forEach((stop) => stop());
 });
@@ -639,4 +640,40 @@ it("keeps the row's icon by the name field, and says which entry is the current 
   page([[[1]]]);
   act(() => setPrefs({ side: "top" }));
   expect(row("host").getAttribute("aria-haspopup")).toBe("menu");
+});
+
+const keys = () => items().map((i) => i.dataset.key);
+const button = (el: Element, type: string) => act(() => void el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons: type === "pointerdown" ? 1 : 0 })));
+
+it("moves no row under a press that is down as the double-click's time ends", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { workspace } = page([[[1, 2]], [[3]], [[4]]]);
+  const show = vi.spyOn(workspace.arrangement, "show");
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+  mouse(row("s3"), "click", 1);
+  wait(400);
+  button(row("s4"), "pointerdown");
+  wait(200);
+  expect(keys()).toEqual(["host", "s1", "p1", "p2", "s3", "s4"]);
+  button(row("s4"), "pointerup");
+  mouse(row("s4"), "click", 1);
+  wait(0);
+  expect(show.mock.calls.at(-1)).toEqual([{ session: 4 }]);
+  // The click's own time.
+  expect(keys()).toContain("s3");
+  wait(500);
+  // With no click to follow, the release or the cancel ends it.
+  for (const type of ["pointercancel", "pointerup"]) {
+    mouse(row("s1"), "click", 1);
+    wait(500);
+    mouse(row("s3"), "click", 1);
+    wait(400);
+    button(row("s4"), "pointerdown");
+    wait(200);
+    expect(keys()).toContain("p1");
+    button(row("s4"), type);
+    wait(0);
+    expect(keys()).toEqual(["host", "s1", "s3", "s4"]);
+  }
+  vi.useRealTimers();
 });
