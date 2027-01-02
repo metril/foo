@@ -177,6 +177,7 @@ export const createView: CreateView = (el, on) => {
       recolor();
     },
     hasKeyboard,
+    alternate: () => term.buffer.active.type === "alternate",
     focusReport: () => {
       const here = document.hasFocus() && hasKeyboard();
       return here && term.modes.sendFocusMode ? encoder.encode(FOCUS_IN) : undefined;

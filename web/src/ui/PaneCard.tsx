@@ -32,6 +32,11 @@ interface Props {
   note?: string;
 }
 
+/** A Return this soon after another key may be the end of what was being typed. */
+const ENTER_MS = 1_000;
+/** When a key but Return last went down in any pane, on the events' clock. */
+let typedAt = -Infinity;
+
 const percent = (part: number) => `${part * 100}%`;
 
 /** One for each pane that has a terminal: give it the pane's number as its key. */
@@ -43,12 +48,14 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
   /** What the terminal's events are for. */
   const live = useRef<{ stream?: PaneStream; prompt?: SecretPrompt; giving?: boolean }>({}).current;
   /** To this pane's own program. */
-  const own = (bytes: Uint8Array) => {
+  const own = (bytes: Uint8Array, report = false) => {
     live.prompt?.typed(bytes);
-    live.stream?.input(bytes);
+    live.stream?.input(bytes, report);
   };
   /** Typed, pasted, or sent by a command: held while the keyboard is on its way to another pane. */
   const input = (bytes: Uint8Array) => void (workspace.holds(pane, bytes) || own(bytes));
+  /** The card has the keyboard because a pane went by itself. */
+  const aside = useSignal(false);
   // Counts what may have moved the cursor.
   const moves = useSignal(0);
   // Once unlisted, what was last listed, which no longer asks.
@@ -73,7 +80,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
       if (gone) return;
       view = terminals.createView(ref.current!, {
         input,
-        report: own,
+        report: (bytes) => own(bytes, true),
         resize: () => {
           live.stream?.fit();
           moves.value++;
@@ -115,7 +122,10 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
   // Before the field is made, which takes the keyboard from its terminal only.
   // Where the keyboard is put without the person's doing.
   useLayoutEffect(() => {
-    if (visible && focused && arrangement.takeCard(pane)) ref.current!.closest<HTMLElement>(".pane")!.focus();
+    if (!visible || !focused || !arrangement.takeCard(pane)) return;
+    const card = ref.current!.closest<HTMLElement>(".pane")!;
+    card.focus();
+    aside.value = document.activeElement === card;
   }, [visible, focused, turn]);
 
   useLayoutEffect(() => {
@@ -170,7 +180,9 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
       ? PREFIX
       : said?.pane === pane
         ? said.text
-        : focused
+        : aside.value
+          ? "Return to type here"
+          : focused
           ? (note ?? "")
           : "";
   // Not the commands' own `enabled`, which would draw every card for any pane's change.
@@ -195,7 +207,24 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
         // For the keyboard when it must not be in the terminal.
         tabIndex={-1}
         data-drop={over && "pane" in over && over.pane === pane ? over.edge : undefined}
-        onFocusIn={() => arrangement.focus(pane, false)}
+        onFocusIn={(event) => {
+          if (event.target !== event.currentTarget) aside.value = false;
+          arrangement.focus(pane, false);
+        }}
+        // Not as the whole window is left.
+        onFocusOut={(event) => {
+          if (event.relatedTarget || document.hasFocus()) aside.value = false;
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key !== "Enter" && !["Shift", "Control", "Alt", "Meta"].includes(event.key)) typedAt = event.timeStamp;
+        }}
+        // Return on the card enters the terminal, and is not typed there.
+        onKeyDown={(event) => {
+          const { key, repeat, target, currentTarget, timeStamp } = event;
+          if (target !== currentTarget || key !== "Enter" || repeat || event.ctrlKey || event.altKey || event.metaKey) return;
+          event.preventDefault();
+          if (timeStamp - typedAt >= ENTER_MS) arrangement.focus(pane);
+        }}
       >
         <header
           onPointerDown={(event) => {

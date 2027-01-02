@@ -89,8 +89,12 @@ export function install(workspace: Workspace): () => void {
     ui.said.value = undefined;
     commands[id].run();
   };
+  /** Commands that lead to a pane: from a card they end in a terminal. */
+  const LEADS = /^(left|right|up|down|nextPane|lastPane)$/;
   const resolve = (id: CommandId | undefined, at: number, code?: string) => {
     end();
+    // With nowhere to lead to, into this pane's own.
+    if (id && LEADS.test(id) && !commands[id].enabled() && document.activeElement?.matches(".pane")) arrangement.focus(arrangement.focused.peek());
     const row = (document.activeElement as Element | null)?.closest<HTMLElement>(".sidebar [data-key]")?.dataset.key;
     if (id && row && atRow(id, row)) ui.said.value = undefined;
     else run(id);

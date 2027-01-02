@@ -53,6 +53,9 @@ export class FakeView implements TerminalView {
   /** Whether the keyboard is in the terminal. */
   keyboard = true;
   hasKeyboard = () => this.keyboard;
+  /** The program is on the alternate screen. */
+  alt = false;
+  alternate = () => this.alt;
   cursor = () => ({ x: 0, y: 0, height: 17 });
   text = () => this.screen;
   /** What `focusReport` answers. */

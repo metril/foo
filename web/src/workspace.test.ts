@@ -524,6 +524,24 @@ it.each([
   expect([shown(), ws.arrangement.take(1), ws.arrangement.takeCard(1)]).toEqual([1, false, true]);
 });
 
+it.each([
+  ["Ctrl+C", "\x03", false, false, true],
+  ["a key of a program on the alternate screen", "q", true, false, true],
+  ["a special key of such a program", "\x1b[21~", true, false, true],
+  ["what the mouse did", "\x1b[<0;1;1M", true, true, false],
+  ["a key at a shell", "q", false, false, false],
+])("takes a program's end to be the person's doing after %s: %s", async (_, typed, alt, report, theirs) => {
+  const { ws, made, event } = await host(session(1, [1, 2]));
+  ws.arrangement.focus(2);
+  ws.arrangement.take(2);
+  const { view, stream } = made.get(2)!;
+  view.keyboard = true;
+  view.alt = alt;
+  stream.input(new TextEncoder().encode(typed), report);
+  event(2, { case: "exited", value: 0 });
+  expect([ws.arrangement.take(1), ws.arrangement.takeCard(1)]).toEqual([theirs, !theirs]);
+});
+
 it("another pane ending moves nothing", async () => {
   const { ws, event, shown } = await host(session(1, [1, 2]));
   ws.arrangement.take(1);

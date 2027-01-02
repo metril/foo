@@ -484,3 +484,65 @@ test("puts the keyboard on a card when a pane typed in is taken by another page 
   await expect(panes(page)).toHaveCount(1);
   await expect(pane(page, first)).toBeFocused();
 });
+
+/**
+ * With the keyboard on the card of `id`, as its neighbour went by itself: ordinary
+ * keys lead into a terminal, and typing that runs on does not.
+ */
+async function leadsIn(page: Page, id: number): Promise<void> {
+  const card = pane(page, id);
+  const terminal = card.locator(".term textarea");
+  await expect(card).toBeFocused();
+  await expect(card.locator(".mode")).toHaveText("Return to type here");
+  await page.keyboard.type("stray\r");
+  await expect(card).toBeFocused();
+  await page.waitForTimeout(1_100);
+  // Held down: it enters, and neither it nor its repeats are typed there.
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(terminal).toBeFocused();
+  await expect(card.locator(".mode")).toHaveText("");
+  await page.keyboard.type("echo end-$((1+1))\r");
+  await expect(card.locator(".xterm-rows")).toContainText("end-2");
+  const rows = await card.locator(".xterm-rows > div").allInnerTexts();
+  expect(rows.filter((row) => row.trim() === "$")).toHaveLength(1);
+  await expect(card.locator(".xterm-rows")).not.toContainText("stray");
+
+  // With one pane, its own; with more, the one the key leads to.
+  for (const key of ["o", ";", "ArrowLeft"]) {
+    await card.focus();
+    await expect(card).toBeFocused();
+    await tmux(page, key);
+    await keyboard(page);
+  }
+}
+
+/** The pane that has the keyboard, once the one typed in has ended by itself. */
+async function ended(page: Page, left: number): Promise<number> {
+  await page.keyboard.type("sleep 2.5; exit\r");
+  await expect(panes(page)).toHaveCount(left);
+  return Number(await page.locator(".slot:not([hidden]) .pane.focused").getAttribute("data-pane"));
+}
+
+for (const left of [1, 2]) {
+  test(`leads from a card back into a terminal, with ${left} left`, async ({ page, host, faults }) => {
+    const [first, second] = await split(host, page, faults);
+    if (left === 2) {
+      await host.place({ to: { case: "beside", value: { pane: first } } });
+      await expect(page.locator(".slot:not([hidden]) .term.live")).toHaveCount(3);
+    }
+    await keyboard(page, second);
+    await leadsIn(page, await ended(page, left));
+  });
+}
+
+test("leads from a card back into a terminal in a window of its own", async ({ page, host, faults }) => {
+  const [, second] = await split(host, page, faults);
+  const own = await opened(page, () => undock(pane(page, second)).click());
+  await keyboard(own, second);
+  await tmux(own, "%");
+  await expect(own.locator(".slot:not([hidden]) .term.live")).toHaveCount(2);
+  await keyboard(own, Number(await own.locator(".pane.focused").getAttribute("data-pane")));
+  await leadsIn(own, await ended(own, 1));
+});
