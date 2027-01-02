@@ -388,3 +388,13 @@ it("goes to the pane from a dialog when the row it was opened from is gone", asy
   await settle();
   expect([toTerminal.mock.calls.at(-1), $(".sidebar")]).toEqual([[1], null]);
 });
+
+it("ends a name being typed in a hidden list when its session is ended elsewhere", async () => {
+  const { workspace, event } = await peeked([[[1]], [[2]]]);
+  focus("s2");
+  press("F2");
+  const toTerminal = vi.spyOn(workspace.arrangement, "focus");
+  event(0, { case: "sessionClosed", value: 2 });
+  await settle();
+  expect([ui.renaming.value, $(".sidebar"), toTerminal.mock.calls.at(-1)]).toEqual([undefined, null, [1]]);
+});

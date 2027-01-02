@@ -53,6 +53,22 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   const over = !listed && (peek.value || (!!renaming && ("session" in renaming || !!renaming.list)));
   const List = side === "left" || side === "right" ? SessionList : SessionBar;
 
+  // A name being typed for what another client has ended goes with it, and a
+  // list that was shown for it.
+  const sessions = model.sessions.value;
+  useLayoutEffect(() => {
+    if (!renaming) return;
+    const there =
+      "session" in renaming
+        ? sessions.some((s) => s.session === renaming.session)
+        : sessions.some((s) => s.tabs.some((t) => t.tab === renaming.tab));
+    if (there) return;
+    ui.renaming.value = undefined;
+    if (listed) return;
+    peek.value = false;
+    arrangement.focus(arrangement.focused.peek());
+  }, [sessions, renaming]);
+
   // What was said of a pane goes with the focus, unless it was said of the one
   // the focus is coming to.
   useLayoutEffect(() => {
