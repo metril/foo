@@ -54,8 +54,10 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
   };
   /** Typed, pasted, or sent by a command: held while the keyboard is on its way to another pane. */
   const input = (bytes: Uint8Array) => void (workspace.holds(pane, bytes) || own(bytes));
-  /** The card has the keyboard because a pane went by itself. */
+  /** The card has the keyboard because a pane went by itself, and says so. */
   const aside = useSignal(false);
+  /** That reason holds until the keyboard is in a terminal again, here or in another pane. */
+  const wentBy = useRef(false);
   // Counts what may have moved the cursor.
   const moves = useSignal(0);
   // Once unlisted, what was last listed, which no longer asks.
@@ -123,11 +125,16 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
   useLayoutEffect(() => {
     if (!visible || !focused || !arrangement.takeCard(pane)) return;
     const card = ref.current!.closest<HTMLElement>(".pane")!;
+    wentBy.current = true;
     card.focus();
     aside.value = document.activeElement === card;
   }, [visible, focused, turn]);
 
   // Before the field is made, which takes the keyboard from its terminal only.
+  useLayoutEffect(() => {
+    if (!focused) wentBy.current = false;
+  }, [focused]);
+
   useLayoutEffect(() => {
     if (!made || !visible || !focused || !arrangement.take(pane)) return;
     live.giving = true;
@@ -208,7 +215,9 @@ export function PaneCard({ pane, rect, workspace, host, terminals, note }: Props
         tabIndex={-1}
         data-drop={over && "pane" in over && over.pane === pane ? over.edge : undefined}
         onFocusIn={(event) => {
-          if (event.target !== event.currentTarget) aside.value = false;
+          // Back on the card, as from a dialog, it says so again.
+          if (event.target !== event.currentTarget) aside.value = wentBy.current = false;
+          else aside.value = wentBy.current;
           arrangement.focus(pane, false);
         }}
         // Not as the whole window is left.

@@ -525,19 +525,29 @@ it.each([
 });
 
 it.each([
-  ["Ctrl+C", "\x03", false, false, true],
-  ["a key of a program on the alternate screen", "q", true, false, true],
-  ["a special key of such a program", "\x1b[21~", true, false, true],
-  ["what the mouse did", "\x1b[<0;1;1M", true, true, false],
-  ["a key at a shell", "q", false, false, false],
-])("takes a program's end to be the person's doing after %s: %s", async (_, typed, alt, report, theirs) => {
+  ["Ctrl+C", ["\x03"], false, true],
+  ["Return", ["exit\r"], false, true],
+  ["a key at a shell", ["q"], false, false],
+  ["a Return with more typed after it", ["exit\r", "x"], false, false],
+  ["a Return with an arrow after it", ["\r", "\x1b[A"], false, false],
+  ["q on the alternate screen", ["q"], true, true],
+  ["Q there", ["Q"], true, true],
+  ["ZZ there", ["Z", "Z"], true, true],
+  ["F10 there", ["\x1b[21~"], true, true],
+  ["Ctrl+X there", ["\x18"], true, true],
+  ["Ctrl+Q there", ["\x11"], true, true],
+  ["text there, as in an editor", ["q", "a"], true, false],
+  ["an arrow there", ["\x1b[B"], true, false],
+])("takes a program's end to be the person's doing only by the last key: %s", async (_, typed, alt, theirs) => {
   const { ws, made, event } = await host(session(1, [1, 2]));
   ws.arrangement.focus(2);
   ws.arrangement.take(2);
   const { view, stream } = made.get(2)!;
   view.keyboard = true;
   view.alt = alt;
-  stream.input(new TextEncoder().encode(typed), report);
+  for (const key of typed) stream.input(new TextEncoder().encode(key));
+  // What the terminal says of the mouse is not typed.
+  stream.input(new TextEncoder().encode("\x1b[<0;1;1M"), true);
   event(2, { case: "exited", value: 0 });
   expect([ws.arrangement.take(1), ws.arrangement.takeCard(1)]).toEqual([theirs, !theirs]);
 });

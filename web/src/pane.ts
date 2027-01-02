@@ -9,6 +9,8 @@ import { concat } from "./wire/zstd.ts";
 
 /** How soon after what was typed a program's end is taken to be what it asked for. */
 const EXIT_MS = 2_000;
+/** Keys that may also end a program that takes keys for commands: q, Q, Z, F10, Ctrl+X and Ctrl+Q. */
+const ALTERNATE_ENDS = new Set(["q", "Q", "Z", "\x1b[21~", "\x18", "\x11"]);
 
 export class PaneStream {
   readonly state = signal<"attaching" | "live" | "offline" | "ended">("attaching");
@@ -28,9 +30,10 @@ export class PaneStream {
   /** Whether the keyboard is the pane's: its terminal's, or its password field's. */
   typedInto = () => this.hasKeyboard();
   /**
-   * When what was typed last may have asked the program to end: a line's end,
-   * Ctrl+C or Ctrl+D, or any key where keys are commands, on the alternate
-   * screen. 0 for anything else.
+   * When the last key typed may have asked the program to end: Return, Ctrl+C
+   * or Ctrl+D, or on the alternate screen one of `ALTERNATE_ENDS`. 0 after any
+   * other, as text goes on in an editor: to miss one costs a Return, and to
+   * guess one would run what is typed in a neighbour's program.
    */
   private submitted = 0;
   /** Whether the program's end may well be the person's doing, as by `exit`. */
@@ -323,8 +326,11 @@ export class PaneStream {
   /** `report`: not typed, but what the terminal makes of the mouse or answers. */
   input(bytes: Uint8Array, report = false): void {
     if (!report) {
-      const ends = bytes.at(-1) === 13 || (bytes.length === 1 && (bytes[0] === 3 || bytes[0] === 4));
-      this.submitted = ends || this.view.alternate() ? Date.now() : 0;
+      const ends =
+        bytes.at(-1) === 13 ||
+        (bytes.length === 1 && (bytes[0] === 3 || bytes[0] === 4)) ||
+        (bytes.length <= 5 && this.view.alternate() && ALTERNATE_ENDS.has(String.fromCharCode(...bytes)));
+      this.submitted = ends ? Date.now() : 0;
     }
     // Typed at: it has to be attached to write.
     if (this.readOnly && !this.upgrading) this.upgrade();

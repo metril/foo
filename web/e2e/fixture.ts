@@ -6,7 +6,7 @@ import { hostname, userInfo } from "node:os";
 import { join } from "node:path";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { type BrowserContext, expect, type Page, test as base, type WebSocket } from "@playwright/test";
-import { type ClientMessage, CreateSchema, HelloSchema, MoveSessionSchema, PlaceSchema, RenameSchema, type ServerMessage } from "../src/gen/foo_pb.ts";
+import { type ClientMessage, CreateSchema, HelloSchema, KillSchema, MoveSessionSchema, PlaceSchema, RenameSchema, type ServerMessage } from "../src/gen/foo_pb.ts";
 import { FooClient } from "../src/wire/client.ts";
 import { Recorder } from "./record.ts";
 
@@ -189,6 +189,11 @@ export class Host {
     const reply = await client.request(body);
     child.kill();
     return reply;
+  }
+
+  /** Ends the pane's program, as another client may. */
+  async kill(pane: number): Promise<void> {
+    await this.ask({ case: "kill", value: create(KillSchema, { pane }) });
   }
 
   /** A new pane where `target` says. */

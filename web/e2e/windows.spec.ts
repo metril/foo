@@ -534,7 +534,13 @@ for (const left of [1, 2]) {
       await expect(page.locator(".slot:not([hidden]) .term.live")).toHaveCount(3);
     }
     await keyboard(page, second);
-    await leadsIn(page, await ended(page, left));
+    const id = await ended(page, left);
+    // The picker takes the keyboard and gives it back to the card, which says so again.
+    await tmux(page, "w");
+    await expect(page.locator("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("dialog")).toHaveCount(0);
+    await leadsIn(page, id);
   });
 }
 
@@ -547,3 +553,35 @@ test("leads from a card back into a terminal in a window of its own", async ({ p
   await keyboard(own, Number(await own.locator(".pane.focused").getAttribute("data-pane")));
   await leadsIn(own, await ended(own, 1));
 });
+
+test("types nothing at a neighbour when another client ends the editor typed in", async ({ page, host, faults }) => {
+  const [first, second] = await split(host, page, faults);
+  await page.keyboard.type("vim -u NONE -N -n notes\r");
+  await expect(pane(page, second).locator(".xterm-rows")).toContainText("~");
+  await page.keyboard.press("i");
+  // Without a pause, and no key that could have asked vim to end.
+  const typing = page.keyboard.type("touch stray; ".repeat(30), { delay: 10 });
+  await expect(pane(page, second).locator(".xterm-rows")).toContainText("touch stray;");
+  await host.kill(second);
+  await typing;
+  await expect(panes(page)).toHaveCount(1);
+  await expect(pane(page, first)).toBeFocused();
+  await expect(pane(page, first).locator(".xterm-rows")).not.toContainText("stray");
+});
+
+for (const [how, command, keys] of [
+  ["q in htop", "htop -d 255", ["q"]],
+  ["ZZ in vim", "vim -u NONE -N -n notes", ["Z", "Z"]],
+  [":wq in vim", "vim -u NONE -N -n notes", [":", "w", "q", "Enter"]],
+] as const) {
+  test(`gives the neighbour's terminal the keyboard after ${how}`, async ({ page, host, faults }) => {
+    host.write("notes", "kept\n");
+    const [first, second] = await split(host, page, faults);
+    // The program is the pane's own, so that the pane ends with it.
+    await page.keyboard.type(`exec ${command}\r`);
+    await expect(pane(page, second).locator(".xterm-rows")).toContainText(command.startsWith("htop") ? "Load average" : "kept");
+    for (const key of keys) await page.keyboard.press(key);
+    await expect(panes(page)).toHaveCount(1);
+    await keyboard(page, first);
+  });
+}
