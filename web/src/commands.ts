@@ -218,7 +218,13 @@ const whereNow = (): Where => {
 
 /** Back to where it was, once what took the keyboard is gone from the page. */
 function returnTo({ element, row }: Where): void {
-  queueMicrotask(() => giveBack(row ? document.querySelector<HTMLElement>(`.sidebar [data-key="${row}"]`) : element));
+  queueMicrotask(() => {
+    const to = row ? document.querySelector<HTMLElement>(`.sidebar [data-key="${row}"]`) : element;
+    // A hidden list that was shown goes: Firefox and WebKit say nothing of the
+    // keyboard leaving by the removal of what had it.
+    if (!to?.closest(".sidebar")) peek.value = false;
+    giveBack(to);
+  });
 }
 
 /** `back`: the keyboard, if it is in the filter or on a row, returns to where it was. */
