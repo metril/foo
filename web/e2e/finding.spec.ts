@@ -3,7 +3,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, type Faults, type Host, logIn, test } from "./fixture.ts";
+import { expect, type Faults, type Host, logIn, test, reload } from "./fixture.ts";
 
 const SHOTS = join(import.meta.dirname, "../../build/web/shots");
 const SIDES = ["left", "right", "top", "bottom"] as const;
@@ -47,7 +47,7 @@ async function fill(host: Host, page: Page, faults: Faults): Promise<void> {
 
 async function choose(page: Page, side: string): Promise<void> {
   await page.evaluate((side) => localStorage.setItem("foo.list", JSON.stringify({ side })), side);
-  await page.reload();
+  await reload(page);
   await expect(page.locator(".slot:not([hidden]) .term.live")).toHaveCount(2);
   await expect(terminal(page)).toBeFocused();
 }
@@ -241,7 +241,7 @@ test("shows in Activity what needs you, works and is done, on every side", async
   const acts = page.locator(".act");
   for (const side of SIDES) {
     await page.evaluate((side) => localStorage.setItem("foo.list", JSON.stringify({ side })), side);
-    await page.reload();
+    await reload(page);
     await expect(terminal(page)).toBeFocused();
     await page.keyboard.press("Shift+Alt+A");
     await expect(acts.first()).toBeFocused();

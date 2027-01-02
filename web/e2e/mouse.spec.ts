@@ -2,7 +2,7 @@
 // Activity and the picker, and after each what is shown, where the keyboard is,
 // and that no program was sent a byte.
 import type { Locator, Page } from "@playwright/test";
-import { expect, type Faults, type Host, logIn, test } from "./fixture.ts";
+import { expect, type Faults, type Host, logIn, test, reload } from "./fixture.ts";
 
 const FOO = new URL("../../build/dist/foo", import.meta.url).pathname;
 const NAMES = ["api", "Add currency field", "Nightly build"];
@@ -39,7 +39,7 @@ async function fill(host: Host, page: Page, faults: Faults, side: string, hidden
   const url = await host.web();
   await logIn(page, faults, url);
   await page.evaluate((prefs) => localStorage.setItem("foo.list", JSON.stringify(prefs)), { side });
-  await page.reload();
+  await reload(page);
   await expect(page.locator(".sidebar .row.needs[data-session]")).toHaveCount(1);
   await expect(page.locator(".sidebar .row.done[data-session]")).toHaveCount(1);
   await row(page, NAMES[0]!).click();

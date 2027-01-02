@@ -70,7 +70,7 @@ test("splits, moves about, resizes, moves and closes by keyboard, and a second p
   const wide = (await box(page, first)).width;
   await tmux(page, "Alt+ArrowRight");
   await expect.poll(async () => (await box(page, first)).width).toBeGreaterThan(wide + 20);
-  await expect.poll(async () => (await box(second, first)).width).toBeGreaterThan(20 + (await box(second, right)).width);
+  await expect.poll(async () => (await box(second, first)).width - (await box(second, right)).width).toBeGreaterThan(20);
 
   await tmux(page, "z");
   await expect(shown(page)).toHaveCount(1);
@@ -82,7 +82,7 @@ test("splits, moves about, resizes, moves and closes by keyboard, and a second p
   // Change places with the pane after, and keep the places' sizes.
   const [a, b] = [await box(page, first), await box(page, right)];
   await tmux(page, "Shift+BracketRight");
-  await expect.poll(async () => Math.round((await box(second, first)).x)).toBeGreaterThan(Math.round((await box(second, right)).x) - 1);
+  await expect.poll(async () => Math.round((await box(second, first)).x) - Math.round((await box(second, right)).x)).toBeGreaterThan(-1);
   await focusedIs(page, first);
   await expect.poll(async () => Math.abs((await box(page, right)).width - a.width)).toBeLessThan(3);
   expect(Math.abs((await box(page, right)).x - a.x)).toBeLessThan(3);
@@ -107,7 +107,7 @@ test("splits, moves about, resizes, moves and closes by keyboard, and a second p
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Enter");
   // A column of its own, between the two.
-  await expect.poll(async () => (await box(second, first)).x).toBeLessThan((await box(second, below)).x - 50);
+  await expect.poll(async () => (await box(second, first)).x - (await box(second, below)).x).toBeLessThan(-50);
   await focusedIs(page, first);
 
   // The list of keys, and back.

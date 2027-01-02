@@ -2,7 +2,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { expect, type Faults, type Host, logIn, Term, test } from "./fixture.ts";
+import { expect, type Faults, type Host, logIn, Term, test, popup, reload, visit } from "./fixture.ts";
 
 const SHOTS = join(import.meta.dirname, "../../build/web/shots");
 mkdirSync(SHOTS, { recursive: true });
@@ -20,7 +20,7 @@ async function tmux(page: Page, key: string): Promise<void> {
 
 /** The window that `act` opens, with its terminal live. */
 async function opened(page: Page, act: () => Promise<unknown>): Promise<Page> {
-  const [window] = await Promise.all([page.waitForEvent("popup"), act()]);
+  const window = await popup(page, act);
   await expect(window.locator(".slot:not([hidden]) .term.live").first()).toBeVisible();
   return window;
 }
@@ -104,7 +104,9 @@ test("gives a pane a window by the button, where it works as before, and takes i
   await tmux(own, "Control+ArrowRight");
   await expect.poll(async () => (await pane(own, second).boundingBox())!.width).toBeGreaterThan(width);
   await tmux(own, "}");
-  await expect.poll(async () => (await pane(own, second).boundingBox())!.x).toBeGreaterThan((await pane(own, third).boundingBox())!.x);
+  // Both sides at each look: either may still be where it was.
+  const past = async () => (await pane(own, second).boundingBox())!.x - (await pane(own, third).boundingBox())!.x;
+  await expect.poll(past).toBeGreaterThan(0);
   // What needs the list or other sessions is neither offered nor listed.
   for (const key of ["s", "w", "c", "(", "!"]) await tmux(own, key);
   await expect(own.locator("dialog")).toHaveCount(0);
@@ -130,7 +132,7 @@ test("gives a pane a window by the button, where it works as before, and takes i
   await term.shows(/main-2/);
 
   // Reload: it is as it was, and stays out of the main page.
-  await own.reload();
+  await reload(own);
   await expect(own.locator(".term.live")).toHaveCount(1);
   await keyboard(own, second);
   await expect(panes(page)).toHaveCount(1);
@@ -229,7 +231,7 @@ test("keeps open windows out after the main page reloads, and reopens the rest",
   await expect(panes(page)).toHaveCount(0);
   await page.goto("about:blank");
   await b.close();
-  await page.goto(url);
+  await visit(page, url);
   const reopen = page.getByRole("button", { name: "Reopen windows" });
   await expect(reopen).toBeVisible();
   await expect(panes(page)).toHaveCount(1);
@@ -250,10 +252,10 @@ test("keeps open windows out after the main page reloads, and reopens the rest",
   // Dismissed, it is gone for good.
   await page.goto("about:blank");
   await again.close();
-  await page.goto(url);
+  await visit(page, url);
   await page.getByRole("button", { name: "Dismiss" }).click();
   await expect(reopen).toHaveCount(0);
-  await page.reload();
+  await reload(page);
   await expect(page.locator(".slot:not([hidden]) .term.live")).toHaveCount(1);
   await expect(reopen).toHaveCount(0);
 });
@@ -292,7 +294,7 @@ test("is hidden in a second main page, and logged out with it", async ({ page, c
   const [, second] = await split(host, page, faults);
   const own = await opened(page, () => undock(pane(page, second)).click());
   const other = await context.newPage();
-  await other.goto(page.url());
+  await visit(other, page.url());
   await expect(other.locator(".slot:not([hidden]) .term.live")).toHaveCount(1);
   await expect(pane(other, second)).toHaveCount(0);
 
@@ -300,7 +302,7 @@ test("is hidden in a second main page, and logged out with it", async ({ page, c
   await page.getByRole("menuitem", { name: "Log out" }).click();
   for (const at of [page, other, own]) await expect(at.locator("main.card")).toBeVisible();
   // Logged in again in one, all are.
-  await page.goto(await host.link());
+  await visit(page, await host.link());
   await expect(own.locator(".term.live")).toHaveCount(1);
   await expect(other.locator(".sidebar")).toBeVisible();
 });
@@ -309,15 +311,15 @@ test("asks for a login at an address typed by hand, and says of a pane that has 
   const id = await host.session();
   const url = new URL(await host.web());
   faults.hosts.add(url.host);
-  await page.goto(`${url.origin}/#pane=${id}`);
+  await visit(page, `${url.origin}/#pane=${id}`);
   await expect(page.locator("main.card")).toBeVisible();
   await page.goto("about:blank");
-  await page.goto(`${url.origin}/#pane=${id}&${url.hash.slice(1)}`);
+  await visit(page, `${url.origin}/#pane=${id}&${url.hash.slice(1)}`);
   await new Term(page).ready();
   expect(new URL(page.url()).hash).toBe(`#pane=${id}`);
   await expect(page.locator(".sidebar")).toHaveCount(0);
   await page.goto("about:blank");
-  await page.goto(`${url.origin}/#pane=99`);
+  await visit(page, `${url.origin}/#pane=99`);
   await expect(page.locator(".status")).toHaveText("That pane has closed.");
 });
 
@@ -326,7 +328,7 @@ test("finds a closed window where the browser has no locks", async ({ page, cont
   const [, second] = await split(host, page, faults);
   const own = await opened(page, () => undock(pane(page, second)).click());
   await expect(panes(page)).toHaveCount(1);
-  await page.reload();
+  await reload(page);
   await expect(page.locator(".slot:not([hidden]) .term.live")).toHaveCount(1);
   await own.close();
   // A window closed so says nothing; coming back to the page asks.

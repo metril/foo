@@ -3,7 +3,7 @@ import { fromBinary } from "@bufbuild/protobuf";
 import type { Page } from "@playwright/test";
 import { ClientMessageSchema } from "../src/gen/foo_pb.ts";
 import { CONTROL, FrameReader } from "../src/wire/frames.ts";
-import { expect, shell, test } from "./fixture.ts";
+import { expect, shell, test, reload, visit } from "./fixture.ts";
 
 const shown = (page: Page) => page.locator(".slot:not([hidden]) .pane");
 const rows = (page: Page, pane: number) => page.locator(`.pane[data-pane="${pane}"] .xterm-rows`);
@@ -41,7 +41,7 @@ test("a split and a tab by another client", async ({ host, page, faults }) => {
   await expect(shown(page)).toHaveCount(2);
   await expect(rows(page, below)).toContainText("BELOW-4");
 
-  await page.reload();
+  await reload(page);
   await expect(shown(page)).toHaveCount(2);
   await expect(page.locator(`.pane[data-pane="${below}"]`)).toHaveClass("pane focused");
 });
@@ -78,7 +78,7 @@ test("only the page in use sizes the panes", async ({ page, context, host, fault
   await second.addInitScript(() => (document.hasFocus = () => false));
   await second.setViewportSize({ width: 800, height: 420 });
   const asked = sizings(second);
-  await second.goto(new URL(page.url()).origin);
+  await visit(second, new URL(page.url()).origin);
   await expect(second.locator(".term.live")).toBeVisible();
   await expect(second.locator(".xterm-rows > div")).toHaveCount(large!.rows);
 

@@ -20,6 +20,86 @@ export const WHO = `${USER}@${hostname()}`;
 
 type Target = NonNullable<MessageInitShape<typeof CreateSchema>["target"]>;
 
+/**
+ * WebKit drops a navigation now and then on a busy machine, as the
+ * Cross-Origin-Opener-Policy header makes it change processes: `GET /` is
+ * answered, and nothing more is asked for. A second asking has always worked.
+ * If `load` is so dropped, `again` is done, once; anything else fails as it
+ * would. Only the recorder, which WebKit's tests have, can tell.
+ */
+async function loaded(url: string, load: () => Promise<unknown>, again: () => Promise<unknown>): Promise<boolean> {
+  const { host, pathname } = new URL(url);
+  const record = Recorder.at.get(host);
+  const watch = record?.watch();
+  if (!record || !watch) {
+    await load();
+    return false;
+  }
+  try {
+    const first = load();
+    // Left behind by the second asking, it fails.
+    first.catch(() => {});
+    if (await Promise.race([first.then(() => false), watch.dropped.then(() => true)])) {
+      console.log(`WebKit dropped the navigation to ${pathname}: asked once more (${test.info().title})`);
+      watch.stop();
+      record.again++;
+      await again();
+      return true;
+    }
+    return false;
+  } finally {
+    watch.stop();
+  }
+}
+
+/** The same address over again, in the same tab. */
+async function anew(page: Page, url: string, options?: Load): Promise<void> {
+  // First away, as the address with only another `#` would load nothing.
+  await page.goto("about:blank");
+  await page.goto(url, options);
+}
+
+type Load = Parameters<Page["goto"]>[1];
+
+/** `page.goto`; true if it had to be asked twice. */
+export function visit(page: Page, url: string, options?: Load): Promise<boolean> {
+  return loaded(url, () => page.goto(url, options), () => anew(page, url, options));
+}
+
+/** `page.reload`. */
+export function reload(page: Page): Promise<boolean> {
+  const url = page.url();
+  return loaded(url, () => page.reload(), () => anew(page, url));
+}
+
+/** The window that `act` has the page open, loaded. */
+export async function popup(page: Page, act: () => Promise<unknown>): Promise<Page> {
+  // The address, which a window that never loaded does not tell.
+  await page.evaluate(() => {
+    const { open } = window;
+    window.open = (url, ...rest) => {
+      window.open = open;
+      (window as unknown as { asked?: string }).asked = String(url);
+      return open.call(window, url, ...rest);
+    };
+  });
+  const record = Recorder.at.get(new URL(page.url()).host);
+  const watch = record?.watch();
+  const [own] = await Promise.all([page.waitForEvent("popup"), act()]);
+  if (!record || !watch) return own;
+  const url = new URL(await page.evaluate(() => (window as unknown as { asked: string }).asked), page.url()).href;
+  const first = own.waitForURL(url);
+  first.catch(() => {});
+  if (await Promise.race([first.then(() => false), watch.dropped.then(() => true)])) {
+    console.log(`WebKit dropped a window's first load: asked once more (${test.info().title})`);
+    watch.stop();
+    record.again++;
+    await anew(own, url);
+  }
+  watch.stop();
+  return own;
+}
+
 export class Host {
   readonly dir = mkdtempSync("/tmp/f-");
   /** The address `foo web` was first given, kept for its restarts. */
@@ -174,6 +254,9 @@ export interface Faults {
   endsWeb?: boolean;
 }
 
+/** What WebKit says of a load it dropped, as it is left for the second. */
+export const DROPPED = "Failed to load resource: Connection terminated unexpectedly";
+
 /** What Firefox says of a socket that the end of `foo web` cut. */
 const CUT = /The connection to ws:\/\/\S+\/ws was interrupted while the page was loading\./;
 
@@ -222,11 +305,13 @@ export const test = base.extend<{ host: Host; faults: Faults }>({
     host.record?.close();
   },
   faults: [
-    async ({ context }, use) => {
+    async ({ context, host }, use) => {
       const faults: Faults = { errors: [], away: [], hosts: new Set() };
       await watch(context, faults);
       await use(faults);
       const errors = faults.endsWeb ? faults.errors.filter((e) => !CUT.test(e)) : faults.errors;
+      // One for each navigation asked again, and no more.
+      for (let i = host.record?.again ?? 0; i && errors.includes(DROPPED); i--) errors.splice(errors.indexOf(DROPPED), 1);
       expect(errors, "CSP violations and errors").toEqual([]);
       expect(faults.away, "requests that left the host").toEqual([]);
     },
@@ -310,7 +395,7 @@ export class Term {
   }
 
   async reload(): Promise<void> {
-    await this.page.reload();
+    await reload(this.page);
     await this.ready();
   }
 }
@@ -318,7 +403,7 @@ export class Term {
 /** Logs `page` in by `url`, and remembers the host as the test's own. */
 export async function logIn(page: Page, faults: Faults, url: string): Promise<void> {
   faults.hosts.add(new URL(url).host);
-  await page.goto(url);
+  await visit(page, url);
   await expect(page.locator(".sidebar")).toBeVisible();
 }
 

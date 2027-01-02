@@ -243,7 +243,7 @@ test("drags a gap and a header with the pointer", async ({ page, host, faults })
   const other = await box(page, second);
   await drag({ x: header.x + 5, y: header.y + 5 }, { x: other.x + other.width - 20, y: other.y + other.height / 2 });
   await page.mouse.up();
-  await expect.poll(async () => (await box(page, first)).x).toBeGreaterThan((await box(page, second)).x);
+  await expect.poll(async () => (await box(page, first)).x - (await box(page, second)).x).toBeGreaterThan(0);
 });
 
 test("a narrow header cuts the folder before the name, and the host's name is readable", async ({ page, host, faults }) => {

@@ -3,7 +3,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
-import { expect, type Host, logIn, test, Wire } from "./fixture.ts";
+import { expect, type Host, logIn, test, Wire, reload } from "./fixture.ts";
 
 const SHOTS = join(import.meta.dirname, "../../build/web/shots");
 const SIDES = ["left", "right", "top", "bottom"] as const;
@@ -40,7 +40,7 @@ const names = (page: Page) => rows(page).locator(".name").allTextContents();
 
 async function choose(page: Page, prefs: object): Promise<void> {
   await page.evaluate((prefs) => localStorage.setItem("foo.list", JSON.stringify(prefs)), prefs);
-  await page.reload();
+  await reload(page);
   await expect(page.locator(".slot:not([hidden]) .term.live").first()).toBeVisible();
 }
 
@@ -347,7 +347,7 @@ test("keeps the side and the width, resizes the panes once, and hides and comes 
   await expect(page.locator(".sidebar.bar.bottom")).toBeVisible();
   await wire.quiet();
   expect(await page.evaluate(() => (window as unknown as { sizes: string[] }).sizes)).toHaveLength(2);
-  await page.reload();
+  await reload(page);
   await ready(page);
   await expect(page.locator(".sidebar.bar.bottom")).toBeVisible();
 
@@ -356,13 +356,13 @@ test("keeps the side and the width, resizes the panes once, and hides and comes 
   await page.locator(".sizer").focus();
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
-  await page.reload();
+  await reload(page);
   await ready(page);
   expect((await page.locator(".sidebar").boundingBox())!.width).toBe(316);
 
   await page.keyboard.press("Control+Shift+Slash");
   await expect(page.locator(".sidebar")).toHaveCount(0);
-  await page.reload();
+  await reload(page);
   await ready(page);
   await expect(page.locator(".sidebar")).toHaveCount(0);
   const wide = (await page.locator(".window > main").boundingBox())!;

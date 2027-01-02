@@ -1,6 +1,6 @@
 // The terminal: programs, reconnecting, several pages, and what crosses the wire.
 import type { Page } from "@playwright/test";
-import { expect, logIn, setHidden, shell, Term, test, Wire } from "./fixture.ts";
+import { expect, logIn, setHidden, shell, Term, test, Wire, visit } from "./fixture.ts";
 
 /** Numbers 1 to `last`, slowly enough to be cut off half way, then END2. */
 const count = (last: number) => `clear; for i in $(seq 1 ${last}); do printf '<%d>' $i; sleep 0.01; done; echo END$((1+1))`;
@@ -247,7 +247,7 @@ test("two pages of different sizes: the one in use sets the size", async ({ page
   const large = await size(term);
   const second = await context.newPage();
   await second.setViewportSize({ width: 800, height: 420 });
-  await second.goto(new URL(page.url()).origin);
+  await visit(second, new URL(page.url()).origin);
   const other = new Term(second);
   await other.ready();
   const small = await size(other);
@@ -272,7 +272,7 @@ test("only the page in use reports the focus", async ({ page, context, host, fau
 
   const second = await context.newPage();
   await second.setViewportSize({ width: 900, height: 500 });
-  await second.goto(new URL(page.url()).origin);
+  await visit(second, new URL(page.url()).origin);
   const other = new Term(second);
   await other.ready();
   // One report, for the screen it has just been given.
