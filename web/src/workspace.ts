@@ -156,6 +156,10 @@ export class Workspace {
     });
     this.windows.refused = () => this.notice("Your browser kept its window behind.");
     this.windows.docked = (pane) => this.reveal(pane);
+    this.windows.typing = (held) => {
+      const pane = this.arrangement.focused.peek();
+      return held.includes(pane) && !!this.streams.of(pane)?.typedInto();
+    };
     return this.windows;
   }
 
@@ -282,6 +286,10 @@ export class Workspace {
     document.addEventListener("visibilitychange", visibility);
     addEventListener("blur", blur);
     addEventListener("focus", focus);
+    // Once it is where it goes.
+    const moved = () => queueMicrotask(() => this.windows?.moved());
+    document.addEventListener("focusin", moved);
+    document.addEventListener("focusout", moved);
     // Before anything acts on them.
     addEventListener("keydown", this.use, true);
     addEventListener("pointerdown", this.use, true);
@@ -328,6 +336,8 @@ export class Workspace {
       clearTimeout(this.forget);
       cancelAnimationFrame(this.frame);
       document.removeEventListener("visibilitychange", visibility);
+      document.removeEventListener("focusin", moved);
+      document.removeEventListener("focusout", moved);
       removeEventListener("blur", blur);
       removeEventListener("focus", focus);
       removeEventListener("keydown", this.use, true);
@@ -445,9 +455,12 @@ export class Workspace {
         if (reply.value.result === CloseReply_Result.KEPT) {
           spare();
           this.keeping = true;
+          // Still the person's doing, for where the keyboard goes.
+          this.arrangement.ending(pane);
           if (this.own) this.handBack(pane);
           else this.takeOut(reply.value.session);
           this.keeping = false;
+          this.arrangement.spared(pane);
         }
         return pane;
       }),

@@ -401,3 +401,86 @@ test("shows a pane again where it was by \"Dock back\", and leaves the view when
   await expect(pane(page, other)).toBeVisible();
   await expect(pane(page, first)).toBeHidden();
 });
+
+/**
+ * Undocks `id` into a window that loads only when `arrive` is called. It is
+ * opened by hand then, as Firefox gives a page with a popup of its own in front
+ * no element the keyboard that a script asks for.
+ */
+async function late(page: Page, id: number): Promise<{ arrive(): Promise<Page> }> {
+  await page.evaluate(() => {
+    window.open = (url) => {
+      (window as unknown as { asked: string }).asked = String(url);
+      return { closed: false, location: { href: String(url) }, focus: () => {}, close: () => {} } as unknown as Window;
+    };
+  });
+  await undock(pane(page, id)).click();
+  await expect(panes(page)).toHaveCount(1);
+  const url = new URL(await page.evaluate(() => (window as unknown as { asked: string }).asked), page.url()).href;
+  // Longer than a window is waited for.
+  await page.clock.fastForward(16_000);
+  await expect(panes(page)).toHaveCount(2);
+  return {
+    async arrive() {
+      const own = await page.context().newPage();
+      await visit(own, url);
+      return own;
+    },
+  };
+}
+
+for (const how of ["the keyboard leaves its pane", "\"Show it here\" is pressed"] as const) {
+  test(`makes a window that comes late wait until ${how}, with nothing typed elsewhere`, async ({ page, host, faults }) => {
+    await page.clock.install();
+    const [first, second] = await split(host, page, faults);
+    const { arrive } = await late(page, second);
+    await pane(page, second).locator("h2").click();
+    await keyboard(page, second);
+    await page.keyboard.type("echo to-");
+    const own = await arrive();
+    await expect(own.getByRole("status")).toHaveText("It is open in another window.");
+    await page.keyboard.type("its-$((1+1))\r");
+    await expect(panes(page)).toHaveCount(2);
+    await expect(pane(page, second).locator(".xterm-rows")).toContainText("to-its-2");
+    await keyboard(page, second);
+
+    if (how.startsWith("the")) {
+      await pane(page, first).locator("h2").click();
+    }
+    else {
+      await page.keyboard.type("echo cut-");
+      await own.getByRole("button", { name: "Show it here" }).click();
+    }
+    await expect(panes(page)).toHaveCount(1);
+    await expect(own.locator(".term.live")).toHaveCount(1);
+    if (how.startsWith("the")) return keyboard(page, first);
+    // Taken from under the typing: the neighbour's card has the keyboard, not its program.
+    await expect(pane(page, first)).toBeFocused();
+    await page.keyboard.type("stray\r");
+    await expect(pane(page, first).locator(".xterm-rows")).not.toContainText("stray");
+  });
+}
+
+test("puts the keyboard on a card when a pane typed in is taken by another page or ended from elsewhere", async ({ page, context, host, faults }) => {
+  const [first, second] = await split(host, page, faults);
+  const other = await context.newPage();
+  await visit(other, page.url());
+  await expect(other.locator(".slot:not([hidden]) .term.live")).toHaveCount(2);
+  await pane(page, second).locator("h2").click();
+  await keyboard(page, second);
+  const own = await opened(other, () => undock(pane(other, second)).click());
+  await expect(panes(page)).toHaveCount(1);
+  await expect(pane(page, first)).toBeFocused();
+  await page.keyboard.type("stray\r");
+  await expect(pane(page, first).locator(".xterm-rows")).not.toContainText("stray");
+
+  await own.close();
+  await page.evaluate(() => void dispatchEvent(new Event("focus")));
+  await expect(panes(page)).toHaveCount(2);
+  await pane(page, second).locator("h2").click();
+  await keyboard(page, second);
+  await page.keyboard.type("half a li");
+  await pane(other, second).getByRole("button", { name: "Close pane" }).click();
+  await expect(panes(page)).toHaveCount(1);
+  await expect(pane(page, first)).toBeFocused();
+});

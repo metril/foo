@@ -341,8 +341,10 @@ it.each([
 ])("gives the next terminal the keyboard when a session ends by itself only if its own had it: %s", async (had, takes) => {
   const { ws, server, list } = setup();
   list(1, 2);
-  const { view } = await live(ws, server);
+  const { view, stream } = await live(ws, server);
   view.keyboard = had;
+  // The person's own `exit`.
+  stream.input(new TextEncoder().encode("exit\r"));
   server.say({ case: "event", value: { pane: 1, kind: { case: "exited", value: 0 } } });
   expect([ws.arrangement.focused.value, ws.arrangement.take(ws.arrangement.focused.value)]).toEqual([2, takes]);
 });
@@ -503,9 +505,23 @@ it.each([
   ws.arrangement.focus(2);
   ws.arrangement.take(2);
   made.get(2)!.view.keyboard = had;
+  made.get(2)!.stream.input(new TextEncoder().encode("\x04"));
   event(2, { case: "exited", value: 0 });
   // Its space goes to the two beside it: the one now where it was.
   expect([shown(), ws.arrangement.take(shown())]).toEqual([3, takes]);
+});
+
+it.each([
+  ["nothing", ""],
+  ["a line half typed", "rm -r"],
+])("puts the keyboard on the neighbour's card, not in its terminal, when another ends the pane: after %s", async (_, typed) => {
+  const { ws, made, event, shown } = await host(session(1, [1, 2]));
+  ws.arrangement.focus(2);
+  ws.arrangement.take(2);
+  made.get(2)!.view.keyboard = true;
+  if (typed) made.get(2)!.stream.input(new TextEncoder().encode(typed));
+  event(2, { case: "exited", value: 0 });
+  expect([shown(), ws.arrangement.take(1), ws.arrangement.takeCard(1)]).toEqual([1, false, true]);
 });
 
 it("another pane ending moves nothing", async () => {

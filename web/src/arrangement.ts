@@ -28,7 +28,7 @@ export interface Target {
 }
 
 export interface OnScreen {
-  of(pane: number): Pick<PaneStream, "keeps" | "hasKeyboard" | "typedInto"> | undefined;
+  of(pane: number): Pick<PaneStream, "keeps" | "endedHere" | "hasKeyboard" | "typedInto"> | undefined;
   show(visible: ReadonlySet<number>, focused: number): void;
 }
 
@@ -95,6 +95,8 @@ export class Arrangement {
   private left = false;
   private recent: number[] = [];
   private pending = 0;
+  /** The pane whose card is to take the keyboard. */
+  private card = 0;
   /** Whether the first pane drawn is to take the keyboard. */
   private first = true;
   /** Panes the person ended. */
@@ -221,6 +223,13 @@ export class Arrangement {
   take(pane: number): boolean {
     if (!pane || this.pending !== pane) return false;
     this.pending = 0;
+    return true;
+  }
+
+  /** Whether the card of `pane`, and not its terminal, is to have the keyboard. */
+  takeCard(pane: number): boolean {
+    if (!pane || this.card !== pane) return false;
+    this.card = 0;
     return true;
   }
 
@@ -435,6 +444,8 @@ export class Arrangement {
 
     let focused = 0;
     let passed: boolean | undefined;
+    /** Without the person's doing, the keyboard goes to no other program. */
+    let aside = false;
     const stays = changed && visible.has(was);
     if (stays) this.active = entries.findIndex((entry) => panesOf(entry.root).includes(was));
     const entry = entries[this.active];
@@ -448,6 +459,7 @@ export class Arrangement {
         const stream = this.streams.of(was);
         const ended = this.ended.has(was) || !this.known(was);
         passed = ended && (!stream || this.ended.has(was) || stream.hasKeyboard());
+        aside = !this.ended.has(was) && !stream?.endedHere();
         focused = this.successor(old, full[this.active]!, was) ?? (remembered && panes.includes(remembered) ? remembered : panes[0]!);
       } else {
         focused = remembered && panes.includes(remembered) ? remembered : panes[0]!;
@@ -474,7 +486,10 @@ export class Arrangement {
         this.used.value = [entry.session, ...this.used.peek().filter((id) => id !== entry.session)];
       }
       this.streams.show(visible, focused);
-      if (passed !== undefined) this.give(passed);
+      if (passed !== undefined) {
+        this.give(passed && !aside);
+        if (passed && aside) this.card = focused;
+      }
       this.onDrawn();
     });
     this.save();
@@ -491,6 +506,7 @@ export class Arrangement {
   }
 
   private give(keyboard: boolean): void {
+    this.card = 0;
     this.pending = keyboard ? this.pane.peek() : 0;
     this.turn.value = this.turn.peek() + 1;
   }

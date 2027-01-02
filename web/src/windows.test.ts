@@ -137,7 +137,14 @@ function main(world: ReturnType<typeof browser>, session?: Map<string, string>) 
   const at = world.page(session);
   const scope = signal(KEY);
   const windows = new Windows(at.env, at.bus, model(scope));
-  return { ...at, at, windows, scope, hidden: () => [...windows.hidden.value].filter((p) => panes.value.has(p)).sort((a, b) => a - b) };
+  /** The pane of this page that has the keyboard. */
+  let kb = 0;
+  windows.typing = (panes) => panes.includes(kb);
+  const type = (pane: number) => {
+    kb = pane;
+    windows.moved();
+  };
+  return { ...at, at, windows, scope, type, hidden: () => [...windows.hidden.value].filter((p) => panes.value.has(p)).sort((a, b) => a - b) };
 }
 
 /** A window of its own: the last one opened for `what`, or one opened by hand. */
@@ -435,6 +442,42 @@ it("says which pane an explicit Dock back brings home, to the page that opened i
   c.own.dock(1);
   await settle();
   expect([docked.mock.calls, other.mock.calls, a.hidden(), b.hidden()]).toEqual([[[1]], [], [], []]);
+});
+
+/** A window heard of only after its pane is back here and typed in. */
+async function late() {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 1 });
+  await wait(20_000);
+  a.type(1);
+  const c = child(world, { pane: 1 });
+  await settle();
+  return { world, a, c };
+}
+
+it("makes a late window wait while its pane is typed in, until the keyboard leaves it", async () => {
+  const { world, a, c } = await late();
+  const b = main(world);
+  await settle();
+  expect([c.own.state.value, a.hidden(), b.hidden()]).toEqual(["waiting", [], []]);
+  a.type(2);
+  await settle();
+  expect([c.own.state.value, a.hidden(), b.hidden()]).toEqual(["open", [1], [1]]);
+});
+
+it("lets a late window take its pane when asked to", async () => {
+  const { a, c } = await late();
+  c.own.take();
+  await settle();
+  expect([c.own.state.value, a.hidden()]).toEqual(["open", [1]]);
+});
+
+it("closes a waiting window for a pane that is undocked again", async () => {
+  const { world, a, c } = await late();
+  expect(a.windows.undock({ pane: 1 })).toBe(true);
+  await settle();
+  expect([c.at.closed, world.popups.length, a.hidden()]).toEqual([true, 2, [1]]);
 });
 
 /** A small generator, so that a failure is seen again from its seed. */

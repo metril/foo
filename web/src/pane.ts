@@ -7,6 +7,9 @@ import type { TerminalSize, TerminalView } from "./term/view.ts";
 import { type FooClient, FooError } from "./wire/client.ts";
 import { concat } from "./wire/zstd.ts";
 
+/** How soon after a line or Ctrl+D a program's end is taken to be what it asked for. */
+const EXIT_MS = 2_000;
+
 export class PaneStream {
   readonly state = signal<"attaching" | "live" | "offline" | "ended">("attaching");
 
@@ -24,6 +27,10 @@ export class PaneStream {
   foreign = () => {};
   /** Whether the keyboard is the pane's: its terminal's, or its password field's. */
   typedInto = () => this.hasKeyboard();
+  /** When what was typed last was a line's end or Ctrl+D; 0 for anything else. */
+  private submitted = 0;
+  /** Whether the program's end may well be the person's doing, as by `exit`. */
+  endedHere = () => Date.now() - this.submitted < EXIT_MS;
   /** Called when the password field closes. */
   released?: () => void;
 
@@ -310,6 +317,8 @@ export class PaneStream {
   }
 
   input(bytes: Uint8Array): void {
+    // Not what the terminal answers by itself.
+    if (bytes[0] !== 0x1b) this.submitted = bytes.at(-1) === 13 || (bytes.length === 1 && bytes[0] === 4) ? Date.now() : 0;
     // Typed at: it has to be attached to write.
     if (this.readOnly && !this.upgrading) this.upgrade();
     if (this.upgrading) return void this.typed.push(bytes);

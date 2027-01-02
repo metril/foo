@@ -21,8 +21,8 @@ export interface Box {
 export type Message =
   | { t: "who" }
   | { t: "logout" | "login" }
-  | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front"; key: string; win: string; what: Out }
-  | { t: "here"; key: string; win: string; what: Out; panes: number[] }
+  | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front" | "wait" | "free"; key: string; win: string; what: Out }
+  | { t: "here"; key: string; win: string; what: Out; panes: number[]; arriving?: boolean; take?: boolean }
   | { t: "bye"; key: string; win: string; what: Out; box?: Box; dock?: boolean; at?: number };
 
 const id = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
@@ -47,6 +47,8 @@ function message(data: unknown): Message | undefined {
     case "dropped":
     case "raise":
     case "front":
+    case "wait":
+    case "free":
     case "here":
     case "bye":
       if (!isName(m.key) || !isName(m.win) || !isOut(m.what)) return;
@@ -176,6 +178,10 @@ export class Windows {
   refused = () => {};
   /** Called when a window that this page opened was asked to give `pane` back. */
   docked = (_pane: number) => {};
+  /** Whether the keyboard here is in one of these, so that typing goes there. */
+  typing = (_panes: readonly number[]) => false;
+  /** Windows that came late, and wait for the keyboard to leave their panes. */
+  private readonly waiting = new Map<string, Entry>();
   /** Open elsewhere now. */
   readonly out: ReadonlySignal<readonly Out[]>;
   /** Were open before the reload. */
@@ -252,6 +258,13 @@ export class Windows {
         if (other && "pane" in other[1].what) this.close(...other);
       }
     }
+    // Asked for again: one that waits for it is done with.
+    const wanted = "pane" in what ? [what.pane] : this.panes.ofTab(what.tab);
+    for (const [name, late] of this.waiting) {
+      if (late.key !== key || !this.panesOf(late).some((pane) => wanted.includes(pane))) continue;
+      this.waiting.delete(name);
+      this.close(name, late);
+    }
     const name = `${key}.${win}`;
     this.popups.set(name, popup);
     const entry: Entry = { win, key, what, panes: "pane" in what ? [what.pane] : [], mine: true };
@@ -317,6 +330,15 @@ export class Windows {
     if (!this.env.locks && this.entries.size) this.ask();
   }
 
+  /** The keyboard has moved: a window that waited for it to may now have its panes. */
+  moved(): void {
+    for (const [name, late] of this.waiting) {
+      if (this.typing(this.panesOf(late))) continue;
+      this.waiting.delete(name);
+      this.bus.post({ t: "free", key: late.key, win: late.win, what: late.what });
+    }
+  }
+
   /** The focus went elsewhere, as to a window that was raised. */
   blurred(): void {
     clearTimeout(this.raised?.timer);
@@ -328,13 +350,23 @@ export class Windows {
   }
 
   private hear(m: Message): void {
-    if (!("key" in m) || m.t === "raise") return;
+    if (!("key" in m) || m.t === "raise" || m.t === "free") return;
     const name = `${m.key}.${m.win}`;
     const entry = this.entries.get(name);
     switch (m.t) {
       case "opened":
       case "here": {
         const found = entry ?? { win: m.win, key: m.key, what: m.what, panes: "pane" in m.what ? [m.what.pane] : [], mine: this.popups.has(name) };
+        // One that comes after its pane was given back does not take it from under what is typed.
+        if (m.t === "here" && !m.take && (this.waiting.has(name) || (!entry && m.arriving))) {
+          const late = { ...found, panes: m.panes };
+          if (this.typing(this.panesOf(late))) {
+            this.waiting.set(name, late);
+            return this.bus.post({ t: "wait", key: m.key, win: m.win, what: m.what });
+          }
+        }
+        // It may have been told to wait before this was said.
+        if (this.waiting.delete(name) && m.t === "here" && !m.take) this.bus.post({ t: "free", key: m.key, win: m.win, what: m.what });
         this.entries.set(name, found);
         this.gone.delete(idOf(m.key, m.what));
         if (m.t === "here") {
@@ -357,12 +389,17 @@ export class Windows {
         this.changed.value = this.changed.peek() + 1;
         return;
       }
+      // Another page is typed in.
+      case "wait":
+        return this.drop(name);
       case "close":
+        this.waiting.delete(name);
         this.popups.get(name)?.close();
         return this.drop(name);
       case "dropped":
         return this.drop(name);
       case "bye":
+        this.waiting.delete(name);
         if (!entry) return;
         if (m.box) this.boxes.set(idOf(m.key, m.what), m.box);
         if (m.dock) {
@@ -463,8 +500,11 @@ export class Windows {
 
 /** What a window of its own holds, and what it says of it. */
 export class Own {
-  /** "elsewhere": another window has it already. "gone": the host has it no more. */
-  readonly state = signal<"open" | "elsewhere" | "gone">("open");
+  /**
+   * "elsewhere": another window has it already. "waiting": the main page is
+   * typed in where this would take it from. "gone": the host has it no more.
+   */
+  readonly state = signal<"open" | "elsewhere" | "waiting" | "gone">("open");
   /** Its panes: the one it was opened for, and those split off it here. */
   readonly panes = signal<ReadonlySet<number>>(new Set());
   /** For a tab's window: what windows of panes have, which it leaves to them. */
@@ -545,10 +585,21 @@ export class Own {
     if (this.key) this.bus.post({ t: "splitting", key: this.key, win: this.win, what: this.what });
   }
 
-  /** Says what is here, if the split came to nothing or not. */
-  tell(): void {
+  /**
+   * Says what is here, if the split came to nothing or not; `how` it is new:
+   * unasked for, as on loading, or taken by the person.
+   */
+  tell(how?: "arriving" | "take"): void {
     this.save();
-    if (this.key && this.held) this.bus.post({ t: "here", key: this.key, win: this.win, what: this.what, panes: [...this.panes.peek()] });
+    if (!this.key || !this.held || this.state.peek() === "waiting") return;
+    this.bus.post({ t: "here", key: this.key, win: this.win, what: this.what, panes: [...this.panes.peek()], ...(how && { [how]: true }) });
+  }
+
+  /** The person asks for a waiting window's panes here. */
+  take(): void {
+    if (this.state.peek() !== "waiting") return;
+    this.state.value = "open";
+    this.tell("take");
   }
 
   /** The window is going, perhaps to be back; `dock`, as it was asked to, and for `at`. */
@@ -595,7 +646,7 @@ export class Own {
       void locks?.request(lockName(this.key, this.win), {}, () => new Promise<void>((resolve) => (this.release = resolve)));
       this.held = true;
       this.state.value = "open";
-      this.tell();
+      this.tell("arriving");
       // The windows of panes say what a tab's window is to leave to them.
       if ("tab" in this.what) this.bus.post({ t: "who" });
       return true;
@@ -617,8 +668,17 @@ export class Own {
   private hear(m: Message): void {
     if (m.t === "who") return this.state.peek() === "open" ? this.tell() : undefined;
     if (!("key" in m) || m.key !== this.key) return;
-    if (m.win !== this.win) return "tab" in this.what && "pane" in m.what ? this.heed(m) : undefined;
+    if (m.win !== this.win) {
+      return "tab" in this.what && "pane" in m.what ? this.heed(m) : undefined;
+    }
     if (m.t === "close") this.env.close();
+    else if (m.t === "wait") {
+      if (this.state.peek() === "open") this.state.value = "waiting";
+    } else if (m.t === "free") {
+      if (this.state.peek() !== "waiting") return;
+      this.state.value = "open";
+      this.tell("arriving");
+    }
     else if (m.t === "raise") {
       this.env.focus();
       if (this.env.hasFocus()) this.came();
@@ -636,7 +696,7 @@ export class Own {
       this.others.set(m.win, now);
       this.watch(m.win);
       this.left();
-    } else if (m.t === "close" || m.t === "dropped" || (m.t === "bye" && m.dock)) this.forget(m.win);
+    } else if (m.t === "close" || m.t === "dropped" || m.t === "wait" || (m.t === "bye" && m.dock)) this.forget(m.win);
     else if (m.t === "bye" && other) other.going ??= setTimeout(() => this.forget(m.win), GRACE_MS);
   }
 
