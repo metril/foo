@@ -389,3 +389,22 @@ it("indents a row only right under the row that holds it", () => {
   type(field(), "");
   expect($("#hit-p3").style.paddingLeft).not.toBe("");
 });
+
+it("hands on the keyboard of a row that ends before its session is said to", async () => {
+  for (const filtered of [false, true]) {
+    const { server } = page(three, names);
+    if (filtered) {
+      run("filter");
+      type(filter(), "~");
+    }
+    await act(async () => $('.row[data-session="2"]').focus());
+    // The pane first: its row draws nothing, and the list has not changed yet.
+    await act(async () => void server.say({ case: "event", value: { pane: 2, kind: { case: "exited", value: 0 } as never } }));
+    await act(async () => void server.say({ case: "event", value: { pane: 0, kind: { case: "sessionClosed", value: 2 } } }));
+    await settle();
+    expect(active().dataset.session).toMatch(/^[13]$/);
+    act(() => render(null, document.body));
+    stops.splice(0).forEach((stop) => stop());
+    ui.filter.value = undefined;
+  }
+});

@@ -106,13 +106,18 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
   useLayoutEffect(() => {
     (items(root.current!)[0] ?? field.current ?? root.current!).focus();
   }, []);
-  /** Where the keyboard was, should its item go. */
+  /** Where the keyboard was, should its item go: kept as it is given. */
   const had = useRef(-1);
-  had.current = root.current ? items(root.current).indexOf(document.activeElement as HTMLElement) : -1;
+  const note = () => {
+    if (root.current?.contains(document.activeElement)) had.current = items(root.current).indexOf(document.activeElement as HTMLElement);
+  };
   useLayoutEffect(() => {
-    if (had.current < 0 || root.current!.contains(document.activeElement)) return;
-    const all = items(root.current!);
-    (all[Math.min(had.current, all.length - 1)] ?? field.current ?? root.current!).focus();
+    const now = document.activeElement;
+    if (had.current >= 0 && (!now || now === document.body)) {
+      const all = items(root.current!);
+      (all[Math.min(had.current, all.length - 1)] ?? field.current ?? root.current!).focus();
+    }
+    note();
   });
   // A panel goes as the person goes elsewhere.
   useLayoutEffect(() => {
@@ -157,7 +162,10 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
     event.preventDefault();
   };
 
-  const leave = useLeave(root, () => {
+  const leave = useLeave(root, (from) => {
+    // An item that was removed was not left.
+    if (!from.isConnected) return;
+    had.current = -1;
     setWithin(false);
     if (panel && !document.activeElement?.closest("[data-eye]")) closeActivity(false);
   });
@@ -173,7 +181,10 @@ export function Activity({ workspace, panel }: { workspace: Workspace; panel?: "
       onPointerEnter={() => setOver(true)}
       onPointerLeave={() => setOver(false)}
       onPointerDown={leave.pressed}
-      onFocusIn={() => setWithin(true)}
+      onFocusIn={() => {
+        note();
+        setWithin(true);
+      }}
       onFocusOut={leave.onFocusOut}
     >
       <div class="acts">

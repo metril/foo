@@ -196,10 +196,18 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   /** Until the click of a drag's release, which is not one. */
   const dragged = useRef(false);
 
-  // A row that a new order moves in the document loses the keyboard by that.
-  const focused = itemOf(document.activeElement);
-  const held = focused && nav.current?.contains(focused) ? focused.dataset.key : undefined;
-  const place = held ? [...nav.current!.querySelectorAll("[data-key]")].indexOf(focused!) : -1;
+  /**
+   * The row with the keyboard, and its place: a row that a new order moves, or
+   * that ends, loses it by that. Kept as it is given, since a row can be gone
+   * before the list is next drawn.
+   */
+  const had = useRef<{ key: string; place: number }>(undefined);
+  const note = () => {
+    const now = document.activeElement;
+    if (!nav.current?.contains(now)) return;
+    const row = itemOf(now);
+    had.current = row && { key: row.dataset.key!, place: [...nav.current.querySelectorAll("[data-key]")].indexOf(row) };
+  };
   const find = (key: string) => {
     const row = nav.current?.querySelector<HTMLElement>(`[data-key="${key}"]`);
     return row?.classList.contains("naming") ? row.querySelector("input")! : row;
@@ -213,11 +221,12 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     if (wanted.current) {
       find(wanted.current)?.focus();
       wanted.current = undefined;
-    } else if (held && (!now || now === document.body)) {
+    } else if (had.current && (!now || now === document.body)) {
       const rows = nav.current!.querySelectorAll<HTMLElement>("[data-key]");
       // Gone altogether: its neighbour.
-      (find(held) ?? rows[Math.min(place, rows.length - 1)])?.focus();
+      (find(had.current.key) ?? rows[Math.min(had.current.place, rows.length - 1)])?.focus();
     }
+    note();
   });
   // A hidden list that is asked for takes the keyboard.
   useLayoutEffect(() => {
@@ -386,7 +395,10 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
     if (row && nav.current?.contains(row)) setAt(row.dataset.key);
   };
 
-  const leave = useLeave(nav, () => {
+  const leave = useLeave(nav, (from) => {
+    // A row that was removed was not left: the next drawing hands it on.
+    if (!from.isConnected) return;
+    had.current = undefined;
     // A dialog opened from the list gives the keyboard back to it.
     if (ui.dialog.peek()) return;
     setAt(undefined);
@@ -512,6 +524,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       rename(key, false);
     },
     onFocusIn: (event: FocusEvent) => {
+      note();
       if (pointing.current) return;
       const row = itemOf(event.target);
       setAt(row?.dataset.key);
