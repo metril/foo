@@ -99,8 +99,13 @@ copy it. Browsers also restrict the clipboard there.
 - Right-click the host's block to log out, or use `foo web logout`.
 
 ## The page
-- ⇧⌥N new session, ⇧⌥S to the session list, ⇧⌥P the password field. In the
-  list, right-click or Shift+F10 ends a session.
+- The keys are tmux's, after Ctrl+B: `%` and `"` split, arrows and `o` move
+  between panes, `c` opens a tab, `x` closes a pane, `z` zooms, `?` lists them
+  all, and `>` opens the pane's menu. A tmux window is a tab here. Ctrl+B twice
+  sends one to the program. Closing ends an idle shell only; anything else goes
+  on running.
+- ⇧⌥N new session, ⇧⌥S to the session list and back, ⇧⌥P the password field.
+  In the list, right-click or Shift+F10 ends a session.
 - Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
 - Without WebGL 2, text after a flag emoji is drawn one cell to the left.
 - A page hidden for 10 s stops receiving output and catches up when shown. An
