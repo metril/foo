@@ -101,7 +101,7 @@ What these hooks cannot show:
 - No event marks your approval. After you allow a long command, it stays
   `waiting` until the command finishes.
 - If you deny a call and the turn goes on, it stays `waiting` until another tool
-  finishes or the turn ends.
+  finishes, the turn ends or you send a new prompt.
 - A subagent's prompt says `waiting`, and answering it changes nothing: the next
   tool of the main agent, the end of its turn or your next prompt does. While
   the main agent waits for a subagent in the foreground, that can be the rest of

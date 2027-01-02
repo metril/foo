@@ -12,6 +12,13 @@ as designed; where this section differs, this section holds.
   now Foo had only a unix socket.
 - tmux support moves here, into the Rust side.
 - Password filling no longer needs a provider program.
+- The page speaks protocol version 3: the host keeps the sessions, tabs and
+  splits, so every client sees the same ones ([protocol.md](protocol.md)).
+- Undocking opens a browser window with one pane or tab. Nothing is dragged
+  back: "Dock back", or closing the window, returns it.
+- The keys are tmux's, after `Ctrl+B`, beside the shortcuts of the interface
+  design. Nothing is remapped yet ([web.md](web.md#shortcuts)).
+- Copy mode is the page's own, with tmux's keys, over the 10,000 lines it holds.
 - VS Code, files and agents keep their place after this.
 
 ## Context

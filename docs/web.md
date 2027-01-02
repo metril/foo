@@ -98,34 +98,201 @@ copy it. Browsers also restrict the clipboard there.
 - Changing or removing the password ends no logins: `foo web logout --all` does.
 - Right-click the host's block to log out, or use `foo web logout`.
 
-## The page
-- The keys are tmux's, after Ctrl+B: `%` and `"` split, arrows and `o` move
-  between panes, `c` opens a tab, `x` closes a pane, `z` zooms, `?` lists them
-  all, and `>` opens the pane's menu. A tmux window is a tab here. Ctrl+B twice
-  in a terminal sends one to the program. Closing ends an idle shell only; anything else goes
-  on running.
-- ⇧⌥N new session, ⇧⌥S to the session list and back, ⇧⌥P the password field.
-  Installed as an app, Ctrl+Shift+N, T and W (⌘ on a Mac) also make a session,
-  make a tab and close a pane; in a browser tab they are the browser's.
-- The list of sessions goes on the left, right, top or bottom: right-click it,
-  or Shift+F10 in it. Ctrl+Shift+/ (⌘/) hides it, and ⇧⌥S shows it while the
-  keyboard is in it. The side, width and folding are kept by the browser.
-- Going to a session or pane: Ctrl+B `w` (or ⇧⌥K) opens the picker with every
-  session, tab and pane, Ctrl+B `s` with the sessions. Type to narrow it; ↑ ↓
-  (or Ctrl+P and Ctrl+N, which some browsers keep for themselves) move, Return
-  goes, Ctrl+Return (⌘Return) shows it beside, Alt+1 to 9 (⌘ or ⌥ on a Mac)
-  jump, Esc closes. ⌘K too, on a Mac.
-- `/` in a list on a side, or ⇧⌥F (⌥⌘F), filters it; Esc clears it.
-- ⇧⌥A (⌘.) or the eye shows Activity: what needs you, works and is done.
-  Ctrl+B Alt+N or ⇧⌥U (⌥⌘N) goes to the next pane that needs you.
-- In the list: arrows, Home, End and a first letter move; ← → fold; Return shows
-  the session; F2 or a double-click renames; Alt and an arrow, or dragging,
-  reorders. Ctrl+Shift+1 to 9 (⌘1 to 9 on a Mac, installed) shows a session by
-  its place. With more than six, idle sessions fold into one row.
-- After Ctrl+B on a row of the list: `$` renames its session, `,` renames a tab
-  row, `&` closes it and `x` closes a pane row. On other rows `&` and `x` do
-  nothing; the other keys act on the shown session, as anywhere.
-- Ctrl+Shift+C copies (⌘C on a Mac). Ctrl or ⌘ and a click opens a web link.
+## Using it
+If you know tmux, you know most of it. One list shows the host's sessions.
+A **tab** is what tmux calls a window. A tab is split into **panes**, and each
+pane runs a shell or a program. You do not attach or detach: every session is
+there, and closing the browser stops nothing.
+
+- Press `Ctrl+B`, then a key, as in tmux. The pane's header shows `Ctrl+B` while
+  it waits. `Esc` or a key that does nothing ends it.
+- The prefix cannot be changed yet.
+- `Ctrl+B w` opens the picker: every session, tab and pane. Type to narrow it.
+  `↑` `↓` (or `Ctrl+P`, `Ctrl+N`) move, `Return` goes, `Ctrl+Return`
+  (`⌘Return` on a Mac) shows it beside, `Alt+1` to `9` (`⌘` or `⌥` on a Mac)
+  jump, `Esc` closes. `Ctrl+B s` lists sessions only.
+- `Shift+Alt+S` goes to the list and back. There, arrows, `Home`, `End` and a
+  first letter move; `←` `→` fold; `Return` shows the session; `F2` or a
+  double-click renames; `Alt` and an arrow, or dragging, reorders. `/` filters
+  (a list on a side only), `Esc` clears.
+- On a row of the list, `Ctrl+B $` renames its session, `Ctrl+B ,` its tab,
+  `Ctrl+B &` closes its tab and `Ctrl+B x` its pane. On other rows `&` and `x`
+  do nothing.
+- Right-click the list, or press `Shift+F10` in it, to put it left, right, top or
+  bottom. Right-click the host's block to log out.
+- The eye, or Activity, lists what needs you, works and is done. With more than
+  six sessions, idle ones fold into one row.
+- `Ctrl+B >`, or right-click on a pane's header, opens its menu: everything that
+  can be done with that pane, also moving it and ending its session.
+- With the mouse: drag a gap to resize, a header to move a pane. `Ctrl` or `⌘`
+  and a click opens a web link. `Ctrl+Shift+C` copies the selection (`⌘C` on a
+  Mac).
+
+**The browser's own keys.** In a normal browser tab, `Ctrl+W`, `Ctrl+N` and
+`Ctrl+T` (`⌘` on a Mac) belong to the browser, and `Ctrl+W` closes the tab.
+A program in a pane gets them only in an installed window (the browser's
+"Install app"). The same holds for the `Ctrl+Shift` forms marked `*` below.
+
+### Shortcuts
+Keys marked `*` work only in an installed window.
+
+<!-- shortcuts -->
+| Does | Linux and Windows | Mac |
+|---|---|---|
+| Go to a session or pane | `Ctrl+B w`, `Shift+Alt+K` | `⌃B w`, `⌥⇧K`, `⌘K` |
+| Go to a session | `Ctrl+B s` | `⌃B s` |
+| Activity | `Shift+Alt+A` | `⌥⇧A`, `⌘.` |
+| Next pane that needs you | `Ctrl+B Alt+n`, `Shift+Alt+U` | `⌃B ⌥n`, `⌥⇧U`, `⌥⌘N` |
+| Filter the list | `Shift+Alt+F` | `⌥⇧F`, `⌥⌘F` |
+| Split right | `Ctrl+B %`, `Ctrl+Shift+D` | `⌃B %`, `⌘D` |
+| Split down | `Ctrl+B "`, `Ctrl+Shift+E` | `⌃B "`, `⇧⌘D` |
+| Zoom | `Ctrl+B z` | `⌃B z` |
+| Close pane | `Ctrl+B x`, `Shift+Alt+W`, `Ctrl+Shift+W` \* | `⌃B x`, `⌥⇧W`, `⌘W` \* |
+| Move to a new tab | `Ctrl+B !` | `⌃B !` |
+| Swap with the pane before | `Ctrl+B {` | `⌃B {` |
+| Swap with the pane after | `Ctrl+B }` | `⌃B }` |
+| Open in its own window, or dock back | `Shift+Alt+O` | `⌥⇧O`, `⌥⌘U` |
+| Go to the pane on that side | `Ctrl+B arrow` | `⌃B arrow`, `⌥⌘arrow` |
+| Next pane | `Ctrl+B o` | `⌃B o` |
+| Last pane | `Ctrl+B ;` | `⌃B ;` |
+| Resize by 1 cell | `Ctrl+B Ctrl+arrow` | `⌃B ⌃arrow` |
+| Resize by 5 cells | `Ctrl+B Alt+arrow` | `⌃B ⌥arrow` |
+| Scroll back and copy | `Ctrl+B [` | `⌃B [` |
+| Scroll back a page | `Ctrl+B Page Up` | `⌃B Page Up` |
+| New tab | `Ctrl+B c`, `Shift+Alt+T`, `Ctrl+Shift+T` \* | `⌃B c`, `⌥⇧T`, `⌘T` \* |
+| Close tab | `Ctrl+B &` | `⌃B &` |
+| Rename tab | `Ctrl+B ,` | `⌃B ,` |
+| Next tab | `Ctrl+B n` | `⌃B n` |
+| Previous tab | `Ctrl+B p` | `⌃B p` |
+| Last tab | `Ctrl+B l` | `⌃B l` |
+| Tab by number | `Ctrl+B 0–9` | `⌃B 0–9` |
+| New session | `Shift+Alt+N`, `Ctrl+Shift+N` \* | `⌥⇧N`, `⌘N` \* |
+| Rename session | `Ctrl+B $` | `⌃B $` |
+| Previous session | `Ctrl+B (` | `⌃B (` |
+| Next session | `Ctrl+B )` | `⌃B )` |
+| Last session | `Ctrl+B L` | `⌃B L` |
+| Take the session out of the window | `Ctrl+B d` | `⌃B d` |
+| To the session list, and back | `Shift+Alt+S` | `⌥⇧S` |
+| Hide or show sessions | `Ctrl+Shift+/` | `⌘/` |
+| Session by number | `Ctrl+Shift+1–9` | `⌘1–9` \* |
+| Paste | `Ctrl+B ]` | `⌃B ]` |
+| Password field | `Shift+Alt+P` | `⌥⇧P` |
+| Pane menu | `Ctrl+B >` | `⌃B >` |
+| Keyboard shortcuts | `Ctrl+B ?` | `⌃B ?` |
+| Send Ctrl+B to the program | `Ctrl+B Ctrl+B` | `⌃B ⌃B` |
+<!-- /shortcuts -->
+
+Arrows after `Ctrl+B` repeat without the prefix for half a second.
+
+### Copy mode
+`Ctrl+B [` reads back through a pane and copies, with the keys of tmux's
+`mode-keys vi` and some of its emacs ones. The keys are the same on a Mac. In a
+browser tab copy with `Return` or `y`: `Ctrl+W` closes the tab.
+
+<!-- copy keys -->
+| Does | Keys |
+|---|---|
+| Move | `←` `→` `↑` `↓` `h` `j` `k` `l` `Ctrl+P` `Ctrl+N` |
+| Word forward, back, to its end | `w` `b` `e` |
+| The same, words ending only at blanks | `W` `B` `E` |
+| Start of the line, first letter, end | `0` `Home` `Ctrl+A` `^` `$` `End` `Ctrl+E` |
+| Top, middle, bottom of the screen | `H` `M` `L` |
+| Oldest line, newest line | `g` `G` |
+| Paragraph up, down | `{` `}` |
+| Page up, down | `Page Up` `Alt+V` `Page Down` `Ctrl+F` `Ctrl+V` |
+| Half a page up, down | `Ctrl+U` `Ctrl+D` |
+| Scroll a line down, up | `J` `K` |
+| Search down, up | `/` `Ctrl+S` `?` `Ctrl+R` |
+| Next match, the other way | `n` `N` |
+| Start selecting | `Space` `v` `Ctrl+Space` |
+| Select whole lines | `V` |
+| Go to the selection's other end | `o` |
+| Copy and leave | `Return` `y` `Ctrl+W` `Alt+W` |
+| Copy to the line's end and leave | `D` |
+| Copy and stay | `Ctrl+Shift+C` |
+| Drop the selection, else leave | `Esc` |
+| Leave | `q` `Ctrl+C` |
+<!-- /copy keys -->
+
+A search is for plain words, not a pattern. Upper and lower case are the same
+unless you type a capital. It starts when you press `Return`.
+
+### tmux keys that Foo does not have
+After the prefix:
+
+| tmux | Instead |
+|---|---|
+| `Space`, `E`, `M-1` to `M-7` (layouts) | Not there. Drag a gap or resize; double-click a gap to even its sides. |
+| `C-o`, `M-o` (rotate panes) | Swap with `{` and `}`. |
+| `.` (move window) | Not there. Tabs keep their order. |
+| `'` (window by index) | `0` to `9`, or the picker (`w`). |
+| `f` (find window) | The picker (`w`). |
+| `q` (pane numbers) | Arrows, `o` or the picker. |
+| `m`, `M` (mark a pane) | The pane's menu, Arrange. |
+| `<` (window menu) | Right-click a tab, or a row of the list. |
+| `M-p` (previous window with an alert) | `M-n` goes to the next pane that needs you, and Activity lists them all. |
+| `#`, `=`, `-` (paste buffers) | One clipboard, the system's. `]` pastes it. |
+| `:` (command prompt) | Not there. Use the pane's menu, or `foo` in a shell. |
+| `/`, `~` (describe a key, messages) | `?` lists the keys. |
+| `C`, `D` (customise, choose client) | Not there. No settings yet; every page sees every session. |
+| `i` (window info) | The pane's header and the list say it. |
+| `r` (redraw) | Reload the page. |
+| `t` (clock) | Not there. |
+| `C-z` (suspend client) | Close or switch the browser tab. |
+| `Delete`, `Shift`+arrows (pan a larger window) | Not there. The page in use sets the size. |
+
+`x` and `&` do not ask, and do not kill: see Closing a pane.
+
+In copy mode, against `copy-mode-vi`:
+
+| tmux | Instead |
+|---|---|
+| `v`, `C-v` (rectangle) | Not there. `v` starts a selection, `C-v` pages down. |
+| `f` `F` `t` `T` `;` `,` (jump to a letter) | Search, or move by words. |
+| `#` `*` (search the word here) | Type it after `/` or `?`. |
+| `%` (matching bracket) | Search for it. |
+| `1` to `9` (repeat) | Hold the key. |
+| `:` (go to a line) | Search, page, `g` or `G`. |
+| `A` (append to the buffer) | Not there. Copy again. |
+| `X`, `M-x` (set and go to a mark) | Not there. |
+| `P` (hide the position) | Not there. |
+| `z` (scroll the line to the middle) | `J` and `K`. |
+| `r` (refresh) | The pane is always current. |
+| `C-e`, `C-y`, `C-Up`, `C-Down` (scroll a line) | `J` and `K`. `C-e` goes to the line's end. |
+| `BSpace`, `C-h` | `h` or `←`. |
+| `C-j` | `Return`. |
+| `C-b` (page up) | `Ctrl+B` is the prefix. `Page Up`. |
+
+Against `copy-mode` (emacs), also not there or different:
+
+| tmux | Instead |
+|---|---|
+| `Space` (page down) | Starts a selection. `Page Down`. |
+| `C-f`, `C-b` (a letter right, left) | `→`, `←`. `C-f` pages down. |
+| `g` (go to a line) | `g` goes to the oldest line. |
+| `R` (rectangle) | Not there. |
+| `M-b`, `M-f` | `b`, `e`. |
+| `M-m` | `^`. |
+| `M-<`, `M->` | `g`, `G`. |
+| `M-R`, `M-r` | `H`, `M`. |
+| `M-{`, `M-}` | `{`, `}`. |
+| `M-Up`, `M-Down` | `C-u`, `C-d`. |
+| `M-1` to `M-9` (repeat) | Hold the key. |
+| `M-l`, `C-l` (centre) | Not there. |
+| `C-g` (drop the selection) | `Esc`. |
+| `C-k` (copy to the line's end) | `D`. |
+| `C-M-f`, `C-M-b` (brackets) | Search. |
+| `Escape` (leave) | Drops a selection first, then leaves. |
+
+The mouse works as on a web page: drag to select, the wheel to scroll.
+
+### Windows of their own
+The header's button, or the pane's menu, opens a pane in its own browser window;
+a tab's menu does the same for a tab. "Dock back" returns it. Closing the window
+puts it back too.
+
+### Also
+- `Shift+Alt+N` makes a session and `Shift+Alt+P` opens the password field.
 - Without WebGL 2, text after a flag emoji is drawn one cell to the left.
 - A page hidden for 10 s stops receiving output and catches up when shown. An
   idle page sends and receives nothing.
@@ -133,6 +300,23 @@ copy it. Browsers also restrict the clipboard there.
 - The page reconnects by itself when `foo web` restarts. It does not watch for a
   Foo server that was restarted from a shell: show the tab again, or press +,
   which also makes a session.
+
+### Limits
+- A browser that blocks popups opens one window per click: "Reopen windows" then
+  needs a press for each.
+- On a plain-http address other than the host's own (`insecure`), a window that
+  closes or crashes without a word is noticed only when you return to the main
+  page, choose its row or reload.
+- After more than about 1 MB of output at once, copy mode may drop the selection,
+  and may land on another copy of repeated lines.
+- Entering copy mode just as a program clears and reprints can show the new
+  history instead of its end.
+- The page keeps 10,000 lines of each pane.
+- A second split asked for before the first is answered divides the old pane.
+- Two unnamed shells in one folder look alike.
+- When a pane ends, the last key typed in it decides where the keyboard goes.
+  After `Return` or `Ctrl+D` it goes on to the neighbour; otherwise the
+  neighbour says "Return to type here".
 
 ## Closing a pane
 Closing ends an idle shell, and its `&` jobs end with it. A pane running
