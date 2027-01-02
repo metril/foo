@@ -30,3 +30,20 @@ fn unknown_fields_are_ignored() {
     wire.extend([0xc0, 0x3e, 0x05, 0xca, 0x3e, 0x02, 0x68, 0x69]);
     assert_eq!(pb::ServerMessage::decode(&wire[..]).unwrap(), known);
 }
+
+#[test]
+fn debug_never_shows_a_secret() {
+    let message = pb::ClientMessage {
+        id: 1,
+        body: Some(pb::client_message::Body::SendSecret(pb::SendSecret {
+            pane: 7,
+            value: b"hunter2".to_vec(),
+        })),
+    };
+    let shown = format!("{message:?} {message:#?}");
+    assert!(shown.contains("pane: 7"), "{shown}");
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("104, 117"),
+        "{shown}"
+    );
+}

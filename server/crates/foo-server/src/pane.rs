@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -113,6 +113,8 @@ pub struct Io {
     last_resize: u64,
     hold: Option<Hold>,
     ended: bool,
+    /// Who sent each secret the holder has yet to answer, and the request's id.
+    secrets: VecDeque<(Weak<Client>, u32)>,
 }
 
 impl Io {
@@ -233,6 +235,7 @@ impl Pane {
                 last_resize: start.last_resize,
                 hold: None,
                 ended: false,
+                secrets: VecDeque::new(),
             }),
             viewers: RefCell::default(),
             write_wake: Notify::new(),
@@ -293,6 +296,55 @@ impl Pane {
             self.write_wake.notify_one();
         }
         true
+    }
+
+    /// Pass the answer to a password prompt to the holder, which answers
+    /// later. `Err` is an error code. The value is never queued behind input.
+    pub fn secret(
+        &self,
+        value: &[u8],
+        from: &Rc<Client>,
+        request: u32,
+    ) -> Result<(), &'static str> {
+        let valid = std::str::from_utf8(value).is_ok_and(|v| {
+            (1..=proto::MAX_SECRET).contains(&v.len()) && !v.contains(char::is_control)
+        });
+        if !valid {
+            return Err("secret_invalid");
+        }
+        let info = self.info.borrow();
+        // An older holder would close the connection on it.
+        if !info.can_check_secret {
+            return Err("secret_unsupported");
+        }
+        let mut io = self.io.borrow_mut();
+        // The holder gets control messages first, so it cannot see this input.
+        if !info.asks_secret || !io.input.is_empty() {
+            return Err("secret_ended");
+        }
+        proto::encode_write_secret(&mut io.control, value);
+        io.secrets.push_back((Rc::downgrade(from), request));
+        self.write_wake.notify_one();
+        Ok(())
+    }
+
+    /// Answer the oldest secret outstanding. False if there is none.
+    fn secret_result(&self, written: bool) -> bool {
+        let Some((client, request)) = self.io.borrow_mut().secrets.pop_front() else {
+            return false;
+        };
+        if let Some(client) = client.upgrade() {
+            client.secret_answered(request, self.id, written);
+        }
+        true
+    }
+
+    fn asks_secret(&self, asking: bool) {
+        if self.info.borrow().asks_secret != asking {
+            self.info.borrow_mut().asks_secret = asking;
+            let message = event(self.id, pb::event::Kind::AsksSecret(asking));
+            self.server.broadcast_since(2, message, (self.id, 3));
+        }
     }
 
     pub fn terminate(&self) {
@@ -455,6 +507,10 @@ impl Pane {
                             };
                             spawn_local(Rc::clone(&self).end(code, task, true));
                         }
+                    }
+                    Some(Reply::Secret { asking }) => self.asks_secret(asking),
+                    Some(Reply::SecretResult { written }) => {
+                        self.secret_result(written);
                     }
                     Some(Reply::Pong) => {}
                     _ => break 'connection,
@@ -619,6 +675,8 @@ impl Pane {
     /// The program has ended: tell everyone, and leave nothing behind.
     async fn end(self: Rc<Self>, status: i32, screen_task: JoinHandle<()>, acknowledge: bool) {
         self.release();
+        self.info.borrow_mut().asks_secret = false;
+        while self.secret_result(false) {}
         self.server.remove(self.id);
         let viewers = std::mem::take(&mut *self.viewers.borrow_mut());
         let end = self.io.borrow().end;

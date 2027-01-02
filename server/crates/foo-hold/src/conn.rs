@@ -35,6 +35,8 @@ pub(crate) struct Conn {
     pub taken: usize,
     /// The length of the Write at the front of `incoming`, if it did not fit.
     pub held: Option<usize>,
+    /// The protocol version agreed with Hello.
+    pub version: u16,
 }
 
 impl Conn {
@@ -53,6 +55,7 @@ impl Conn {
             gone: false,
             taken: 0,
             held: None,
+            version: 0,
         }
     }
 
@@ -66,6 +69,13 @@ impl Conn {
             Ok(n) => Ok(n > 0),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(true),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Queues Secret, which version 1 does not know.
+    pub fn secret(&mut self, asking: bool) {
+        if self.version >= 2 {
+            proto::encode_secret(&mut self.replies, asking);
         }
     }
 

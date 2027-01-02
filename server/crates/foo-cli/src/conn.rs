@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bytes::BytesMut;
-use foo_proto::{Decoder, Encoder, Frame, Kind, VERSION, pb};
+use foo_proto::{Decoder, Encoder, Frame, Kind, MIN_VERSION, VERSION, pb};
 use pb::client_message::Body as Request;
 use pb::server_message::Body as Reply;
 use prost::Message;
@@ -47,14 +47,14 @@ impl Conn {
             server_pid,
         };
         let hello = pb::Hello {
-            min_version: VERSION,
+            min_version: MIN_VERSION,
             max_version: VERSION,
             client_id: "foo-cli".into(),
             compression: false,
             ghostty_commit: foo_server::GHOSTTY_COMMIT.into(),
         };
         match conn.request(Request::Hello(hello))? {
-            Reply::HelloReply(reply) if reply.version == VERSION => {
+            Reply::HelloReply(reply) if (MIN_VERSION..=VERSION).contains(&reply.version) => {
                 conn.server_version = reply.server_version;
                 Ok(conn)
             }

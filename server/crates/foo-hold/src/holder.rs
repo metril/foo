@@ -1,7 +1,7 @@
 //! The holder process: one thread, one `poll`, one PTY.
 
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, IoSlice, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -12,7 +12,9 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Mode, OFlags};
 use rustix::process::{Pid, PidfdFlags, WaitId, WaitIdOptions, pidfd_open, waitid};
 use rustix::pty::OpenptFlags;
-use rustix::termios::{InputModes, OptionalActions, Winsize};
+use rustix::termios::{
+    InputModes, LocalModes, OptionalActions, SpecialCodeIndex, Termios, Winsize,
+};
 
 use crate::conn::Conn;
 use crate::endpoint::Endpoint;
@@ -29,6 +31,8 @@ const HANGUP_GRACE: Duration = Duration::from_secs(3);
 /// or it has been quiet this long, or for this long altogether.
 const DRAIN_QUIET: Duration = Duration::from_millis(100);
 const DRAIN_LIMIT: Duration = Duration::from_secs(2);
+/// How long the terminal is left to settle before looking for a password prompt.
+const PROMPT_QUIET: Duration = Duration::from_millis(50);
 
 /// The body of `foo hold`. It reads its instructions from standard input, so it
 /// is only useful when started by [`crate::spawn`]. It must be called before
@@ -222,6 +226,9 @@ fn start() -> io::Result<Holder> {
         pidfd: Some(pidfd),
         input: Vec::new(),
         input_sent: 0,
+        asking: false,
+        look_at: None,
+        answered: false,
         pending: None,
         server: None,
         wait_for_server: true,
@@ -260,6 +267,11 @@ struct Holder {
     pidfd: Option<OwnedFd>,
     input: Vec<u8>,
     input_sent: usize,
+    /// Whether a password was being asked for at the last look.
+    asking: bool,
+    look_at: Option<Instant>,
+    /// A secret was written and `look_at` has not come due since.
+    answered: bool,
     /// A connection that has not said Hello. A newer one replaces it.
     pending: Option<Conn>,
     server: Option<Conn>,
@@ -303,6 +315,36 @@ impl Holder {
         }
     }
 
+    /// The terminal's settings, while there is one.
+    fn modes(&self) -> Option<Termios> {
+        rustix::termios::tcgetattr(self.master.as_ref()?).ok()
+    }
+
+    /// Looks at the settings, and returns the answer to whether a password is
+    /// being asked for if it has changed: no echo, but reading lines or
+    /// echoing their ends.
+    fn look(&mut self, modes: Option<&Termios>) -> Option<bool> {
+        let asking = modes.is_some_and(|modes| {
+            let local = modes.local_modes;
+            !local.contains(LocalModes::ECHO)
+                && local.intersects(LocalModes::ICANON | LocalModes::ECHONL)
+        });
+        (std::mem::replace(&mut self.asking, asking) != asking).then_some(asking)
+    }
+
+    /// Looks, and tells the server of a change.
+    fn look_and_tell(&mut self) {
+        if let Some(asking) = self.look(self.modes().as_ref())
+            && let Some(server) = &mut self.server
+        {
+            server.secret(asking);
+        }
+    }
+
+    fn look_soon(&mut self) {
+        self.look_at = Some(Instant::now() + PROMPT_QUIET);
+    }
+
     fn update_patience(&mut self, now: Instant) {
         let pin = self.server.as_ref().and_then(Conn::pin);
         if pin.is_none_or(|p| p == self.ring.next()) {
@@ -322,6 +364,13 @@ impl Holder {
     fn serve(&mut self) {
         loop {
             let now = Instant::now();
+            // With the ring full, output is not being read, and the program may
+            // be in the middle of it.
+            if self.look_at.is_some_and(|t| now >= t) && self.room() > 0 {
+                self.look_at = None;
+                self.answered = false;
+                self.look_and_tell();
+            }
             self.flush();
             self.update_patience(now);
             if self.ending.as_ref().is_some_and(|e| now >= e.kill_at) {
@@ -332,7 +381,12 @@ impl Holder {
             if self.acknowledged || expired {
                 return;
             }
+            let full = self.room() == 0;
             let ready = self.wait(now);
+            // Whatever made room, the output that was held back is read first.
+            if full && self.look_at.is_some() {
+                self.look_soon();
+            }
             for (source, events) in ready.into_iter().flatten() {
                 let readable = events.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR);
                 match source {
@@ -402,6 +456,7 @@ impl Holder {
         let drain = self.drain.as_ref().filter(|_| self.master.is_some());
         let deadline = [
             self.stalled_until,
+            self.look_at.filter(|_| room > 0),
             self.ending.as_ref().map(|e| e.kill_at),
             self.leave_at
                 .filter(|_| self.master.is_none() && self.ending.is_none()),
@@ -457,6 +512,7 @@ impl Holder {
                 Ok(n) if n > 0 => {
                     self.ring.commit(n);
                     total += n;
+                    self.look_soon();
                     if let Some(drain) = &mut self.drain {
                         drain.quiet_at = Instant::now() + DRAIN_QUIET;
                     }
@@ -473,6 +529,8 @@ impl Holder {
         self.take_input(self.queued_input());
         self.input = Vec::new();
         self.input_sent = 0;
+        self.look_at = None;
+        self.look_and_tell();
     }
 
     fn queued_input(&self) -> usize {
@@ -490,7 +548,13 @@ impl Holder {
     fn write_input(&mut self) {
         let Some(master) = &self.master else { return };
         match rustix::io::write(master, &self.input[self.input_sent..]) {
-            Ok(n) => self.take_input(n),
+            Ok(n) => {
+                self.take_input(n);
+                // Input may end a prompt, but never starts one.
+                if self.asking {
+                    self.look_soon();
+                }
+            }
             Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
             Err(_) => self.take_input(self.queued_input()),
         }
@@ -499,6 +563,38 @@ impl Holder {
             self.input.drain(..self.input_sent);
             self.input_sent = 0;
         }
+    }
+
+    /// Whether a secret may be written: one is asked for, and no input or
+    /// earlier secret is on its way to the program.
+    fn takes_secret(&self) -> bool {
+        // In line mode only whole lines count, which a secret always is.
+        let unread = || {
+            let slave = self.slave.as_ref()?;
+            rustix::io::ioctl_fionread(slave).ok()
+        };
+        self.asking && !self.answered && self.queued_input() == 0 && unread() == Some(0)
+    }
+
+    /// Writes a password and the Return that ends it, and returns whether all
+    /// of it went at once. In line mode a kill character goes first, so that
+    /// a line typed only in part is not part of the password. The rest of a
+    /// short write is dropped, because a secret is never queued.
+    fn write_secret(&mut self, value: &[u8], modes: &Termios) -> bool {
+        let Some(master) = &self.master else {
+            return false;
+        };
+        // Zero is `_POSIX_VDISABLE`.
+        let kill = Some(modes.special_codes[SpecialCodeIndex::VKILL])
+            .filter(|&c| c != 0 && modes.local_modes.contains(LocalModes::ICANON));
+        let kill = kill.as_slice();
+        let parts = [kill, value, b"\r"].map(IoSlice::new);
+        let result = rustix::io::retry_on_intr(|| rustix::io::writev(master, &parts));
+        // A newline the terminal echoes is not the program answering, so only
+        // the look that follows allows another secret.
+        self.answered = true;
+        self.look_soon();
+        line_written(result, kill.len() + value.len() + 1)
     }
 
     fn reap(&mut self) {
@@ -587,6 +683,7 @@ impl Holder {
                 next_seq: self.ring.next(),
             },
         );
+        conn.version = version;
         self.server = Some(conn);
         // What an earlier server queued and the program has not taken.
         self.input = Vec::new();
@@ -649,6 +746,9 @@ impl Holder {
                 Some(Request::Read { from_seq }) if from_seq <= self.ring.next() => {
                     server.cursor = Some(from_seq);
                     server.exit_sent = false;
+                    if self.asking {
+                        server.secret(true);
+                    }
                 }
                 Some(Request::Write(bytes)) => {
                     if self.master.is_none() {
@@ -670,6 +770,15 @@ impl Holder {
                 Some(Request::Terminate) => self.terminate(),
                 Some(Request::AckExit) => self.acknowledged = self.final_status().is_some(),
                 Some(Request::Ping) => proto::encode_pong(&mut server.replies),
+                Some(Request::WriteSecret(value)) if server.version >= 2 => {
+                    let modes = self.modes();
+                    if let Some(asking) = self.look(modes.as_ref()) {
+                        server.secret(asking);
+                    }
+                    let written = self.takes_secret()
+                        && modes.is_some_and(|modes| self.write_secret(value, &modes));
+                    proto::encode_secret_result(&mut server.replies, written);
+                }
                 _ => return,
             }
             at += used;
@@ -723,6 +832,11 @@ impl Holder {
     }
 }
 
+/// A secret counts as written only when its whole line of `len` bytes was.
+fn line_written(result: rustix::io::Result<usize>, len: usize) -> bool {
+    result == Ok(len)
+}
+
 /// Only the user who owns the holder may talk to it.
 fn peer_allowed(peer: u32, me: u32) -> bool {
     peer == me
@@ -730,6 +844,17 @@ fn peer_allowed(peer: u32, me: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rustix::io::Errno;
+
+    #[test]
+    fn only_a_whole_line_counts_as_written() {
+        assert!(super::line_written(Ok(8), 8));
+        assert!(!super::line_written(Ok(7), 8));
+        assert!(!super::line_written(Ok(0), 8));
+        assert!(!super::line_written(Err(Errno::AGAIN), 8));
+        assert!(!super::line_written(Err(Errno::IO), 8));
+    }
+
     #[test]
     fn only_the_same_user_is_allowed() {
         assert!(super::peer_allowed(1000, 1000));

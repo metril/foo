@@ -14,6 +14,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Hashing a password is meant to be slow, but not that slow in tests.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+
 [workspace.dependencies]
 bytes = "1.12"
 prost = "0.14"
@@ -22,4 +27,14 @@ libc = "0.2"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "pty", "stdio", "termios"] }
 libtest-mimic = "0.8"
 tokio = { version = "1.54", features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = "1"
+argon2 = "0.6"
+base64ct = { version = "1.8", features = ["alloc"] }
+ring = "0.17"
+axum = { version = "0.8", default-features = false }
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["service", "tokio"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }

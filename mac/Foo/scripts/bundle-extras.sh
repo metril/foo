@@ -18,6 +18,7 @@ if [ -f build/dist/foo ]; then
   cp build/dist/foo "$app/Contents/Resources/server/foo"
   # The binary is not shipped without the licences of what it links.
   cp -R build/dist/server-licenses "$licenses/server-crates"
+  cp -R build/dist/web-licenses "$licenses/web"
 fi
 codesign --force --sign - "$app/Contents/MacOS/foo-askpass"
 codesign --force --sign - "$app"

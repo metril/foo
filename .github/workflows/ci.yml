@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'm1-*']
+    branches: [main, 'm1-*', 'web-*']
   pull_request:
 
 permissions:
@@ -16,6 +16,23 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
 jobs:
+  # Whether the Mac jobs are to run: always on main, else for what the branch or
+  # pull request changes (.github/scripts/ci_gate.py).
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.paths.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: paths
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I .github/scripts/ci_gate.py changes | tee -a "$GITHUB_OUTPUT"
+
   zig:
     name: zig (${{ matrix.filter }})
     runs-on: ubuntu-24.04
@@ -39,6 +56,8 @@ jobs:
           FILTER: ${{ matrix.filter }}
 
   ghosttykit:
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     uses: ./.github/workflows/ghosttykit.yml
 
   foocore:
@@ -82,8 +101,12 @@ jobs:
       - run: cargo nextest run --locked --no-fail-fast
         working-directory: server
 
+  web:
+    uses: ./.github/workflows/web.yml
+
   # The static binary the app installs on hosts.
   server-build:
+    needs: web
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -95,12 +118,61 @@ jobs:
           path: build/libghostty-vt
           key: libghostty-vt-musl-${{ hashFiles('vendor/ghostty/PIN', 'vendor/ghostty/patches/**', 'docker/zig.Dockerfile', 'scripts/zig-env.sh', 'scripts/libghostty-vt.sh') }}
       - run: scripts/ghostty-src.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: build/web
       - run: scripts/build-server.sh
+        env:
+          FOO_WEB_DIST: build/web/dist
       - name: Runs on Alpine and Debian
         run: |
           for image in alpine:3.21 debian:trixie-slim; do
             docker run --rm -v "$PWD/build/dist/foo:/foo:ro" "$image" /foo version
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server
+          path: build/dist/foo
+          if-no-files-found: error
+          retention-days: 7
+
+  # The page in real browsers against that binary, in Playwright's image
+  # (web/e2e/Dockerfile). The budgets have a machine to themselves.
+  web-e2e:
+    name: web-e2e (${{ matrix.project }} ${{ matrix.suite }})
+    needs: server-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, firefox, webkit]
+        suite: [login, terminal, secrets]
+        include:
+          - project: budgets
+            suite: budgets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server
+          path: build/dist
+      - run: |
+          chmod +x build/dist/foo
+          scripts/web.sh e2e --project="$PROJECT" "$SUITE.spec"
+        env:
+          PROJECT: ${{ matrix.project }}
+          SUITE: ${{ matrix.suite }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: web-e2e-${{ matrix.project }}-${{ matrix.suite }}
+          path: build/web/e2e
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The app's connection code, headless, over the real ssh to Debian and Alpine
   # containers, with byte, latency, CPU and memory budgets (docs/budgets.json).
@@ -127,6 +199,8 @@ jobs:
 
   # Needs no GhosttyKit, so it does not wait for it.
   mac-test:
+    needs: changes
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
@@ -141,7 +215,8 @@ jobs:
             -test-timeouts-enabled YES -maximum-test-execution-time-allowance 60 test
 
   mac-selftest:
-    needs: ghosttykit
+    needs: [changes, ghosttykit]
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
@@ -164,15 +239,14 @@ jobs:
 
   ci:
     if: always()
-    needs: [zig, ghosttykit, foocore, server-test, server-build, e2e, mac-test, mac-selftest]
+    needs: [changes, zig, ghosttykit, foocore, server-test, web, server-build, web-e2e, e2e, mac-test, mac-selftest]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Require every job to succeed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do
-            [ "$result" = success ] || exit 1
-          done
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I .github/scripts/ci_gate.py verdict

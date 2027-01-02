@@ -18,11 +18,15 @@ use pb::server_message::Body as Reply;
 use serde_json::{Value, json};
 
 use crate::conn::{self, Conn};
-use crate::{daemon, install};
+use crate::{daemon, install, web};
 
 const USAGE: &str = "\
 usage: foo server start [--scrollback-lines N] | stop | status
        foo server install [--service] | uninstall
+       foo web start | stop | status | link
+       foo web logout [ID | --all]
+       foo web passwd [--remove | --stdin]
+       foo web install [--service]
        foo new [NAME] [--cwd DIR] [-- COMMAND...]
        foo ls
        foo kill PANE
@@ -32,12 +36,12 @@ All commands accept --json.
 ";
 
 /// No server is running.
-const NO_SERVER: u8 = 3;
+pub const NO_SERVER: u8 = 3;
 
-struct Failure {
-    code: u8,
-    name: &'static str,
-    message: String,
+pub struct Failure {
+    pub code: u8,
+    pub name: &'static str,
+    pub message: String,
 }
 
 impl From<io::Error> for Failure {
@@ -50,7 +54,7 @@ impl From<io::Error> for Failure {
     }
 }
 
-fn usage(message: &str) -> Failure {
+pub fn usage(message: &str) -> Failure {
     Failure {
         code: 2,
         name: "usage",
@@ -67,18 +71,18 @@ fn no_server() -> Failure {
 }
 
 /// Safe to show on a terminal, whatever a program put in it.
-fn shown(text: &str) -> String {
+pub fn shown(text: &str) -> String {
     clean(text, MAX_PATH)
 }
 
 /// Text to print, or the same as JSON.
-struct Output {
-    text: String,
-    json: Value,
-    code: u8,
+pub struct Output {
+    pub text: String,
+    pub json: Value,
+    pub code: u8,
 }
 
-fn done(text: impl Into<String>, json: Value) -> Result<Output, Failure> {
+pub fn done(text: impl Into<String>, json: Value) -> Result<Output, Failure> {
     Ok(Output {
         text: text.into(),
         json,
@@ -86,13 +90,16 @@ fn done(text: impl Into<String>, json: Value) -> Result<Output, Failure> {
     })
 }
 
-struct Args {
+pub struct Args {
     words: Vec<String>,
     /// Everything after `--`.
     command: Vec<String>,
     json: bool,
-    service: bool,
+    pub service: bool,
     report: bool,
+    pub all: bool,
+    pub remove: bool,
+    pub stdin: bool,
     cwd: Option<String>,
     scrollback: Option<usize>,
 }
@@ -104,6 +111,9 @@ fn parse(args: Vec<OsString>) -> Result<Args, Failure> {
         json: false,
         service: false,
         report: false,
+        all: false,
+        remove: false,
+        stdin: false,
         cwd: None,
         scrollback: None,
     };
@@ -124,6 +134,9 @@ fn parse(args: Vec<OsString>) -> Result<Args, Failure> {
             "--json" => out.json = true,
             "--service" => out.service = true,
             "--report" => out.report = true,
+            "--all" => out.all = true,
+            "--remove" => out.remove = true,
+            "--stdin" => out.stdin = true,
             "--cwd" => out.cwd = Some(value()?),
             "--scrollback-lines" => {
                 out.scrollback = Some(
@@ -160,10 +173,22 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             ["server", "start"] => start(&args),
             ["server", "stop"] => stop(),
             ["server", "status"] => status(),
-            ["server", "install"] => install::install(args.service)
+            ["server", "install"] => install::install(install::What::Server, args.service)
                 .map_err(Failure::from)
                 .and_then(|r| done(r.text, r.json)),
             ["server", "uninstall"] => install::uninstall()
+                .map_err(Failure::from)
+                .and_then(|r| done(r.text, r.json)),
+            ["web", "run"] => std::process::exit(web::run(args.report).into()),
+            ["web", "start"] => web::start(),
+            ["web", "stop"] => web::stop(),
+            ["web", "status"] => web::status(),
+            ["web", "link"] => web::link(),
+            ["web", "logout", rest @ ..] if rest.len() <= 1 => {
+                web::logout(&args, rest.first().copied())
+            }
+            ["web", "passwd"] => web::passwd(&args),
+            ["web", "install"] => install::install(install::What::Web, args.service)
                 .map_err(Failure::from)
                 .and_then(|r| done(r.text, r.json)),
             ["connect"] => connect(),

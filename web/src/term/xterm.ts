@@ -1,0 +1,149 @@
+// The terminal view on xterm.js: WebGL where it works, the server's widths for
+// emoji, and no answers of its own.
+import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { swallowQueries } from "./queries.ts";
+import { FOCUS_IN, FOCUS_OUT, isReport } from "./reports.ts";
+import type { CreateView, TerminalView } from "./view.ts";
+import { useServerWidths } from "./widths.ts";
+
+const FONT_SIZE = 12.5;
+const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/** Cells are measured from the font, so it is there first. */
+export async function loadFont(): Promise<void> {
+  await document.fonts.load(`${FONT_SIZE}px ${css("--mono")}`).catch(() => {});
+}
+
+/** Links from programs: web addresses only, and never by a plain click. */
+export function openLink(event: MouseEvent, uri: string): void {
+  if ((event.ctrlKey || event.metaKey) && /^https?:\/\//i.test(uri)) window.open(uri, "_blank", "noopener,noreferrer");
+}
+
+export const createView: CreateView = (el, on) => {
+  const light = matchMedia("(prefers-color-scheme: light)");
+  const colors = () => ({
+    theme: { background: css("--term"), foreground: css("--term-text"), cursor: css("--term-text"), selectionBackground: css("--term-select") },
+    // The palette is made for a dark ground.
+    minimumContrastRatio: light.matches ? 4.5 : 1,
+  });
+  const term = new Terminal({
+    allowProposedApi: true,
+    fontFamily: css("--mono"),
+    fontSize: FONT_SIZE,
+    lineHeight: 1.25,
+    scrollback: 10_000,
+    linkHandler: { activate: (event, uri) => openLink(event, uri) },
+    ...colors(),
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  const widths = useServerWidths(term);
+  swallowQueries(term.parser);
+  term.open(el);
+  try {
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    term.loadAddon(webgl);
+  } catch {
+    // No WebGL: xterm.js draws with elements.
+  }
+
+  // ⌘C is the browser's; elsewhere Ctrl+C must reach the program.
+  term.attachCustomKeyEventHandler((event) => {
+    if (!(event.ctrlKey && event.shiftKey && event.code === "KeyC")) return true;
+    event.preventDefault();
+    if (event.type === "keydown" && term.hasSelection()) {
+      if (navigator.clipboard) void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+      else document.execCommand("copy");
+    }
+    return false;
+  });
+
+  const encoder = new TextEncoder();
+  // Pastes are taken over, without control characters but tab and the ends of
+  // lines: xterm.js brackets the text as it is, and one could end the paste
+  // early or act on the terminal. Nor can it then look like a report. Dropped
+  // text xterm.js does not take.
+  el.addEventListener(
+    "paste",
+    (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      term.paste((event.clipboardData?.getData("text/plain") ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ""));
+    },
+    true,
+  );
+  term.onData((data) => {
+    if (!isReport(data)) on.input(encoder.encode(data));
+  });
+  // xterm.js's own focus reports are dropped above, as it also makes them while
+  // reading output; these are made when the focus really moves.
+  const focus = (focused: boolean) => () => {
+    const report = term.modes.sendFocusMode ? encoder.encode(focused ? FOCUS_IN : FOCUS_OUT) : undefined;
+    on.focus(focused, report);
+  };
+  term.textarea!.addEventListener("focus", focus(true));
+  term.textarea!.addEventListener("blur", focus(false));
+  term.onBinary((data) => on.input(Uint8Array.from(data, (c) => c.charCodeAt(0))));
+
+  term.onWriteParsed(() => on.printed());
+  term.onScroll(() => on.moved());
+  term.onResize(() => on.moved());
+
+  const screen = el.querySelector<HTMLElement>(".xterm-screen")!;
+  const cell = () => ({ width: screen.clientWidth / term.cols, height: screen.clientHeight / term.rows });
+  const size: TerminalView["size"] = () => {
+    const { cols, rows } = fit.proposeDimensions() ?? term;
+    const { width, height } = cell();
+    return { cols, rows, widthPx: Math.round(cols * width), heightPx: Math.round(rows * height) };
+  };
+  const first = size();
+  term.resize(first.cols, first.rows);
+
+  const observer = new ResizeObserver(() => on.resize());
+  observer.observe(el);
+  const recolor = () => Object.assign(term.options, colors());
+  light.addEventListener("change", recolor);
+
+  const hasKeyboard = () => document.activeElement === term.textarea;
+  const write = (bytes: Uint8Array) => new Promise<void>((done) => term.write(bytes, done));
+  /** Also what programs changed: the mode for clusters, and the colours. */
+  const reset = () => {
+    term.reset();
+    widths.reset();
+    recolor();
+  };
+  return {
+    size,
+    setSize: (cols, rows) => term.resize(cols, rows),
+    write,
+    restore: (bytes) => {
+      reset();
+      return write(bytes);
+    },
+    reset,
+    focus: () => term.focus(),
+    hasKeyboard,
+    focusReport: () => {
+      const here = document.hasFocus() && hasKeyboard();
+      return here && term.modes.sendFocusMode ? encoder.encode(FOCUS_IN) : undefined;
+    },
+    cursor: () => {
+      const { width, height } = cell();
+      const { cursorX, cursorY, baseY, viewportY } = term.buffer.active;
+      return { x: cursorX * width, y: (baseY + cursorY - viewportY) * height, height };
+    },
+    text: () => {
+      const buffer = term.buffer.active;
+      return Array.from({ length: term.rows }, (_, y) => buffer.getLine(buffer.viewportY + y)?.translateToString(true) ?? "").join("\n");
+    },
+    dispose: () => {
+      observer.disconnect();
+      light.removeEventListener("change", recolor);
+      term.dispose();
+    },
+  };
+};

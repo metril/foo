@@ -1,128 +1,18 @@
 //! The `foo` command: the server's life, the commands and installing.
 
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use bytes::BytesMut;
+use common::*;
 use foo_proto::{Decoder, Encoder, Frame, pb};
 use prost::Message;
 use serde_json::{Value, json};
-
-const BIN: &str = env!("CARGO_BIN_EXE_foo");
-
-/// A home, runtime and state directory of its own, with stubs for the service
-/// manager. Dropping it kills every process that carries the path.
-struct Fixture {
-    dir: PathBuf,
-}
-
-fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(v) = f() {
-            return v;
-        }
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-impl Fixture {
-    fn new() -> Self {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().subsec_nanos();
-        let dir = PathBuf::from(format!("/tmp/fc-{}-{n}-{nanos:x}", std::process::id()));
-        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-        fs::create_dir_all(dir.join("home")).unwrap();
-        fs::create_dir_all(dir.join("stubs")).unwrap();
-        for name in ["systemctl", "loginctl"] {
-            let stub = dir.join("stubs").join(name);
-            fs::write(
-                &stub,
-                format!("#!/bin/sh\necho {name} \"$@\" >> {}/calls\n", dir.display()),
-            )
-            .unwrap();
-            fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        Fixture { dir }
-    }
-
-    fn env(&self, command: &mut Command) {
-        command
-            .env_clear()
-            .env(
-                "PATH",
-                format!("{}:/usr/bin:/bin", self.dir.join("stubs").display()),
-            )
-            .env("SHELL", "/bin/sh")
-            .env("HOME", self.dir.join("home"))
-            .env("FOO_RUNTIME_DIR", self.dir.join("r"))
-            .env("FOO_STATE_DIR", self.dir.join("s"))
-            .current_dir(&self.dir);
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(BIN);
-        self.env(&mut command);
-        command.args(args).stdin(Stdio::null());
-        command
-    }
-
-    fn foo(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
-    /// Run with `--json`, expecting success.
-    fn json(&self, args: &[&str]) -> Value {
-        let mut all = vec!["--json"];
-        all.extend_from_slice(args);
-        // `--json` goes first: after `--` it belongs to the program.
-        let out = self.foo(&all);
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        serde_json::from_slice(&out.stdout).unwrap()
-    }
-
-    fn calls(&self) -> String {
-        fs::read_to_string(self.dir.join("calls")).unwrap_or_default()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let needle = self.dir.as_os_str().as_encoded_bytes().to_vec();
-        let has =
-            |p: String| fs::read(p).is_ok_and(|d| d.windows(needle.len()).any(|w| w == needle));
-        let end = Instant::now() + Duration::from_secs(20);
-        loop {
-            let pids: Vec<i32> = fs::read_dir("/proc")
-                .unwrap()
-                .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<i32>().ok())
-                .filter(|&pid| pid != std::process::id() as i32)
-                .filter(|pid| {
-                    has(format!("/proc/{pid}/environ")) || has(format!("/proc/{pid}/cmdline"))
-                })
-                .collect();
-            if pids.is_empty() || Instant::now() > end {
-                break;
-            }
-            for pid in pids {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-            std::thread::yield_now();
-        }
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn text(data: &[u8]) -> String {
-    String::from_utf8_lossy(data).into_owned()
-}
 
 #[test]
 fn start_is_idempotent_and_detached_and_stop_leaves_programs() {
@@ -236,7 +126,7 @@ fn ls_new_and_kill_print_safely_and_stable_json() {
     });
     assert_eq!(fx.foo(&["kill", "nothing"]).status.code(), Some(1));
     assert_eq!(fx.foo(&["frobnicate"]).status.code(), Some(2));
-    assert_eq!(fx.json(&["version"])["protocol"], 1);
+    assert_eq!(fx.json(&["version"])["protocol"], 2);
 }
 
 #[test]
@@ -297,13 +187,6 @@ fn pane_term(fx: &Fixture, n: usize) -> String {
 fn install_and_uninstall_stay_under_home() {
     let fx = Fixture::new();
     let home = fx.dir.join("home");
-    let system_entry = ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"]
-        .iter()
-        .any(|d| Path::new(d).join("x/xterm-ghostty").exists());
-    if !system_entry {
-        assert_eq!(pane_term(&fx, 0), "xterm-256color");
-        fx.json(&["server", "stop"]);
-    }
     let report = fx.json(&["server", "install"]);
     assert_eq!(report["service"], false);
     let binary = home.join(".local/bin/foo");
@@ -314,7 +197,8 @@ fn install_and_uninstall_stay_under_home() {
     assert!(home.join(".terminfo/x/xterm-ghostty").is_file());
     assert!(!home.join(".config").exists());
     assert_eq!(fx.calls(), "");
-    assert_eq!(pane_term(&fx, 1), "xterm-ghostty");
+    // The installed entry is not what panes get.
+    assert_eq!(pane_term(&fx, 1), "xterm-256color");
 
     // Upgrading over a running server: it can still start panes.
     let mut installed = Command::new(&binary);
@@ -328,7 +212,7 @@ fn install_and_uninstall_stay_under_home() {
             .success()
     );
     fx.json(&["server", "install"]);
-    assert_eq!(pane_term(&fx, 2), "xterm-ghostty");
+    assert_eq!(pane_term(&fx, 2), "xterm-256color");
 
     let report = fx.json(&["server", "uninstall"]);
     assert!(!binary.exists() && !home.join(".terminfo/x/xterm-ghostty").exists());
@@ -360,6 +244,19 @@ fn the_service_is_installed_with_linger_and_removed_again() {
     let calls = fx.calls();
     assert!(calls.contains("systemctl --user disable --now foo.service"));
     assert_eq!(calls.contains("loginctl disable-linger"), linger_was_off);
+}
+
+#[test]
+fn installing_over_a_running_server_says_how_the_service_takes_over() {
+    let fx = Fixture::new();
+    fx.json(&["server", "start"]);
+    let report = fx.json(&["server", "install", "--service"]);
+    let warnings = report["warnings"].to_string();
+    assert!(
+        warnings.contains("systemctl --user start foo.service"),
+        "{warnings}"
+    );
+    assert!(!fx.calls().contains("start foo.service"));
 }
 
 /// With the real service manager, under a unit name of its own.

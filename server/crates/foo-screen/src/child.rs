@@ -68,18 +68,39 @@ fn send(mut socket: &UnixStream, kind: u8, parts: &[&[u8]]) -> io::Result<()> {
     parts.iter().try_for_each(|p| socket.write_all(p))
 }
 
-/// The screen after roughly `lines` of history, as text: from a copy of the
-/// terminal holding only that much. `None` when that is not possible.
-fn with_history(term: &mut Terminal, lines: usize, init: &Init) -> Option<Vec<u8>> {
-    if lines == 0 {
-        return None;
+/// The screen and at least `lines` of history as text that redraws them: when
+/// a full-screen program runs, the screen behind it first.
+fn draw(term: &mut Terminal, lines: usize, limits: foo_vt::Limits) -> Result<Vec<u8>, Error> {
+    let full_screen = term.alternate_screen();
+    if !full_screen && lines == 0 {
+        return term.screen_vt();
     }
-    let trimmed = term.snapshot(lines).ok()?;
-    let text = Terminal::from_snapshot(&trimmed, init.limits)
-        .ok()?
-        .vt_text()
-        .ok()?;
-    (text.len() <= init.max_snapshot).then_some(text)
+    // A copy holding only that much history.
+    let mut copy = Terminal::from_snapshot(&term.snapshot(lines)?, limits)?;
+    if !full_screen {
+        return copy.vt_text();
+    }
+    // Cancel any unfinished sequence, then leave the program's screen.
+    copy.write(b"\x18\x1b[?1049l");
+    let mut text = copy.behind_vt(lines > 0)?;
+    // 1049 saves the cursor just drawn, for the program's own 1049l.
+    text.extend_from_slice(b"\x1b[?1049h\x1b[0m");
+    text.extend(term.screen_vt()?);
+    Ok(text)
+}
+
+/// [`draw`] within `max_snapshot`, giving up first the history, then the screen
+/// behind, the styles and at last everything. A screen that cannot be copied is
+/// drawn alone.
+fn text(term: &mut Terminal, lines: usize, init: &Init) -> Vec<u8> {
+    let fits = |text: Result<Vec<u8>, Error>| text.ok().filter(|t| t.len() <= init.max_snapshot);
+    (lines > 0)
+        .then(|| draw(term, lines, init.limits))
+        .and_then(fits)
+        .or_else(|| fits(draw(term, 0, init.limits)))
+        .or_else(|| fits(term.screen_vt()))
+        .or_else(|| fits(term.screen_plain()))
+        .unwrap_or_default()
 }
 
 fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
@@ -179,11 +200,7 @@ fn serve(mut socket: &UnixStream, hook: Hook) -> io::Result<()> {
             }
             wire::TEXT => {
                 let lines = wire::Fields(&body).u64().ok_or_else(invalid)? as usize;
-                let text = sys::with_cpu_budget(whole, || {
-                    with_history(&mut term, lines, &init).map_or_else(|| term.screen_vt(), Ok)
-                })
-                .0
-                .map_err(io::Error::other)?;
+                let text = sys::with_cpu_budget(whole, || text(&mut term, lines, &init)).0;
                 send(socket, wire::DATA, &[&[wire::DATA_OK], &text])?;
             }
             _ => return Err(invalid()),

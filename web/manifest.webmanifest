@@ -1,0 +1,8 @@
+{
+  "name": "Foo",
+  "short_name": "Foo",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#242528",
+  "theme_color": "#242528"
+}

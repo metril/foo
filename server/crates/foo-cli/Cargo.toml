@@ -11,6 +11,7 @@ foo-hold = { path = "../foo-hold" }
 foo-proto = { path = "../foo-proto" }
 foo-screen = { path = "../foo-screen" }
 foo-server = { path = "../foo-server" }
+foo-web = { path = "../foo-web" }
 libc.workspace = true
 prost.workspace = true
 rustix.workspace = true
@@ -23,3 +24,9 @@ path = "src/main.rs"
 [dev-dependencies]
 libc.workspace = true
 serde_json.workspace = true
+base64ct.workspace = true
+foo-proto = { path = "../foo-proto" }
+ring.workspace = true
+rustix.workspace = true
+# The version axum speaks.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

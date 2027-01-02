@@ -1,4 +1,4 @@
-# Foo protocol, version 1
+# Foo protocol, versions 1 and 2
 
 `proto/foo.proto` defines the control messages and is authoritative.
 `proto/vectors/` holds example frames.
@@ -9,6 +9,41 @@ of the same user only). Over SSH it runs `foo connect`, which writes `FOO1\n`
 and then bridges its standard input and output to that socket. The client
 discards up to 64 KiB before `FOO1\n` (login banners). `connect` never starts a
 server: without one it exits 3.
+
+## Browser
+`foo web` carries the same stream over a WebSocket at `/ws`, which needs an
+accepted `Host` and `Origin`. Text messages are JSON with a type in `t`; binary
+values are base64url without padding.
+
+Login, one attempt within 10 seconds, messages of at most 4 KiB:
+
+| From | Message |
+|---|---|
+| host | `{"t":"challenge","challenge":C,"host_id":H,"password":B}` |
+| page | `{"t":"key","key":ID,"sig":S}`, `{"t":"code","code":X,"public_key":P,"sig":S}` or `{"t":"password","password":W,"public_key":P,"sig":S}` |
+| host | `{"t":"in","key":ID,"name":hostname,"user":user,"version":V}`, or `{"t":"out","reason":"key"\|"code"\|"password"\|"wait","wait_s":N}` and a close |
+
+`C` is 32 random bytes, `P` an uncompressed P-256 point, `S` an ECDSA P-256 /
+SHA-256 signature (r then s) of `foo-web-login-1\n{H}\n{origin}\n{C}`, `ID`
+the first 16 bytes of the SHA-256 of `P` in hex. A close with code 1013 instead
+of an answer: too many pages are logged in, and nothing was used up.
+
+After `in`, binary messages are the byte stream of `server.sock`, cut anywhere:
+at most 128 KiB from the page and 64 KiB from the host. The page does
+`Hello` itself, on each new stream. Text messages, from the page at most 4 KiB:
+
+| From | Message | |
+|---|---|---|
+| host | `{"t":"server","up":B}` | first, and on each change; a new stream starts with each `true` |
+| host | `{"t":"start_failed","message":M}` | `M` is at most 512 bytes |
+| page | `{"t":"connect"}` | look for the server again |
+| page | `{"t":"start"}` | start the server, then connect |
+| page | `{"t":"logout"}` | end this login and close all its connections |
+
+Unknown text messages are ignored, and so are binary ones while the server is
+down. `foo web` starts a server only on `start`, and does not watch for one:
+the page sends `connect` when it is shown again or the network returns. With
+`url` set and no `cert`, it sends a WebSocket ping every 45 seconds.
 
 ## Frames
 `varint length` (of the rest), `u8 type`, `varint channel`, payload. Varints are
@@ -26,23 +61,30 @@ when it saves 10%, never when `Hello.compression` is false. A decompressed
 payload is at most 4 MiB. Unknown types are skipped.
 
 ## Session
-`Hello` must come first, within 10 seconds. With no common version the server answers version 0
-and closes. A request's `id` is repeated by its reply; a request without its
-own reply gets `Done`; `id` 0 asks for none. A connection that sends anything
-malformed is closed.
+`Hello` must come first, within 10 seconds. The server answers with the highest
+version both speak; with none it answers version 0 and closes. A request's `id`
+is repeated by its reply; a request without its own reply gets `Done`; `id` 0
+asks for none. A connection that sends anything malformed is closed.
 
 ## Attach
 `Attach` sizes the pane (unless `read_only`) and answers with `Attached`:
 
 - `REPLAY`: `have_seq` can be replayed (at most 1 MiB behind, size changes
   known) and is under 16 KiB behind or smaller than a snapshot. OUTPUT follows
-  from `start_seq`; `cols`/`rows` are the size there.
+  from `start_seq`; `cols`/`rows` are the size there. `end_seq` is the position
+  after the output the server already held: what comes before it is past. Older
+  servers do not set it.
 - `SNAPSHOT`: a libghostty-vt snapshot with at least `history_lines` of
   history (0: 2,000; the most is 100,000), cut at whole pages, in SNAPSHOT
   frames. `start_seq` is the position after it.
 - `SCREEN_TEXT`: for a client with another Ghostty commit. The same, holding
   escape sequences that redraw the screen and recent history on a reset
-  terminal.
+  terminal. While a full-screen program runs, they draw the screen behind it
+  with its history and then enter the alternate screen (1049) for the
+  program's.
+
+Panes run with `TERM=xterm-256color`. The server answers their queries, once,
+as xterm.js 6.0.0 would where an answer says what the terminal is or can do.
 
 No OUTPUT arrives for a pane between `Attached` and the empty frame. A new
 `Attached` for a pane replaces what came before, including an unfinished
@@ -77,6 +119,30 @@ more than 500 ms for it. Input needs a writable attachment. After a size change 
 held until it pauses for 5 ms (50 ms at most, or until input), then sent
 together.
 
+## Password prompts
+Version 2. A pane asks while its terminal does not echo and is either reading
+lines or echoing newlines. `PaneInfo.asks_secret` says so, and `Event.asks_secret`
+follows each change; version 1 clients get no such event.
+`PaneInfo.can_check_secret` is false when the pane's holder predates this, and
+then `asks_secret` stays false.
+
+`SendSecret` needs a writable attachment and makes the client active. The value
+is 1 to 1024 bytes of UTF-8 without control characters; Return is added. It is
+written only if the program still asks and no input is queued or unread, and is
+never queued itself. A line typed only in part is discarded first, with the
+terminal's kill character, if the terminal reads lines and has one; otherwise
+nothing is added, and bytes the program has already read stay its own. With the
+kill character disabled (`VKILL` undef), a partly typed line at a line-mode
+prompt does join the secret.
+
+One prompt takes one secret: of two answers sent together, or while the program
+has yet to read the first, the later gets `secret_ended`. A program that has
+read its line but keeps echo off beyond the holder's next look can be given
+another.
+
+It is answered by `Done` or one of `secret_ended`, `secret_invalid`,
+`secret_unsupported`, `not_attached`. It is never logged, stored or repeated.
+
 ## Policy requests
 Sent to the active client only; with none, the request is dropped. No reply
 means deny, and the server waits for none. `clipboard_write`: `detail` is the
@@ -96,7 +162,8 @@ plus the signal; it follows the pane's last output.
 `bad_request`, `bad_size`, `no_such_pane`, `not_attached`, `spawn_failed`,
 `input_dropped` (the program is not reading; over 4 MiB queued),
 `screen_reset` (output that broke the screen process was skipped),
-`screen_disabled`.
+`screen_disabled`, `secret_ended` (not asking, or input is queued),
+`secret_invalid`, `secret_unsupported` (an older holder).
 
 ## Limits
 256 panes, 64 clients, 512 MiB of history shared evenly between panes (at most
@@ -114,8 +181,18 @@ or `FOO_SCROLLBACK_LINES`).
 | `foo new [NAME] [--cwd DIR] [-- CMD...]` | starts the server if needed |
 | `foo ls`, `foo kill PANE` | `PANE` is a number or a unique name |
 | `foo connect`, `foo version` | |
+| `foo web start` | start it detached if needed, and print a login link |
+| `foo web stop`, `status`, `link` | exit 3 when not running |
+| `foo web logout [ID \| --all]` | list logins, or end them and close their pages |
+| `foo web passwd [--remove \| --stdin]` | at least 8 characters; asked twice, or one line of standard input |
+| `foo web install [--service]` | as `server install`; `server uninstall` removes both |
 
-Exit status: 0, 1 failure, 2 usage, 3 no server.
+Exit status: 0, 1 failure, 2 usage, 3 no server (or no `foo web`), and 78 from
+`web run` for settings it cannot serve.
+
+A running `foo web` listens on `<runtime>/web.sock` (mode 0600, same user only)
+for the commands, one JSON line each way. It logs to `<state>/web.log` when
+started detached; links are never logged.
 
 `sandboxed` says whether the kernel confines every pane's screen process, and
 is null with no panes. `panes_left` is null if the server could not be asked.
@@ -134,7 +211,14 @@ One object on standard output. Fields may be added, never renamed or removed.
 | `ls` | `{"panes":[{"pane":N,"session":N,"tab":N,"name":S,"title":S,"cwd":S,"cols":N,"rows":N}]}` |
 | `kill` | `{"killed":N}` |
 | `version` | `{"version":S,"protocol":N,"ghostty_commit":S}` |
+| `web start` | `{"running":true,"pid":N,"already_running":B,"url":S}` |
+| `web stop` | `{"stopped":true}` |
+| `web status` | `{"running":B,"pid":N\|null,"version":S\|null,"addresses":[S],"pages":N\|null,"server":B\|null}` |
+| `web link` | `{"url":S}` |
+| `web logout` | `{"logins":[{"id":S,"browser":S,"origin":S,"used":N}]}`, or `{"ended":N}` |
+| `web passwd` | `{"password":B}` |
+| `web install` | `{"installed":[S],"service":B,"warnings":[S]}` |
 
 Errors go to standard error as `{"error":{"code":S,"message":S}}`, with code
-`usage`, `no_server` or `failed`. `connect` writes only the bridge to standard
+`usage`, `no_server`, `not_running` or `failed`. `connect` writes only the bridge to standard
 output.

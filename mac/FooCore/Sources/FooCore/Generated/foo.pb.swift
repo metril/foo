@@ -8,10 +8,15 @@
 // For information on using the generated types, please see the documentation:
 //   https://github.com/apple/swift-protobuf/
 
-/// Control messages of the Foo wire protocol, version 1. They are the payload of
+/// Control messages of the Foo wire protocol, versions 1 and 2. They are the payload of
 /// CONTROL frames on channel 0: clients send ClientMessage, the server sends
 /// ServerMessage.
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
 import SwiftProtobuf
 
 // If the compiler emits an error on this type, it is because this file
@@ -115,6 +120,15 @@ public nonisolated struct Foo_V1_ClientMessage: Sendable {
     set {body = .policyReply(newValue)}
   }
 
+  /// Version 2.
+  public var sendSecret: Foo_V1_SendSecret {
+    get {
+      if case .sendSecret(let v)? = body {return v}
+      return Foo_V1_SendSecret()
+    }
+    set {body = .sendSecret(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -129,6 +143,8 @@ public nonisolated struct Foo_V1_ClientMessage: Sendable {
     case ack(Foo_V1_Ack)
     /// Answers a PolicyRequest and repeats its id.
     case policyReply(Foo_V1_PolicyReply)
+    /// Version 2.
+    case sendSecret(Foo_V1_SendSecret)
 
   }
 
@@ -311,6 +327,12 @@ public nonisolated struct Foo_V1_PaneInfo: Sendable {
 
   public var rows: UInt32 = 0
 
+  /// A program is asking for a password now (version 2).
+  public var asksSecret: Bool = false
+
+  /// The holder is new enough to report and check password prompts (version 2).
+  public var canCheckSecret: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -403,6 +425,17 @@ public nonisolated struct Foo_V1_Attached: Sendable {
   /// from a snapshot.
   public var pane: UInt32 = 0
 
+  /// REPLAY only: the position after the output the server already held when it
+  /// attached. Older servers do not set it.
+  public var endSeq: UInt64 {
+    get {_endSeq ?? 0}
+    set {_endSeq = newValue}
+  }
+  /// Returns true if `endSeq` has been explicitly set.
+  public var hasEndSeq: Bool {self._endSeq != nil}
+  /// Clears the value of `endSeq`. Subsequent reads from it will return its default value.
+  public mutating func clearEndSeq() {self._endSeq = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum Mode: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -451,6 +484,8 @@ public nonisolated struct Foo_V1_Attached: Sendable {
   }
 
   public init() {}
+
+  fileprivate var _endSeq: UInt64? = nil
 }
 
 public nonisolated struct Foo_V1_Detach: Sendable {
@@ -524,6 +559,23 @@ public nonisolated struct Foo_V1_Ack: Sendable {
   public init() {}
 }
 
+/// Answers a password prompt with `value`, which the server follows with Return.
+/// Answered by Done, or Error. Version 2.
+public nonisolated struct Foo_V1_SendSecret: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var pane: UInt32 = 0
+
+  /// UTF-8, 1 to 1024 bytes, without control characters.
+  public var value: Data = Data()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct Foo_V1_Event: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -584,6 +636,15 @@ public nonisolated struct Foo_V1_Event: Sendable {
     set {kind = .resized(newValue)}
   }
 
+  /// A program started or stopped asking for a password (version 2 only).
+  public var asksSecret: Bool {
+    get {
+      if case .asksSecret(let v)? = kind {return v}
+      return false
+    }
+    set {kind = .asksSecret(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -596,6 +657,8 @@ public nonisolated struct Foo_V1_Event: Sendable {
     case renamed(String)
     /// Sent in order with output, so it applies from this point on.
     case resized(Foo_V1_Size)
+    /// A program started or stopped asking for a password (version 2 only).
+    case asksSecret(Bool)
 
   }
 
@@ -678,7 +741,7 @@ fileprivate nonisolated let _protobuf_package = "foo.v1"
 
 nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ClientMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}hello\0\u{1}list\0\u{1}create\0\u{1}attach\0\u{1}detach\0\u{1}resize\0\u{1}focus\0\u{1}kill\0\u{1}ack\0\u{3}policy_reply\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}hello\0\u{1}list\0\u{1}create\0\u{1}attach\0\u{1}detach\0\u{1}resize\0\u{1}focus\0\u{1}kill\0\u{1}ack\0\u{3}policy_reply\0\u{3}send_secret\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -817,6 +880,19 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
           self.body = .policyReply(v)
         }
       }()
+      case 12: try {
+        var v: Foo_V1_SendSecret?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .sendSecret(let m) = current {v = m; self.body = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .sendSecret(v)
+        }
+      }()
       default: break
       }
     }
@@ -870,6 +946,10 @@ nonisolated extension Foo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
     case .policyReply?: try {
       guard case .policyReply(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
+    }()
+    case .sendSecret?: try {
+      guard case .sendSecret(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
     }()
     case nil: break
     }
@@ -1199,7 +1279,7 @@ nonisolated extension Foo_V1_ListReply: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension Foo_V1_PaneInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PaneInfo"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}session\0\u{1}tab\0\u{1}name\0\u{1}title\0\u{1}cwd\0\u{1}cols\0\u{1}rows\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}session\0\u{1}tab\0\u{1}name\0\u{1}title\0\u{1}cwd\0\u{1}cols\0\u{1}rows\0\u{3}asks_secret\0\u{3}can_check_secret\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1215,6 +1295,8 @@ nonisolated extension Foo_V1_PaneInfo: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 6: try { try decoder.decodeSingularStringField(value: &self.cwd) }()
       case 7: try { try decoder.decodeSingularUInt32Field(value: &self.cols) }()
       case 8: try { try decoder.decodeSingularUInt32Field(value: &self.rows) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.asksSecret) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.canCheckSecret) }()
       default: break
       }
     }
@@ -1245,6 +1327,12 @@ nonisolated extension Foo_V1_PaneInfo: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if self.rows != 0 {
       try visitor.visitSingularUInt32Field(value: self.rows, fieldNumber: 8)
     }
+    if self.asksSecret != false {
+      try visitor.visitSingularBoolField(value: self.asksSecret, fieldNumber: 9)
+    }
+    if self.canCheckSecret != false {
+      try visitor.visitSingularBoolField(value: self.canCheckSecret, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1257,6 +1345,8 @@ nonisolated extension Foo_V1_PaneInfo: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.cwd != rhs.cwd {return false}
     if lhs.cols != rhs.cols {return false}
     if lhs.rows != rhs.rows {return false}
+    if lhs.asksSecret != rhs.asksSecret {return false}
+    if lhs.canCheckSecret != rhs.canCheckSecret {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1413,7 +1503,7 @@ nonisolated extension Foo_V1_Attach: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Attached"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}start_seq\0\u{1}mode\0\u{1}cols\0\u{1}rows\0\u{1}pane\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}start_seq\0\u{1}mode\0\u{1}cols\0\u{1}rows\0\u{1}pane\0\u{3}end_seq\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1426,12 +1516,17 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.cols) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self.rows) }()
       case 5: try { try decoder.decodeSingularUInt32Field(value: &self.pane) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self._endSeq) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if self.startSeq != 0 {
       try visitor.visitSingularUInt64Field(value: self.startSeq, fieldNumber: 1)
     }
@@ -1447,6 +1542,9 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if self.pane != 0 {
       try visitor.visitSingularUInt32Field(value: self.pane, fieldNumber: 5)
     }
+    try { if let v = self._endSeq {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1456,6 +1554,7 @@ nonisolated extension Foo_V1_Attached: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.cols != rhs.cols {return false}
     if lhs.rows != rhs.rows {return false}
     if lhs.pane != rhs.pane {return false}
+    if lhs._endSeq != rhs._endSeq {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1640,9 +1739,44 @@ nonisolated extension Foo_V1_Ack: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   }
 }
 
+nonisolated extension Foo_V1_SendSecret: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SendSecret"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}value\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.pane) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self.value) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.pane != 0 {
+      try visitor.visitSingularUInt32Field(value: self.pane, fieldNumber: 1)
+    }
+    if !self.value.isEmpty {
+      try visitor.visitSingularBytesField(value: self.value, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Foo_V1_SendSecret, rhs: Foo_V1_SendSecret) -> Bool {
+    if lhs.pane != rhs.pane {return false}
+    if lhs.value != rhs.value {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Foo_V1_Event: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Event"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}created\0\u{1}exited\0\u{1}title\0\u{1}cwd\0\u{1}renamed\0\u{1}resized\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pane\0\u{1}created\0\u{1}exited\0\u{1}title\0\u{1}cwd\0\u{1}renamed\0\u{1}resized\0\u{3}asks_secret\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1709,6 +1843,14 @@ nonisolated extension Foo_V1_Event: SwiftProtobuf.Message, SwiftProtobuf._Messag
           self.kind = .resized(v)
         }
       }()
+      case 8: try {
+        var v: Bool?
+        try decoder.decodeSingularBoolField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .asksSecret(v)
+        }
+      }()
       default: break
       }
     }
@@ -1746,6 +1888,10 @@ nonisolated extension Foo_V1_Event: SwiftProtobuf.Message, SwiftProtobuf._Messag
     case .resized?: try {
       guard case .resized(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case .asksSecret?: try {
+      guard case .asksSecret(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 8)
     }()
     case nil: break
     }

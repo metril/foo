@@ -15,6 +15,7 @@ use std::ffi::{c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 
+use crate::replies::as_xterm;
 use crate::trim::Trim;
 use crate::{
     Clipboard, Colors, Error, Event, Limits, MAX_PENDING_EVENTS, MAX_PENDING_REPLY_BYTES,
@@ -88,6 +89,7 @@ struct SemanticPrompt {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct ScreenExtra {
     size: usize,
     cursor: bool,
@@ -99,6 +101,7 @@ struct ScreenExtra {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct TerminalExtra {
     size: usize,
     palette: bool,
@@ -219,7 +222,6 @@ mod opt {
     pub const DESKTOP_NOTIFICATION: c_int = 29;
     pub const CONTINUATION_MAX_BYTES: c_int = 31;
     pub const TITLE_REPORT: c_int = 32;
-    pub const TERMINFO_NAME: c_int = 37;
     pub const CLIPBOARD_WRITE_MAX_BYTES: c_int = 39;
     pub const SEMANTIC_PROMPT: c_int = 42;
 }
@@ -234,6 +236,14 @@ mod data {
     pub const TITLE: c_int = 12;
     pub const PWD: c_int = 13;
     pub const SCROLLBACK_ROWS: c_int = 15;
+    pub const COLOR_FOREGROUND: c_int = 18;
+    pub const COLOR_BACKGROUND: c_int = 19;
+    pub const COLOR_CURSOR: c_int = 20;
+    pub const COLOR_PALETTE: c_int = 21;
+    pub const COLOR_FOREGROUND_DEFAULT: c_int = 22;
+    pub const COLOR_BACKGROUND_DEFAULT: c_int = 23;
+    pub const COLOR_CURSOR_DEFAULT: c_int = 24;
+    pub const COLOR_PALETTE_DEFAULT: c_int = 25;
     pub const MEMORY_USAGE: c_int = 42;
 }
 
@@ -386,8 +396,9 @@ impl Raw {
         ] {
             raw.set_pointer(option, function)?;
         }
-        // No clipboard-read or enquiry callback: the library then answers
-        // neither. Output must never name host files or shared memory.
+        // No clipboard-read, enquiry or XTVERSION callback: the library then
+        // answers neither of the first two, and `replies` drops the third.
+        // Output must never name host files or shared memory.
         raw.set(opt::KITTY_IMAGE_STORAGE_LIMIT, &limits.image_bytes)?;
         raw.set(opt::KITTY_IMAGE_MEDIUM_FILE, &false)?;
         raw.set_pointer(opt::KITTY_IMAGE_MEDIUM_TEMP_FILE, ptr::null())?;
@@ -407,7 +418,6 @@ impl Raw {
         raw.set(opt::SCROLLBACK_MAX_BYTES, &bytes)?;
         raw.set(opt::SCROLLBACK_MAX_LINES, &limits.scrollback_lines)?;
         raw.set_colors(Colors::default());
-        raw.set_terminfo_name("xterm-ghostty")?;
         Ok(raw)
     }
 
@@ -532,46 +542,136 @@ impl Raw {
         Ok(out)
     }
 
-    pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
+    /// The visible screen, valid until the next write.
+    fn active_selection(&self) -> Result<Selection, Error> {
         let (cols, rows) = self.size();
-        let selection = Selection {
+        Ok(Selection {
             size: size_of::<Selection>(),
             start: self.active_ref(0, 0)?,
             end: self.active_ref(cols.saturating_sub(1), rows.saturating_sub(1))?,
             rectangle: false,
-        };
-        self.format_selection(true, ptr::from_ref(&selection).cast())
+        })
+    }
+
+    pub fn screen_vt(&mut self) -> Result<Vec<u8>, Error> {
+        let selection = self.active_selection()?;
+        let mut text = self.changed_colors();
+        text.extend(self.format_selection(true, extra(true), ptr::from_ref(&selection).cast())?);
+        Ok(text)
+    }
+
+    pub fn screen_plain(&mut self) -> Result<Vec<u8>, Error> {
+        let selection = self.active_selection()?;
+        let text = self.format_selection(false, extra(false), ptr::from_ref(&selection).cast())?;
+        // A terminal needs the carriage return too.
+        let rows: Vec<&[u8]> = text.split(|&b| b == b'\n').collect();
+        Ok(rows.join(&b"\r\n"[..]))
+    }
+
+    pub fn behind_vt(&mut self, history: bool) -> Result<Vec<u8>, Error> {
+        let mut only = extra(false);
+        (only.screen.cursor, only.screen.style) = (true, true);
+        if history {
+            return self.format_with_history(only);
+        }
+        let selection = self.active_selection()?;
+        self.format_selection(true, only, ptr::from_ref(&selection).cast())
     }
 
     pub fn format(&mut self, vt: bool) -> Result<Vec<u8>, Error> {
-        self.format_selection(vt, ptr::null())
+        if vt {
+            let mut text = self.changed_colors();
+            text.extend(self.format_with_history(extra(true))?);
+            return Ok(text);
+        }
+        self.format_selection(false, extra(false), ptr::null())
+    }
+
+    /// OSC 4, 10, 11 and 12 for the colours a program changed. The library
+    /// would write the whole palette, over the colours of whoever draws this.
+    fn changed_colors(&self) -> Vec<u8> {
+        let mut text = Vec::new();
+        let mut set = |which: &str, [r, g, b]: [u8; 3]| {
+            let sequence = format!("\x1b]{which};rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\");
+            text.extend(sequence.into_bytes());
+        };
+        let palette = self.palette(data::COLOR_PALETTE);
+        let defaults = self.palette(data::COLOR_PALETTE_DEFAULT);
+        for (index, (now, default)) in palette.into_iter().zip(defaults).enumerate() {
+            if now != default {
+                set(&format!("4;{index}"), now);
+            }
+        }
+        for (which, now, default) in [
+            ("10", data::COLOR_FOREGROUND, data::COLOR_FOREGROUND_DEFAULT),
+            ("11", data::COLOR_BACKGROUND, data::COLOR_BACKGROUND_DEFAULT),
+            ("12", data::COLOR_CURSOR, data::COLOR_CURSOR_DEFAULT),
+        ] {
+            let now = self.color(now);
+            if let Some(rgb) = now.filter(|_| now != self.color(default)) {
+                set(which, rgb);
+            }
+        }
+        text
+    }
+
+    /// `None` where no colour is configured.
+    fn color(&self, kind: c_int) -> Option<[u8; 3]> {
+        let mut rgb = [0; 3];
+        // SAFETY: `[u8; 3]` matches `GhosttyColorRgb`, the type of `kind`.
+        let code = unsafe {
+            ghostty_terminal_get(self.term.as_ptr(), kind, ptr::from_mut(&mut rgb).cast())
+        };
+        (code == 0).then_some(rgb)
+    }
+
+    fn palette(&self, kind: c_int) -> [[u8; 3]; 256] {
+        let mut palette = [[0; 3]; 256];
+        // SAFETY: the array matches `GhosttyColorRgb[256]`, the type of `kind`.
+        let code = unsafe {
+            ghostty_terminal_get(self.term.as_ptr(), kind, ptr::from_mut(&mut palette).cast())
+        };
+        debug_assert_eq!(code, 0);
+        palette
+    }
+
+    /// History and screen as VT text. The library leaves out blank rows at the
+    /// end, which would leave a redraw looking higher up than this terminal
+    /// does, with the cursor on an earlier line: they are put back.
+    fn format_with_history(&mut self, extra: TerminalExtra) -> Result<Vec<u8>, Error> {
+        let mut text = self.format_selection(true, extra, ptr::null())?;
+        let history = self.scrollback_rows();
+        if history == 0 {
+            return Ok(text);
+        }
+        // The same up to the end of the screen's contents.
+        let before = TerminalExtra {
+            scrolling_region: false,
+            pwd: false,
+            keyboard: false,
+            screen: screen_extra(false),
+            ..extra
+        };
+        let drawn = self.format_selection(true, before, ptr::null())?;
+        let lines = 1 + drawn.iter().filter(|&&b| b == b'\n').count();
+        let missing = (history + usize::from(self.size().1)).saturating_sub(lines);
+        text.splice(drawn.len()..drawn.len(), b"\r\n".repeat(missing));
+        Ok(text)
     }
 
     /// `selection` is null or a `Selection` that outlives the call.
-    fn format_selection(&mut self, vt: bool, selection: *const c_void) -> Result<Vec<u8>, Error> {
+    fn format_selection(
+        &mut self,
+        vt: bool,
+        extra: TerminalExtra,
+        selection: *const c_void,
+    ) -> Result<Vec<u8>, Error> {
         let options = FormatOptions {
             size: size_of::<FormatOptions>(),
             emit: c_int::from(vt),
             unwrap: false,
             trim: true,
-            extra: TerminalExtra {
-                size: size_of::<TerminalExtra>(),
-                palette: vt,
-                modes: vt,
-                scrolling_region: vt,
-                tabstops: vt,
-                pwd: vt,
-                keyboard: vt,
-                screen: ScreenExtra {
-                    size: size_of::<ScreenExtra>(),
-                    cursor: vt,
-                    style: vt,
-                    hyperlink: vt,
-                    protection: vt,
-                    kitty_keyboard: vt,
-                    charsets: vt,
-                },
-            },
+            extra,
             selection,
         };
         let mut formatter = ptr::null_mut();
@@ -629,14 +729,6 @@ impl Raw {
         }
     }
 
-    pub fn set_terminfo_name(&mut self, name: &str) -> Result<(), Error> {
-        let name = Str {
-            ptr: name.as_ptr(),
-            len: name.len(),
-        };
-        self.set(opt::TERMINFO_NAME, &name)
-    }
-
     pub fn set_scrollback_bytes(&mut self, bytes: usize) -> Result<(), Error> {
         self.set(opt::SCROLLBACK_MAX_BYTES, &bytes)
     }
@@ -672,6 +764,34 @@ impl Raw {
     }
 }
 
+/// All the state a redraw needs, or none of it.
+fn extra(all: bool) -> TerminalExtra {
+    TerminalExtra {
+        size: size_of::<TerminalExtra>(),
+        // `changed_colors` writes what of it is wanted.
+        palette: false,
+        modes: all,
+        scrolling_region: all,
+        tabstops: all,
+        pwd: all,
+        keyboard: all,
+        screen: screen_extra(all),
+    }
+}
+
+fn screen_extra(all: bool) -> ScreenExtra {
+    ScreenExtra {
+        size: size_of::<ScreenExtra>(),
+        cursor: all,
+        style: all,
+        hyperlink: all,
+        protection: all,
+        // The page cannot do it, so it is never told to.
+        kitty_keyboard: false,
+        charsets: all,
+    }
+}
+
 /// A borrowed C string; empty ones may have a null pointer.
 ///
 /// # Safety
@@ -699,8 +819,10 @@ extern "C" fn on_write_pty(_: Handle, sink: *mut Sink, data: *const u8, len: usi
     with_sink(sink, |s| {
         // SAFETY: the library lends `len` bytes for this callback.
         let data = unsafe { slice(data, len) };
-        if s.replies.len() + data.len() <= MAX_PENDING_REPLY_BYTES {
-            s.replies.extend_from_slice(data);
+        if let Some(reply) = as_xterm(data)
+            && s.replies.len() + reply.len() <= MAX_PENDING_REPLY_BYTES
+        {
+            s.replies.extend_from_slice(&reply);
         }
     });
 }
@@ -742,15 +864,15 @@ extern "C" fn on_color_scheme(_: Handle, sink: *mut Sink, out: *mut c_int) -> bo
 
 extern "C" fn on_device_attributes(_: Handle, sink: *mut Sink, out: *mut DeviceAttributes) -> bool {
     with_sink(sink, |_| {
-        // VT220 with ANSI colour, as Ghostty answers.
+        // `?1;2c` and `>0;276;0c`, as xterm.js answers.
         let mut features = [0; 64];
-        features[0] = 22;
+        features[0] = 2;
         let attributes = DeviceAttributes {
-            conformance_level: 62,
+            conformance_level: 1,
             features,
             num_features: 1,
-            device_type: 1,
-            firmware_version: 10,
+            device_type: 0,
+            firmware_version: 276,
             rom_cartridge: 0,
             unit_id: 0,
         };

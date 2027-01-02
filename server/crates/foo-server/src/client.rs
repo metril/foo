@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
 use foo_hold::WinSize;
-use foo_proto::{Decoder, Encoder, Frame, Kind, VERSION as PROTOCOL, pb};
+use foo_proto::{Decoder, Encoder, Frame, Kind, MIN_VERSION, VERSION as PROTOCOL, pb};
 use foo_screen::Snapshot;
 use foo_screen::vt::{MAX_COLUMNS, MAX_ROWS};
 use pb::attached::Mode;
@@ -66,7 +66,6 @@ pub type Key = (u32, u8);
 
 #[derive(Default)]
 struct Out {
-    greeted: bool,
     control: VecDeque<(Option<Key>, Bytes)>,
     control_bytes: usize,
     panes: BTreeMap<u32, Attach>,
@@ -86,6 +85,8 @@ pub struct Client {
     out: RefCell<Out>,
     wake: Notify,
     dead: Notify,
+    /// The protocol version spoken; 0 before Hello.
+    version: Cell<u32>,
     compression: Cell<bool>,
     same_commit: Cell<bool>,
     generations: Cell<u64>,
@@ -261,6 +262,7 @@ impl Client {
             out: RefCell::default(),
             wake: Notify::new(),
             dead: Notify::new(),
+            version: Cell::new(0),
             compression: Cell::new(false),
             same_commit: Cell::new(false),
             generations: Cell::new(0),
@@ -268,7 +270,11 @@ impl Client {
     }
 
     pub fn greeted(&self) -> bool {
-        self.out.borrow().greeted
+        self.version() != 0
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version.get()
     }
 
     fn close(&self) {
@@ -315,6 +321,15 @@ impl Client {
     }
 
     // What panes tell their viewers.
+
+    /// The holder's verdict on this client's `SendSecret`.
+    pub fn secret_answered(&self, id: u32, pane: u32, written: bool) {
+        if written {
+            self.done(id);
+        } else {
+            self.error(id, "secret_ended", &format!("pane {pane}"));
+        }
+    }
 
     pub fn output(&self, pane: u32, seq: u64, data: &Bytes) {
         if let Some(attach) = self.out.borrow_mut().panes.get_mut(&pane) {
@@ -365,7 +380,7 @@ impl Client {
         if let Some(attach) = self.out.borrow_mut().panes.get_mut(&pane.id) {
             attach.generation = generation;
             let request = std::mem::take(&mut attach.request);
-            let attached = Self::attached(pane, request, mode, seq, size);
+            let attached = Self::attached(pane, request, mode, seq, size, None);
             attach.queue.finish(attached, data, seq);
             self.wake.notify_one();
         }
@@ -373,7 +388,14 @@ impl Client {
 
     // Attaching.
 
-    fn attached(pane: &Pane, id: u32, mode: Mode, seq: u64, (cols, rows): (u16, u16)) -> Bytes {
+    fn attached(
+        pane: &Pane,
+        id: u32,
+        mode: Mode,
+        seq: u64,
+        (cols, rows): (u16, u16),
+        end_seq: Option<u64>,
+    ) -> Bytes {
         message(
             id,
             Reply::Attached(pb::Attached {
@@ -382,6 +404,7 @@ impl Client {
                 cols: cols.into(),
                 rows: rows.into(),
                 pane: pane.id,
+                end_seq,
             }),
         )
         .encode_to_vec()
@@ -391,13 +414,17 @@ impl Client {
     /// A queue that replays from `seq`, size changes included.
     fn replay(pane: &Pane, request: u32, seq: u64) -> Queue {
         let mut queue = Queue::new(seq, State::Live);
-        let size = pane.io.borrow().size_at(seq);
+        let (size, end) = {
+            let io = pane.io.borrow();
+            (io.size_at(seq), io.end)
+        };
         queue.items.push_back(Item::Attached(Self::attached(
             pane,
             request,
             Mode::Replay,
             seq,
             size,
+            Some(end),
         )));
         for &(pos, cols, rows) in pane.io.borrow().log.iter().filter(|r| r.0 > seq) {
             queue.resize(pos, resized(pane.id, cols, rows));
@@ -536,7 +563,7 @@ impl Client {
                     Some(from)
                 }
                 None => {
-                    let attached = Self::attached(&pane, request, mode, seq, size);
+                    let attached = Self::attached(&pane, request, mode, seq, size, None);
                     let (end, now) = {
                         let io = pane.io.borrow();
                         (io.end, io.size_at(seq))
@@ -610,6 +637,22 @@ impl Client {
         }
     }
 
+    /// Answer a password prompt. Success is answered by the pane, once the
+    /// holder has said.
+    fn secret(self: &Rc<Self>, id: u32, secret: pb::SendSecret) {
+        let pane = secret.pane;
+        let result = match self.activate(pane) {
+            Some(target) => {
+                target.release();
+                target.secret(&secret.value, self, id)
+            }
+            None => Err("not_attached"),
+        };
+        if let Err(code) = result {
+            self.error(id, code, &format!("pane {pane}"));
+        }
+    }
+
     fn request(self: &Rc<Self>, server: &Rc<Server>, message: pb::ClientMessage) {
         let id = message.id;
         let Some(body) = message.body else {
@@ -663,6 +706,7 @@ impl Client {
                 self.wake.notify_one();
                 self.done(id);
             }
+            Request::SendSecret(secret) => self.secret(id, secret),
             // The Mac applies what it allows; nothing here waits for it.
             Request::PolicyReply(_) => {}
         }
@@ -692,19 +736,22 @@ impl Client {
     }
 
     fn hello(&self, id: u32, hello: pb::Hello) -> bool {
-        let common = (hello.min_version..=hello.max_version).contains(&PROTOCOL);
+        // The highest version both speak, or 0.
+        let highest = hello.max_version.min(PROTOCOL);
+        let common = highest >= hello.min_version.max(MIN_VERSION);
+        let version = if common { highest } else { 0 };
         self.compression.set(hello.compression);
         self.same_commit
             .set(hello.ghostty_commit == crate::GHOSTTY_COMMIT);
         self.reply(
             id,
             Reply::HelloReply(pb::HelloReply {
-                version: if common { PROTOCOL } else { 0 },
+                version,
                 server_version: crate::VERSION.into(),
                 ghostty_commit: crate::GHOSTTY_COMMIT.into(),
             }),
         );
-        self.out.borrow_mut().greeted = common;
+        self.version.set(version);
         common
     }
 

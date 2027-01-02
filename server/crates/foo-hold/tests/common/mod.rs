@@ -145,6 +145,11 @@ pub struct Seen {
     /// Bytes checked and then dropped because a gap followed them.
     pub before_gaps: u64,
     pub status: Option<(Status, u64)>,
+    /// Every `Secret` and `SecretResult`, in order.
+    pub secrets: Vec<bool>,
+    pub results: Vec<bool>,
+    /// Input reported by `Taken`.
+    pub taken: u64,
 }
 
 impl Seen {
@@ -172,7 +177,13 @@ pub fn read_until(client: &mut Client, from: u64, done: impl Fn(&Seen) -> bool) 
         start: from,
         ..Seen::default()
     };
-    while !done(&seen) {
+    follow(client, &mut seen, done);
+    seen
+}
+
+/// Collects further events into `seen` until `done`, without a new `Read`.
+pub fn follow(client: &mut Client, seen: &mut Seen, done: impl Fn(&Seen) -> bool) {
+    while !done(seen) {
         match client.next_event().expect("event") {
             Event::Data { seq, bytes } => {
                 assert_eq!(seq, seen.end(), "data is not contiguous");
@@ -187,13 +198,15 @@ pub fn read_until(client: &mut Client, from: u64, done: impl Fn(&Seen) -> bool) 
                 seen.start = first_seq;
                 seen.data.clear();
             }
-            Event::Pong | Event::Taken { .. } => {}
+            Event::Pong => {}
+            Event::Taken { bytes } => seen.taken += u64::from(bytes),
+            Event::Secret { asking } => seen.secrets.push(asking),
+            Event::SecretResult { written } => seen.results.push(written),
             Event::Exited { status, end_seq } => {
                 seen.status = Some((status, end_seq));
             }
         }
     }
-    seen
 }
 
 pub fn read_to_exit(client: &mut Client, from: u64) -> Seen {

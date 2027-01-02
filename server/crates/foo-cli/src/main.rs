@@ -4,6 +4,7 @@ mod commands;
 mod conn;
 mod daemon;
 mod install;
+mod web;
 
 use std::process::ExitCode;
 

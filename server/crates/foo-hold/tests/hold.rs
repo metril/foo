@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -414,11 +414,15 @@ struct Raw(UnixStream, Vec<u8>);
 
 impl Raw {
     fn open(h: &foo_hold::HoldHandle) -> Raw {
+        Raw::speaking(h, proto::MIN_VERSION, proto::VERSION)
+    }
+
+    fn speaking(h: &foo_hold::HoldHandle, min: u16, max: u16) -> Raw {
         let s = UnixStream::connect(&h.socket).unwrap();
         s.set_read_timeout(Some(DEADLINE)).unwrap();
         s.set_write_timeout(Some(DEADLINE)).unwrap();
         let mut hello = Vec::new();
-        proto::encode_hello(&mut hello, proto::VERSION, proto::VERSION);
+        proto::encode_hello(&mut hello, min, max);
         let mut raw = Raw(s, Vec::new());
         raw.send(&hello);
         raw
@@ -428,20 +432,30 @@ impl Raw {
         self.0.write_all(bytes).expect("send");
     }
 
+    /// The next message's body, or `None` once the holder has closed.
+    fn message(&mut self) -> Option<Vec<u8>> {
+        loop {
+            if let Some((body, used)) = proto::split(&self.1).unwrap() {
+                let body = body.to_vec();
+                self.1.drain(..used);
+                return Some(body);
+            }
+            let mut buf = [0; 4096];
+            let n = self.0.read(&mut buf).expect("no message");
+            if n == 0 {
+                return None;
+            }
+            self.1.extend_from_slice(&buf[..n]);
+        }
+    }
+
     /// Reads until a Pong.
     fn pong(&mut self) {
         loop {
-            while let Some((body, used)) = proto::split(&self.1).unwrap() {
-                let pong = matches!(proto::decode_reply(body), Some(proto::Reply::Pong));
-                self.1.drain(..used);
-                if pong {
-                    return;
-                }
+            let body = self.message().expect("closed");
+            if proto::decode_reply(&body) == Some(proto::Reply::Pong) {
+                return;
             }
-            let mut buf = [0; 4096];
-            let n = self.0.read(&mut buf).expect("no Pong");
-            assert!(n > 0, "closed");
-            self.1.extend_from_slice(&buf[..n]);
         }
     }
 }
@@ -788,4 +802,370 @@ fn falls_back_when_no_user_manager_answers() {
         server.wait().unwrap();
     }
     let _ = Scope::Auto;
+}
+
+/// A pane that runs `script` once the returned client is reading it.
+fn gated(fx: &Fixture, script: &str) -> (Client, Seen) {
+    let go = fx.path("go");
+    let h = fx.sh(
+        "p1",
+        &format!(
+            "while [ ! -e {} ]; do sleep 0.01; done; {script}",
+            go.display()
+        ),
+    );
+    let mut c = connect(&h);
+    c.read_from(0).unwrap();
+    sync(&mut c);
+    fs::write(go, "").unwrap();
+    (c, Seen::default())
+}
+
+const GETPASS: &str = "python3 -c 'import getpass; print(\"got[%s]\" % getpass.getpass())'; \
+                       exec sleep 30";
+
+#[test]
+fn a_prompt_is_reported_once_and_its_end_once() {
+    let fx = Fixture::new();
+    let (mut c, mut seen) = gated(&fx, GETPASS);
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    c.write(b"x\n").unwrap();
+    follow(&mut c, &mut seen, |s| {
+        s.secrets.len() > 1 && text(s).contains("got[x]")
+    });
+    assert_eq!(seen.secrets, [true, false]);
+}
+
+#[test]
+fn sudo_rs_style_prompts_count() {
+    let fx = Fixture::new();
+    let (mut c, mut seen) = gated(&fx, "stty -icanon -echo echonl; echo pw; exec sleep 30");
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    assert_eq!(seen.secrets, [true]);
+}
+
+#[test]
+fn shells_and_full_screen_programs_are_not_prompts() {
+    let fx = Fixture::new();
+    // The sleeps are the quiet in which the holder looks. A slow machine can
+    // only hide a failure, not cause one.
+    let (mut c, mut seen) = gated(
+        &fx,
+        "stty -icanon -echo; echo editor; sleep 0.3; stty icanon echo; exec cat",
+    );
+    follow(&mut c, &mut seen, |s| text(s).contains("editor"));
+    std::thread::sleep(Duration::from_millis(500));
+    c.write(b"typed\n").unwrap();
+    follow(&mut c, &mut seen, |s| text(s).matches("typed").count() == 2);
+    std::thread::sleep(Duration::from_millis(200));
+    c.write(b"more\n").unwrap();
+    follow(&mut c, &mut seen, |s| text(s).matches("more").count() == 2);
+    assert_eq!(seen.secrets, [] as [bool; 0]);
+}
+
+#[test]
+fn nothing_is_looked_at_while_output_flows() {
+    let fx = Fixture::new();
+    // One process makes both changes of mode and the output between them, so
+    // nothing has to be started while the terminal is quiet and not echoing.
+    let (mut c, mut seen) = gated(
+        &fx,
+        "exec python3 -c 'import termios, sys, time
+old = termios.tcgetattr(0)
+new = old[:]
+new[3] &= ~termios.ECHO
+out = (\"y\\n\" * 2500000).encode()
+termios.tcsetattr(0, termios.TCSANOW, new)
+sys.stdout.buffer.write(out)
+sys.stdout.flush()
+termios.tcsetattr(0, termios.TCSANOW, old)
+time.sleep(0.3)
+print(\"fin\", flush=True)
+time.sleep(30)'",
+    );
+    follow(&mut c, &mut seen, |s| s.data.ends_with(b"fin\r\n"));
+    assert_eq!(seen.secrets, [] as [bool; 0]);
+}
+
+#[test]
+fn nothing_is_looked_at_while_output_waits_for_the_server() {
+    let fx = Fixture::new();
+    let len = 16 * MIB;
+    let restored = fx.path("restored");
+    let (mut c, _) = gated(
+        &fx,
+        &format!(
+            "exec python3 -c 'import termios, sys, time
+old = termios.tcgetattr(0)
+new = old[:]
+new[1] &= ~termios.OPOST
+new[3] &= ~termios.ECHO
+termios.tcsetattr(0, termios.TCSANOW, new)
+sys.stdout.buffer.write(bytes({len}))
+sys.stdout.flush()
+termios.tcsetattr(0, termios.TCSANOW, old)
+open(\"{}\", \"w\")
+time.sleep(30)'",
+            restored.display()
+        ),
+    );
+    // Not reading: the ring fills and the program is held up mid-output, for
+    // far longer than the quiet a look waits for.
+    wait_file(&restored);
+    let (mut end, mut gaps) = (0, 0);
+    while end < len {
+        match c.next_event().unwrap() {
+            Event::Data { seq, bytes } => end = seq + bytes.len() as u64,
+            Event::Gone { .. } => gaps += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(gaps > 0, "the program was never held up");
+}
+
+#[test]
+fn a_secret_is_written_while_asked() {
+    let fx = Fixture::new();
+    let (mut c, mut seen) = gated(&fx, GETPASS);
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    let secret = r#"p@ss w'rd "$HOME" \n"#;
+    c.write_secret(secret.as_bytes()).unwrap();
+    let want = format!("got[{secret}]");
+    follow(&mut c, &mut seen, |s| {
+        s.secrets.len() > 1 && text(s).contains(&want)
+    });
+    assert_eq!(seen.results, [true]);
+    assert_eq!(seen.secrets, [true, false]);
+    assert_eq!(seen.taken, 0, "a secret is not counted");
+    assert_eq!(c.writable(), proto::INPUT_WINDOW);
+}
+
+#[test]
+fn a_secret_after_the_prompt_ended_is_not_written() {
+    let fx = Fixture::new();
+    let (ended, done) = (fx.path("ended"), fx.path("done"));
+    // The prompt ends without a byte of output, so only a new look can tell.
+    let (mut c, mut seen) = gated(
+        &fx,
+        &format!(
+            "stty -echo; echo ask; while [ ! -e {} ]; do sleep 0.01; done; stty echo; \
+             : > {}; exec cat",
+            ended.display(),
+            done.display()
+        ),
+    );
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    fs::write(ended, "").unwrap();
+    wait_file(&done);
+    c.write_secret(b"hunter2").unwrap();
+    follow(&mut c, &mut seen, |s| !s.results.is_empty());
+    assert_eq!(seen.results, [false]);
+    assert_eq!(seen.secrets, [true, false]);
+    c.write(b"after\n").unwrap();
+    follow(&mut c, &mut seen, |s| text(s).matches("after").count() == 2);
+    assert!(!text(&seen).contains("hunter2"), "{}", text(&seen));
+}
+
+#[test]
+fn a_secret_behind_queued_input_is_not_written() {
+    let fx = Fixture::new();
+    let (mut c, mut seen) = gated(&fx, "stty -icanon -echo echonl; echo pw; exec sleep 30");
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    // More than the terminal holds, for a program that does not read.
+    c.write(&vec![b'x'; proto::INPUT_WINDOW]).unwrap();
+    c.write_secret(b"hunter2").unwrap();
+    follow(&mut c, &mut seen, |s| !s.results.is_empty());
+    assert_eq!(seen.results, [false]);
+    assert_eq!(seen.secrets, [true]);
+}
+
+/// Types a line and waits for `cat` to repeat it, then looks for `secret`.
+fn cat_never_saw(c: &mut Client, seen: &mut Seen, secret: &str) {
+    c.write(b"mark\n").unwrap();
+    follow(c, seen, |s| text(s).matches("mark").count() == 2);
+    assert!(!text(seen).contains(secret), "{}", text(seen));
+}
+
+#[test]
+fn one_prompt_takes_one_secret() {
+    let sudo_rs = "stty -icanon -echo echonl; echo pw; read -r x; echo \"got[$x]\"; \
+                   stty icanon echo -echonl; exec cat";
+    let getpass = GETPASS.replace("sleep 30", "cat");
+    for script in [getpass.as_str(), sudo_rs] {
+        let fx = Fixture::new();
+        let (mut c, mut seen) = gated(&fx, script);
+        follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+        c.write_secret(b"first").unwrap();
+        c.write_secret(b"second").unwrap();
+        follow(&mut c, &mut seen, |s| {
+            s.results.len() == 2 && s.secrets.len() > 1 && text(s).contains("got[first]")
+        });
+        assert_eq!(seen.results, [true, false], "{script}");
+        cat_never_saw(&mut c, &mut seen, "second");
+    }
+}
+
+#[test]
+fn an_unread_secret_is_not_followed_by_another() {
+    for modes in ["-echo", "-icanon -echo echonl"] {
+        let fx = Fixture::new();
+        let go = fx.path("go-read");
+        let (mut c, mut seen) = gated(
+            &fx,
+            &format!(
+                "stty {modes}; echo ask; while [ ! -e {} ]; do sleep 0.01; done; read -r x; \
+                 echo \"got[$x]\"; stty icanon echo -echonl; exec cat",
+                go.display()
+            ),
+        );
+        follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+        c.write_secret(b"first").unwrap();
+        follow(&mut c, &mut seen, |s| !s.results.is_empty());
+        // Long past the look that follows a write. A slow machine can only
+        // hide a failure, not cause one.
+        std::thread::sleep(Duration::from_millis(300));
+        c.write_secret(b"second").unwrap();
+        follow(&mut c, &mut seen, |s| s.results.len() == 2);
+        assert_eq!(seen.results, [true, false], "{modes}");
+        fs::write(go, "").unwrap();
+        follow(&mut c, &mut seen, |s| {
+            s.secrets.len() > 1 && text(s).contains("got[first]")
+        });
+        cat_never_saw(&mut c, &mut seen, "second");
+    }
+}
+
+#[test]
+fn the_next_prompt_takes_the_next_secret() {
+    let fx = Fixture::new();
+    let (mut c, mut seen) = gated(
+        &fx,
+        "python3 -c 'import getpass\nfor i in 1, 2: print(\"got[%s]\" % getpass.getpass())'; \
+         exec sleep 30",
+    );
+    follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+    c.write_secret(b"one").unwrap();
+    follow(&mut c, &mut seen, |s| {
+        text(s).contains("got[one]") && text(s).matches("Password:").count() == 2
+    });
+    // Nothing says when the holder has looked again. Refusals write nothing,
+    // so ask until it takes it.
+    wait_for("the second secret to be taken", || {
+        let had = seen.results.len();
+        c.write_secret(b"two").unwrap();
+        follow(&mut c, &mut seen, |s| s.results.len() > had);
+        seen.results[had].then_some(())
+    });
+    follow(&mut c, &mut seen, |s| text(s).contains("got[two]"));
+}
+
+#[test]
+fn a_partly_typed_line_does_not_join_the_secret() {
+    // With no kill character there is no way to discard it.
+    for (stty, got) in [
+        ("", "s3cret"),
+        ("stty kill ^T; ", "s3cret"),
+        ("stty kill undef; ", "abcs3cret"),
+    ] {
+        let fx = Fixture::new();
+        let (mut c, mut seen) = gated(&fx, &format!("{stty}{GETPASS}"));
+        follow(&mut c, &mut seen, |s| !s.secrets.is_empty());
+        c.write(b"abc").unwrap();
+        follow(&mut c, &mut seen, |s| s.taken == 3);
+        c.write_secret(b"s3cret").unwrap();
+        follow(&mut c, &mut seen, |s| {
+            s.secrets.len() > 1 && text(s).ends_with("]\r\n")
+        });
+        assert_eq!(seen.results, [true], "{stty}");
+        // Nothing is echoed or printed for the discarded line.
+        assert_eq!(
+            text(&seen),
+            format!("Password: \r\ngot[{got}]\r\n"),
+            "{stty}"
+        );
+    }
+}
+
+#[test]
+fn a_version_1_server_never_hears_of_secrets() {
+    let fx = Fixture::new();
+    let h = fx.sh(
+        "p1",
+        "stty -echo; echo ask; sleep 0.3; echo end; exec sleep 30",
+    );
+    let mut raw = Raw::speaking(&h, 1, 1);
+    let hello = raw.message().unwrap();
+    assert!(matches!(
+        proto::decode_reply(&hello),
+        Some(proto::Reply::Hello(proto::Hello { version: 1, .. }))
+    ));
+    let mut read = Vec::new();
+    proto::encode_read(&mut read, 0);
+    raw.send(&read);
+    let mut out = Vec::new();
+    while !out.ends_with(b"end\r\n") {
+        let body = raw.message().unwrap();
+        match proto::decode_reply(&body) {
+            Some(proto::Reply::Data { bytes, .. }) => out.extend_from_slice(bytes),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Still asking, and a new Read does not mention it either.
+    proto::encode_ping(&mut read);
+    raw.send(&read);
+    loop {
+        let body = raw.message().unwrap();
+        match proto::decode_reply(&body) {
+            Some(proto::Reply::Data { .. }) => {}
+            Some(proto::Reply::Pong) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    let mut secret = Vec::new();
+    proto::encode_write_secret(&mut secret, b"hunter2");
+    raw.send(&secret);
+    while let Some(body) = raw.message() {
+        assert!(matches!(
+            proto::decode_reply(&body),
+            Some(proto::Reply::Data { .. })
+        ));
+    }
+}
+
+#[test]
+fn a_prompt_is_repeated_to_a_new_server() {
+    let fx = Fixture::new();
+    let h = fx.sh("p1", "stty -echo; echo ask; exec sleep 30");
+    let mut first = connect(&h);
+    read_until(&mut first, 0, |s| !s.secrets.is_empty());
+    let mut second = connect(&h);
+    let seen = read_until(&mut second, 0, |s| !s.secrets.is_empty());
+    assert_eq!(seen.secrets, [true]);
+}
+
+#[test]
+fn a_version_1_holder_is_not_sent_a_secret() {
+    let fx = Fixture::new();
+    let socket = fx.path("v1.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let holder = std::thread::spawn(move || {
+        let mut s = listener.accept().unwrap().0;
+        // Hello: version 1, pid 1, no output.
+        let mut hello = 23u32.to_le_bytes().to_vec();
+        hello.extend_from_slice(&[0x81, 1, 0, 1, 0, 0, 0]);
+        hello.extend_from_slice(&[0; 16]);
+        s.write_all(&hello).unwrap();
+        let mut sent = Vec::new();
+        s.read_to_end(&mut sent).unwrap();
+        sent
+    });
+    let mut c = Client::connect(&socket).unwrap();
+    assert_eq!(c.hello().version, 1);
+    let e = c.write_secret(b"hunter2").unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+    assert!(!e.to_string().contains("hunter2"));
+    drop(c);
+    let sent = holder.join().unwrap();
+    // Only the Hello arrived.
+    assert_eq!(proto::split(&sent).unwrap().unwrap().1, sent.len());
 }

@@ -1,9 +1,8 @@
 //! Starting, stopping and describing the server.
 
-use std::ffi::CStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -19,10 +18,10 @@ use crate::conn::{self, Conn};
 
 const DEADLINE: Duration = Duration::from_secs(15);
 
-/// `foo server run`: the server itself. With `report`, it says `ready` or why
-/// not on standard output, then lets go of it.
-pub fn run(report: bool) -> ExitCode {
-    let tell = move |result: Result<(), String>| {
+/// What a detached process says once it is ready, or not. With `report`, on
+/// standard output, which it then lets go of.
+pub fn teller(report: bool) -> impl FnOnce(Result<(), String>) {
+    move |result| {
         let mut out = io::stdout();
         let line = match result {
             Ok(()) => "ready\n".to_owned(),
@@ -36,7 +35,12 @@ pub fn run(report: bool) -> ExitCode {
         } else if line != "ready\n" {
             eprint!("{line}");
         }
-    };
+    }
+}
+
+/// `foo server run`: the server itself.
+pub fn run(report: bool) -> ExitCode {
+    let tell = teller(report);
     match Config::from_env() {
         Ok(config) => foo_server::serve(config, tell),
         Err(e) => {
@@ -87,29 +91,47 @@ pub fn start(scrollback: Option<usize>) -> io::Result<Started> {
             already: true,
         });
     }
-    let log_path = state.join("server.log");
-    let log = File::options()
+    let lines = scrollback.map(|lines| lines.to_string());
+    let mut envs = vec![
+        ("FOO_RUNTIME_DIR", runtime.as_path()),
+        ("FOO_STATE_DIR", state.as_path()),
+    ];
+    if let Some(lines) = &lines {
+        envs.push(("FOO_SCROLLBACK_LINES", Path::new(lines)));
+    }
+    let words = ["server", "run", "--report"];
+    let pid = detach(&words, &state.join("server.log"), &envs)?;
+    Ok(Started {
+        pid,
+        already: false,
+    })
+}
+
+/// This binary, to run again.
+pub fn exe() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from("/proc/self/exe"))
+}
+
+/// Runs `foo words...` outliving this process and its terminal, with standard
+/// error in `log`, and waits for it to say that it is ready, or why not.
+pub fn detach(words: &[&str], log: &Path, envs: &[(&str, &Path)]) -> io::Result<i32> {
+    let errors = File::options()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&log_path)?;
-    let exe = std::env::current_exe()
-        .ok()
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("/proc/self/exe"));
-    let mut command = Command::new(exe);
+        .open(log)?;
+    let mut command = Command::new(exe());
     command
-        .args(["server", "run", "--report"])
-        .env("FOO_RUNTIME_DIR", &runtime)
-        .env("FOO_STATE_DIR", &state)
+        .args(words)
+        .envs(envs.iter().copied())
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::from(log));
-    if let Some(lines) = scrollback {
-        command.env("FOO_SCROLLBACK_LINES", lines.to_string());
-    }
+        .stderr(Stdio::from(errors));
     // SAFETY: only async-signal-safe calls run between fork and exec.
     unsafe {
         command.pre_exec(|| {
@@ -134,21 +156,18 @@ pub fn start(scrollback: Option<usize>) -> io::Result<Started> {
     }
     let report = String::from_utf8_lossy(&report);
     if report.trim_end() == "ready" {
-        return Ok(Started {
-            pid: child.id() as i32,
-            already: false,
-        });
+        return Ok(child.id() as i32);
     }
     let _ = child.kill();
     let _ = child.wait();
     let why = match report.trim_end().strip_prefix("error: ") {
         Some(why) => why.to_owned(),
         None => {
-            let log = fs::read_to_string(&log_path).unwrap_or_default();
+            let said = fs::read_to_string(log).unwrap_or_default();
             format!(
-                "no answer from the server; see {}: {}",
-                log_path.display(),
-                log.lines().last().unwrap_or_default()
+                "no answer from it; see {}: {}",
+                log.display(),
+                said.lines().last().unwrap_or_default()
             )
         }
     };
@@ -183,31 +202,28 @@ pub fn stop() -> io::Result<Option<Option<usize>>> {
         .and_then(|mut c| c.list())
         .ok()
         .map(|p| p.len());
-    let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("no server pid"))?;
-    let handle = pidfd_open(pid, PidfdFlags::empty())?;
+    let handle = watch(pid)?;
     pidfd_send_signal(&handle, Signal::TERM)?;
-    if !readable(&handle, Instant::now() + DEADLINE) {
+    if !exited(&handle) {
         return Err(io::Error::other("the server did not stop"));
     }
     Ok(Some(panes))
 }
 
-pub fn user_name() -> Option<String> {
-    let mut buf = vec![0; 16 * 1024];
-    // SAFETY: all pointers are valid for the lengths given, and `pw_name`
-    // points into `buf`, which outlives its use.
-    unsafe {
-        let mut entry: libc::passwd = std::mem::zeroed();
-        let mut found = std::ptr::null_mut();
-        let uid = libc::getuid();
-        let failed = libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found);
-        (failed == 0 && !found.is_null())
-            .then(|| CStr::from_ptr(entry.pw_name).to_string_lossy().into_owned())
-    }
+/// A handle on the process `pid`.
+pub fn watch(pid: i32) -> io::Result<OwnedFd> {
+    let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("no such process"))?;
+    Ok(pidfd_open(pid, PidfdFlags::empty())?)
+}
+
+/// Waits for the process to end, if not for ever.
+pub fn exited(process: &OwnedFd) -> bool {
+    readable(process, Instant::now() + DEADLINE)
 }
 
 pub fn has_linger() -> bool {
-    user_name().is_some_and(|n| Path::new("/var/lib/systemd/linger").join(n).exists())
+    foo_hold::user_name(rustix::process::getuid().as_raw())
+        .is_some_and(|n| Path::new("/var/lib/systemd/linger").join(n).exists())
 }
 
 /// Whether logind kills a user's processes at logout, from its configuration

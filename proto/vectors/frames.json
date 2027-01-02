@@ -278,6 +278,81 @@
           "kind": "control",
           "message": {
             "json": {
+              "id": 6,
+              "sendSecret": {
+                "pane": 3,
+                "value": "bm90IGEgcmVhbCBwYXNzd29yZA=="
+              }
+            },
+            "type": "foo.v1.ClientMessage"
+          },
+          "payload": "08066217080312136e6f742061207265616c2070617373776f7264"
+        }
+      ],
+      "hex": "1d010008066217080312136e6f742061207265616c2070617373776f7264",
+      "name": "control send secret"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "event": {
+                "asksSecret": true,
+                "pane": 3
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "320408034001"
+        }
+      ],
+      "hex": "080100320408034001",
+      "name": "control event asks secret"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
+              "id": 7,
+              "listReply": {
+                "panes": [
+                  {
+                    "asksSecret": true,
+                    "canCheckSecret": true,
+                    "cols": 80,
+                    "name": "build",
+                    "pane": 3,
+                    "rows": 24,
+                    "session": 3,
+                    "tab": 3
+                  }
+                ]
+              }
+            },
+            "type": "foo.v1.ServerMessage"
+          },
+          "payload": "08071a170a1508031003180322056275696c643850401848015001"
+        }
+      ],
+      "hex": "1d010008071a170a1508031003180322056275696c643850401848015001",
+      "name": "control list reply"
+    },
+    {
+      "canonical": true,
+      "frames": [
+        {
+          "channel": 0,
+          "kind": "control",
+          "message": {
+            "json": {
               "done": {},
               "id": 5
             },

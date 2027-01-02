@@ -12,5 +12,8 @@
   "reattach_bytes_down": 85000,
   "added_latency_p95_ms": 5,
   "memory_private_kib": 4096,
-  "memory_private_after_logs_kib": 6144
+  "memory_private_after_logs_kib": 6144,
+  "web_page_bytes": 400000,
+  "web_key_ms": 27,
+  "web_flood_ms": 1500
 }

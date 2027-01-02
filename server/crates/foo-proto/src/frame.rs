@@ -2,7 +2,10 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use zstd::stream::raw::{DParameter, Operation};
 use zstd::zstd_safe::{self, InBuffer, OutBuffer};
 
-pub const VERSION: u32 = 1;
+/// The oldest version this build speaks.
+pub const MIN_VERSION: u32 = 1;
+/// The newest version of the protocol this build speaks.
+pub const VERSION: u32 = 2;
 /// Largest value of a frame's length field.
 pub const MAX_FRAME_LEN: usize = 1 << 20;
 /// Largest payload after decompression.
