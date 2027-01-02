@@ -38,9 +38,13 @@ async function clipboard(page: Page): Promise<string> {
   return text;
 }
 
-/** The text from copy mode's cursor to the end of its row. */
+/**
+ * The text from copy mode's cursor to the end of its row. The cursor is moved at
+ * once and xterm.js draws its rows with the next frame, so that is waited for.
+ */
 const here = (page: Page) =>
-  page.evaluate(() => {
+  page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
     const cursor = document.querySelector<HTMLElement>(".pane.focused .copy-cursor")!;
     const row = Math.round(parseFloat(cursor.style.top) / parseFloat(cursor.style.height));
     const text = document.querySelectorAll(".pane.focused .xterm-rows > div")[row]!.textContent!.replaceAll("\u00a0", " ");
@@ -230,8 +234,9 @@ test("what is read stays as output arrives, and across panes, splits, zoom and t
   await term.shows(/^OPEN$/m);
   await tmux(page, "PageUp");
   await expect(indicator(page)).toHaveText(/^copy [1-9]\d*\/\d+$/);
-  const rows = await term.rows();
+  // First, as it waits for the rows to be drawn.
   const line = await here(page);
+  const rows = await term.rows();
   const place = await indicator(page).textContent();
   host.write("go", "");
   await expect(indicator(page)).not.toHaveText(place!);
@@ -302,8 +307,10 @@ test("on the program's own screen it reads what is there, and the cursor keeps i
 test("a click or the wheel moves there, and a program that follows the mouse hears nothing", async ({ page, host, faults }) => {
   for (const mouse of ["", "printf '\\e[?1003h\\e[?1006h'; "]) {
     const term = mouse ? new Term(page) : await shell(host, page, faults);
-    await term.enter(`clear; seq 100; ${mouse}echo OPEN; cat > typed`);
-    await term.shows(/^OPEN$/m);
+    // The first round's word is still on the screen: the second has its own.
+    const open = mouse ? "OPEN2" : "OPEN";
+    await term.enter(`clear; seq 100; ${mouse}echo ${open}; cat > typed`);
+    await term.shows(new RegExp(`^${open}$`, "m"));
     await tmux(page, "[");
     const screen = (await page.locator(".slot:not([hidden]) .xterm-screen").boundingBox())!;
     const rows = await term.rows();
@@ -316,7 +323,7 @@ test("a click or the wheel moves there, and a program that follows the mouse hea
     await expect(page.locator(".slot:not([hidden]) .copy-cursor")).toBeVisible();
     await press(page, "q");
     await expect(indicator(page)).toHaveCount(0);
-    await term.shows(/^OPEN$/m);
+    await term.shows(new RegExp(`^${open}$`, "m"));
     expect(await got(host, page)).toBe("done\n");
     await press(page, "Control+d");
     await term.enter("printf '\\e[?1003l'; rm typed");
