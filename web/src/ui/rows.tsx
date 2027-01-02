@@ -17,6 +17,9 @@ import { Rename } from "./Rename.tsx";
 const SLACK = 5;
 /** Within this a second press is taken for a double-click. */
 const DOUBLE_MS = 500;
+/** This near the list's top or bottom, a drag scrolls it, this far a frame. */
+const EDGE = 24;
+const STEP = 8;
 
 export interface View {
   state: State;
@@ -87,14 +90,21 @@ export interface RowProps {
   back?(key: string): void;
 }
 
+const indent = (level: number) => ({ paddingLeft: `${12 + 18 * (level - 2)}px` });
+
 export function Row({ workspace, of, kind, id, view, level, stop, bar, current, expanded, line, drop, renaming, same, back }: RowProps) {
   const now = view.value;
+  /** How wide a bar's entry was as a row, which its name field is then too. */
+  const wide = useRef<number>(undefined);
+  if (!renaming) wide.current = undefined;
+  else if (bar) wide.current ??= document.querySelector(`.bar [data-key="${of}"]`)?.getBoundingClientRect().width;
   if (!now) return null;
   const { arrangement } = workspace;
   if (renaming) {
     const origin = ui.renaming.peek();
     return (
-      <div class="row naming" data-key={of} role="none">
+      <div class={`row naming ${now.state}`} data-key={of} data-level={level} role="none" style={bar ? { width: `${wide.current}px` } : indent(level)}>
+        <Icon name={now.icon} />
         <Rename
           label={kind === "tab" ? "Tab name" : "Session name"}
           value={now.name}
@@ -121,11 +131,12 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
       data-session={kind === "session" ? id : undefined}
       aria-level={level}
       aria-current={current ? "true" : undefined}
+      aria-selected={current ? "true" : undefined}
       aria-expanded={expanded}
       aria-label={dir || (bar && words) ? [now.name, dir, words].filter(Boolean).join(", ") : undefined}
       tabIndex={stop ? 0 : -1}
       title={tip}
-      style={bar ? undefined : { paddingLeft: `${12 + 18 * (level - 2)}px` }}
+      style={bar ? undefined : indent(level)}
     >
       <Icon name={now.icon} />
       <span class="name" dir="auto">{now.name}</span>
@@ -301,6 +312,11 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
   const keydown = (event: KeyboardEvent) => {
     context.onKeyDown(event);
     const row = itemOf(event.target);
+    // A menu and a name answer it themselves, and a drag is keys.ts's.
+    if (event.key === "Escape" && !event.defaultPrevented && !(event.target as Element).matches("input")) {
+      event.preventDefault();
+      return arrangement.focus(arrangement.focused.peek());
+    }
     if (event.defaultPrevented || !row || (event.target as Element).matches("input") || event.ctrlKey || event.metaKey) return;
     const key = row.dataset.key!;
     const all = rows();
@@ -369,6 +385,29 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       const after = bar ? x > box.left + box.width / 2 : y > box.top + box.height / 2;
       return { key: other.dataset.key!, after };
     };
+    // A long list scrolls while the pointer is at its top or bottom, by the
+    // frame, and only during a drag.
+    const list = bar ? null : nav.current!.querySelector<HTMLElement>(".rows");
+    const last = { x: 0, y: 0 };
+    let frame = 0;
+    const scroll = () => {
+      frame = 0;
+      if (!ui.drag.peek()) return;
+      const box = list!.getBoundingClientRect();
+      // Under the host, which stays at the top.
+      const top = box.top + (list!.querySelector<HTMLElement>(".host")?.offsetHeight ?? 0);
+      const by = last.y < top + EDGE ? -STEP : last.y > box.bottom - EDGE ? STEP : 0;
+      const was = list!.scrollTop;
+      list!.scrollTop += by;
+      if (!by || list!.scrollTop === was) return;
+      aim();
+      frame = requestAnimationFrame(scroll);
+    };
+    const aim = () => {
+      const line = under(last.x, last.y);
+      const was = ui.drag.peek()?.line;
+      if (!ui.drag.peek() || was?.key !== line?.key || was?.after !== line?.after) ui.drag.value = { line };
+    };
     const move = (moved: PointerEvent) => {
       if (!moved.buttons) return stop();
       if (!dragged.current) {
@@ -377,9 +416,10 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
         // So that a release outside the window is heard.
         row!.setPointerCapture?.(event.pointerId);
       } else if (!ui.drag.peek()) return stop(); // Cancelled by Escape.
-      const line = under(moved.clientX, moved.clientY);
-      const was = ui.drag.peek()?.line;
-      if (!ui.drag.peek() || was?.key !== line?.key || was?.after !== line?.after) ui.drag.value = { line };
+      last.x = moved.clientX;
+      last.y = moved.clientY;
+      aim();
+      if (list) frame ||= requestAnimationFrame(scroll);
     };
     const up = (released: PointerEvent) => {
       const line = ui.drag.peek() && under(released.clientX, released.clientY);
@@ -387,6 +427,7 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       if (line) reorder(key, line.key, line.after);
     };
     const stop = () => {
+      cancelAnimationFrame(frame);
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", up);
       removeEventListener("pointercancel", stop);
@@ -424,7 +465,11 @@ export function useTree(workspace: Workspace, link: Link, { bar, over }: { bar: 
       rename(key, false);
     },
     onFocusIn: (event: FocusEvent) => {
-      if (!pointing.current) setAt(itemOf(event.target)?.dataset.key);
+      if (pointing.current) return;
+      const row = itemOf(event.target);
+      setAt(row?.dataset.key);
+      // Firefox leaves a row it gave the keyboard half in sight.
+      row?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     },
     onFocusOut: () =>
       // Once the keyboard is where it is going, or back after a row moved.

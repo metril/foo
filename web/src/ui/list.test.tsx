@@ -44,12 +44,21 @@ function page(sessions: Sessions, { names = {}, version = 3 }: { names?: Record<
   stops.push(workspace.follow(link));
   const list = { panes: sessions.flat(2).map((id) => info(id)), sessions: sessionsOf(sessions, names), nowMs: 0n };
   act(() => workspace.events.list!(create(ListReplySchema, list)));
-  const terminals = { createView: () => new FakeView(), loadFont: () => Promise.resolve() };
+  /** Each terminal's view, and how it says that its size may have changed. */
+  const views: { view: FakeView; resize(): void }[] = [];
+  const terminals = {
+    createView: (_: HTMLElement, on: { resize(): void }) => {
+      const view = new FakeView();
+      views.push({ view, resize: on.resize });
+      return view;
+    },
+    loadFont: () => Promise.resolve(),
+  };
   act(() => render(<App link={link as unknown as Link} workspace={workspace} terminals={terminals} />, document.body));
   const event = (pane: number, kind: object) => act(() => server.say({ case: "event", value: { pane, kind: kind as never } }));
   const rang = (pane: number) =>
     event(pane, { case: "status", value: { program: "bash", attention: { atMs: 1n } } });
-  return { workspace, server, link, event, rang };
+  return { workspace, server, link, event, rang, views };
 }
 
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -500,4 +509,134 @@ it("does the same for panes of one session, and for the entries of a bar", () =>
   page([[[1]], [[2]], [[3]]], { names: { 3: "api" } });
   expect(folders()).toEqual([["s1", "api"], ["s2", "api"]]);
   expect(row("s1").getAttribute("aria-label")).toBe("bash, api");
+});
+
+it("brings the row that gets the keyboard wholly into sight", () => {
+  page(nine.slice(0, 3), { names: named });
+  const seen = vi.fn();
+  row("s2").scrollIntoView = seen;
+  focus("s2");
+  expect(seen).toHaveBeenLastCalledWith({ block: "nearest", inline: "nearest" });
+});
+
+it("tells the panes' sizes once for a width dragged, or stepped by keys", async () => {
+  const { server, views } = page([[[1]]]);
+  await settle();
+  act(() => server.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.REPLAY, startSeq: 0n, cols: 80, rows: 24 } }));
+  const frame = () => act(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+  await frame();
+  const told = () => server.all("resize").map((r) => r.cols);
+  const before = told().length;
+  /** The list's width changes what fits. */
+  const fits = async (cols: number) => {
+    views[0]!.view.fits = { ...views[0]!.view.fits, cols };
+    views[0]!.resize();
+    await frame();
+  };
+  const sizer = $(".sizer");
+  sizer.setPointerCapture = () => {};
+  const pointer = (to: EventTarget, type: string, clientX: number, buttons: number) =>
+    act(() => void to.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, buttons, clientX })));
+  pointer(sizer, "pointerdown", 280, 1);
+  pointer(window, "pointermove", 300, 1);
+  await fits(70);
+  pointer(window, "pointermove", 320, 1);
+  await fits(60);
+  expect(told().slice(before)).toEqual([]);
+  pointer(window, "pointerup", 320, 0);
+  await frame();
+  expect(told().slice(before)).toEqual([60]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const key = () => act(() => void sizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
+  const step = async (cols: number) => {
+    key();
+    views[0]!.view.fits = { ...views[0]!.view.fits, cols };
+    views[0]!.resize();
+    await act(() => new Promise((done) => requestAnimationFrame(() => done(undefined))));
+    act(() => void vi.advanceTimersByTime(150));
+  };
+  await step(55);
+  await step(50);
+  expect(told().slice(before)).toEqual([60]);
+  act(() => void vi.advanceTimersByTime(50));
+  vi.useRealTimers();
+  await frame();
+  expect(told().slice(before)).toEqual([60, 50]);
+});
+
+it("adds up a trackpad's small steps on a bar to a line", () => {
+  act(() => setPrefs({ side: "top" }));
+  page(nine, { names: named });
+  act(() => setPrefs({ side: "top" }));
+  const strip = $(".strip");
+  const wheel = (deltaY: number) => act(() => void strip.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true })));
+  const at = () => strip.scrollTop;
+  wheel(8);
+  wheel(8);
+  wheel(8);
+  expect(at()).toBe(0);
+  wheel(8);
+  expect(at()).toBe(30);
+  wheel(100);
+  expect(at()).toBe(60);
+  wheel(-100);
+  expect(at()).toBe(30);
+});
+
+it("writes only what it changes over what another page has kept", () => {
+  page([[[1]]]);
+  localStorage.setItem("foo.list", JSON.stringify({ side: "right", idle: true }));
+  act(() => setPrefs({ width: 300 }));
+  expect(JSON.parse(localStorage.getItem("foo.list")!)).toEqual({ side: "right", idle: true, width: 300 });
+});
+
+it("goes back to the terminal with Escape, once a menu and a name are done", async () => {
+  const { workspace } = page([[[1]], [[2]]]);
+  const toTerminal = vi.spyOn(workspace.arrangement, "focus");
+  focus("s1");
+  press("F10", { shiftKey: true });
+  press("Escape");
+  expect([at(), toTerminal.mock.calls]).toEqual(["s1", []]);
+  press("F2");
+  press("Escape");
+  await settle();
+  expect([at(), toTerminal.mock.calls]).toEqual(["s1", []]);
+  press("Escape");
+  expect(toTerminal.mock.calls).toEqual([[1]]);
+  act(() => $(".sizer").focus());
+  press("Escape");
+  expect(toTerminal.mock.calls).toEqual([[1], [1]]);
+});
+
+it("trims a name, and keeps 256 bytes of it and no part of a character", () => {
+  const { server } = page([[[1]]], { names: { 1: "api" } });
+  const name = (typed: string) => {
+    focus("s1");
+    press("F2");
+    const input = document.activeElement as HTMLInputElement;
+    input.value = typed;
+    act(() => void input.dispatchEvent(new Event("input", { bubbles: true })));
+    const shown = input.value;
+    press("Enter");
+    return shown;
+  };
+  // 86 of three bytes: 85 and the one byte before them fit.
+  expect(name("a" + "語".repeat(86))).toBe("a" + "語".repeat(85));
+  expect(name("🚀".repeat(70))).toBe("🚀".repeat(64));
+  name("  web  ");
+  name(" api ");
+  expect(server.all("rename").map((r) => r.name)).toEqual(["a" + "語".repeat(85), "🚀".repeat(64), "web"]);
+});
+
+it("keeps the row's icon by the name field, and says which entry is the current one", () => {
+  page([[[1]], [[2]]]);
+  expect(items().map((i) => i.getAttribute("aria-selected"))).toEqual([null, "true", null]);
+  focus("s2");
+  press("F2");
+  expect($('[data-key="s2"]').querySelector("svg")).toBeTruthy();
+  act(() => render(null, document.body));
+  act(() => setPrefs({ side: "top" }));
+  page([[[1]]]);
+  act(() => setPrefs({ side: "top" }));
+  expect(row("host").getAttribute("aria-haspopup")).toBe("menu");
 });

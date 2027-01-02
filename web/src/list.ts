@@ -24,13 +24,17 @@ export const peek = signal(false);
 
 export const widthWithin = (width: number) => Math.round(Math.max(WIDTH.min, Math.min(WIDTH.max, width)));
 
-export function loadPrefs(): void {
-  let saved: Partial<Prefs> = {};
+function read(): Partial<Prefs> {
   try {
-    saved = Object(JSON.parse(localStorage.getItem(SAVED) ?? "{}"));
+    return Object(JSON.parse(localStorage.getItem(SAVED) ?? "{}"));
   } catch {
     // Spoilt, or refused: it starts afresh.
+    return {};
   }
+}
+
+export function loadPrefs(): void {
+  const saved = read();
   peek.value = false;
   prefs.value = {
     side: SIDES.find((side) => side === saved.side) ?? START.side,
@@ -46,7 +50,8 @@ export function setPrefs(part: Partial<Prefs>, save = true): void {
   prefs.value = { ...prefs.peek(), ...part };
   if (!save) return;
   try {
-    localStorage.setItem(SAVED, JSON.stringify(prefs.peek()));
+    // Only what changed, so that another page's changes stay.
+    localStorage.setItem(SAVED, JSON.stringify({ ...read(), ...part }));
   } catch {
     // Only remembering it is lost.
   }

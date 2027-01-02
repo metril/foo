@@ -28,6 +28,8 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
   const renaming = ui.renaming.value;
   const drag = ui.drag.value;
   const strip = useRef<HTMLDivElement>(null);
+  /** What a wheel has turned towards the next line. */
+  const turned = useRef(0);
   /** The places of those on another line. */
   const [away, setAway] = useState("");
 
@@ -65,7 +67,7 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
   return (
     <nav ref={nav} class={`sidebar bar ${side}${over ? " over" : ""}${lost || !link.serverUp.value ? " lost" : ""}`} aria-label="Sessions" tabIndex={-1} {...handlers}>
       <div class="group" role="tree" aria-label="Sessions" aria-orientation="horizontal">
-        <div class="host" role="treeitem" data-key="host" aria-level={1} tabIndex={stop === "host" ? 0 : -1} title={!lost && link.error.value ? link.error.value : host?.name}>
+        <div class="host" role="treeitem" data-key="host" aria-level={1} aria-haspopup="menu" tabIndex={stop === "host" ? 0 : -1} title={!lost && link.error.value ? link.error.value : host?.name}>
           <span class="tile">
             <Icon name="server" />
           </span>
@@ -76,7 +78,13 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
           role="none"
           ref={strip}
           onScroll={measure}
-          onWheel={(event) => (strip.current!.scrollTop += Math.sign(event.deltaY || event.deltaX) * LINE)}
+          // A trackpad turns by a little at a time; a wheel that counts lines, by one.
+          onWheel={(event) => {
+            turned.current += (event.deltaY || event.deltaX) * (event.deltaMode ? LINE : 1);
+            if (Math.abs(turned.current) < LINE) return;
+            strip.current!.scrollTop += Math.sign(turned.current) * LINE;
+            turned.current = 0;
+          }}
         >
           {sessions.map((session, i) => {
             const id = session.session;

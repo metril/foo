@@ -268,8 +268,19 @@ button.row:focus-visible {
   color: var(--muted);
 }
 
+/* As the row it stands in for, so that nothing moves. */
 .row.naming {
   display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  /* A button's border, which takes room. */
+  border: 1px solid transparent;
+  padding: 0 10px 0 12px;
+}
+
+.rows .row.naming:not([data-level="2"]) {
+  height: 28px;
 }
 
 /* Where a dragged row would land. */
@@ -402,6 +413,9 @@ button.row:focus-visible {
 
 .bar .row.naming {
   flex: none;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
 }
 
 .count,
@@ -851,8 +865,17 @@ input.rename {
   font-size: 13px;
 }
 
+/* Its text where the name's was: back by its border and padding. */
 .rows .naming input.rename {
-  width: 100%;
+  flex: 1;
+  margin-left: -9px;
+}
+
+.bar .naming input.rename {
+  flex: 1;
+  width: 0;
+  /* Back by its border and padding, less what the row's own border took. */
+  margin: 0 -9px 0 -9px;
 }
 
 .menu {

@@ -1,7 +1,8 @@
 // The list on every side: how it is laid out, and what the keyboard and the
 // pointer do in it, as a second page sees it.
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, type Host, logIn, test, Wire } from "./fixture.ts";
 
 const SHOTS = join(import.meta.dirname, "../../build/web/shots");
@@ -147,12 +148,91 @@ test("renames and reorders by keyboard, and a second page follows", async ({ pag
   await expect(field).toHaveValue("half");
   await page.keyboard.press("Escape");
 
-  // Double-click renames too.
-  await rows(page).nth(1).dblclick();
+  // Double-click renames too: the row it began on, though the first click folds
+  // the panes of the session above it. The field takes no more room than the row.
+  const third = rows(page).nth(2);
+  /** The row's size and its icon's place in it: the row itself may move once the panes fold. */
+  // Both in one look: the panes fold as soon as the double-click's time is up.
+  const shape = (row: Locator) =>
+    row.evaluate((el) => {
+      const [box, icon] = [el.getBoundingClientRect(), el.querySelector("svg")!.getBoundingClientRect()];
+      return [box.x, box.width, box.height, icon.x - box.x, icon.y - box.y];
+    });
+  const was = await shape(third);
+  await expect(page.locator('.sidebar [data-key^="p"]')).toHaveCount(2);
+  await third.dblclick();
   await expect(field).toBeFocused();
+  expect(await shape(page.locator(".sidebar [data-key]").filter({ has: page.locator("input.rename") }))).toEqual(was);
   await page.keyboard.type("docs");
   await page.keyboard.press("Enter");
-  await expect.poll(() => names(second)).toContain("docs");
+  await expect.poll(() => names(second)).toEqual(["release", "api", "docs"]);
+  await expect(page.locator('.sidebar [data-key^="p"]')).toHaveCount(0);
+});
+
+test("draws the dragged line where another client's new order leaves the pointer", async ({ page, host, faults }) => {
+  const ids = await fill(host, 3);
+  await logIn(page, faults, await host.web());
+  await ready(page);
+  await expect(rows(page)).toHaveCount(3);
+  const [from, to] = [(await rows(page).last().boundingBox())!, (await rows(page).first().boundingBox())!];
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 40, to.y + 4, { steps: 5 });
+  await expect(rows(page).first()).toHaveClass(/line-before/);
+  await host.order(ids[1]!, 0);
+  await expect.poll(() => names(page)).toEqual(["Add currency field", "api", "Nightly build"]);
+  await page.mouse.move(to.x + 41, to.y + 4);
+  await expect(rows(page).first()).toHaveClass(/line-before/);
+  await expect(page.locator(".sidebar [class*=line-]")).toHaveCount(1);
+  await page.mouse.up();
+  await expect.poll(() => names(page)).toEqual(["Nightly build", "Add currency field", "api"]);
+});
+
+test("scrolls a long list while a row is dragged at its edge", async ({ page, host, faults }) => {
+  await fill(host, 30);
+  await logIn(page, faults, await host.web());
+  await page.setViewportSize({ width: 900, height: 400 });
+  await choose(page, { idle: true });
+  await expect(rows(page)).toHaveCount(30);
+  const list = page.locator(".sidebar .rows");
+  const from = (await rows(page).nth(1).boundingBox())!;
+  const box = (await list.boundingBox())!;
+  const top = () => list.evaluate((el) => el.scrollTop);
+  await page.mouse.move(from.x + 40, from.y + from.height / 2);
+  await page.mouse.down();
+  // Held still at the bottom edge.
+  await page.mouse.move(from.x + 40, box.y + box.height - 6, { steps: 4 });
+  await expect.poll(top).toBeGreaterThan(300);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+});
+
+test("shows renaming, and shells that read the same, on a side and on a bar", async ({ page, host, faults, browserName }) => {
+  const FOLDERS = ["api", "web", "a-folder-with-a-rather-long-name-of-its-own"];
+  for (const name of FOLDERS) mkdirSync(join(host.dir, "home", name));
+  for (const name of FOLDERS) await host.run(["new", "--cwd", join(host.dir, "home", name)]);
+  await host.run(["new"]);
+  await logIn(page, faults, await host.web());
+  for (const side of ["left", "top"] as const) {
+    await choose(page, { side });
+    await expect(rows(page).locator(".folder")).toHaveText([...FOLDERS, "home"]);
+    await sound(page, side);
+    const shot = async (what: string) => {
+      for (const scheme of ["dark", "light"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        if (browserName === "chromium") await page.screenshot({ path: join(SHOTS, `${what}-${scheme}.png`) });
+      }
+    };
+    await shot(`same-${side}`);
+    const next = await rows(page).nth(1).boundingBox();
+    await page.keyboard.press("Shift+Alt+S");
+    await page.keyboard.press("F2");
+    await expect(page.locator(".sidebar input.rename")).toBeFocused();
+    // Nothing beside it moves.
+    expect(await rows(page).first().boundingBox()).toEqual(next);
+    await shot(side === "left" ? "rename" : `rename-${side}`);
+    await page.keyboard.press("Escape");
+  }
 });
 
 /** Safari moves a row by taking it out, which loses it the keyboard. */

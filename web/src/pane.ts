@@ -18,6 +18,8 @@ export class PaneStream {
   keeps = () => this.holding;
   /** Whether this page is in use: only then does it set the pane's size. */
   may = () => true;
+  /** Whether a size has to wait: what fits is still changing. */
+  waits = () => false;
   /** Called when another client's size comes to apply. */
   foreign = () => {};
   /** Whether the keyboard is the pane's: its terminal's, or its password field's. */
@@ -336,7 +338,7 @@ export class PaneStream {
     this.frame ||= requestAnimationFrame(() => {
       this.frame = 0;
       // Detached, as a hidden one is, it is not measured.
-      if (!this.client) return;
+      if (!this.client || this.waits()) return;
       // Not in use: noted for when it is.
       if (this.readOnly || !this.may()) return void (this.stale = true);
       const size = this.view.size();

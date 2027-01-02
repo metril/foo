@@ -1,6 +1,7 @@
 // The list on the left or right: the host's block, then a row for each of its
 // sessions, and below the shown one its tabs and panes.
 import type { ComponentChildren } from "preact";
+import { useEffect, useRef } from "preact/hooks";
 import { shown, ui } from "../commands.ts";
 import type { Link } from "../link/link.ts";
 import { prefs, setPrefs, WIDTH, widthWithin } from "../list.ts";
@@ -11,6 +12,8 @@ import { Row, type Keyed, useRepeats, useStates, useTree, useViews } from "./row
 
 /** With more sessions than this, the idle ones fold into one row. */
 const MANY = 6;
+/** This long after the last arrow key, the width is taken to be chosen. */
+const SETTLED_MS = 200;
 
 export function SessionList({ link, workspace, over }: { link: Link; workspace: Workspace; over: boolean }) {
   const { model } = workspace;
@@ -117,6 +120,14 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   }
 
   const resize = (to: number, save = true) => setPrefs({ width: widthWithin(to) }, save);
+  /** The panes' sizes are told once the width is chosen. */
+  const { streams } = workspace;
+  const settled = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const release = () => {
+    clearTimeout(settled.current);
+    streams.hold(false);
+  };
+  useEffect(() => release, []);
   /** Which way widens. */
   const out = side === "right" ? -1 : 1;
   const widen = (event: PointerEvent) => {
@@ -124,12 +135,17 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
     event.preventDefault();
     const from = nav.current!.getBoundingClientRect().width;
     const x = event.clientX;
-    const move = (moved: PointerEvent) => (moved.buttons ? resize(from + out * (moved.clientX - x), false) : end());
+    const move = (moved: PointerEvent) => {
+      if (!moved.buttons) return end();
+      streams.hold(true);
+      resize(from + out * (moved.clientX - x), false);
+    };
     const end = () => {
       removeEventListener("pointermove", move);
       removeEventListener("pointerup", end);
       removeEventListener("pointercancel", end);
       resize(prefs.peek().width);
+      release();
     };
     (event.currentTarget as Element).setPointerCapture(event.pointerId);
     addEventListener("pointermove", move);
@@ -184,6 +200,9 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
           const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
           if (step === undefined) return;
           event.preventDefault();
+          streams.hold(true);
+          clearTimeout(settled.current);
+          settled.current = setTimeout(release, SETTLED_MS);
           resize(width + out * step);
         }}
       />

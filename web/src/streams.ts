@@ -24,6 +24,8 @@ export class Streams {
   private readonly placed = new Set<number>();
   private readonly attached = new Set<PaneStream>();
   private queued = false;
+  /** The room for the panes is still being changed: no sizes yet. */
+  private held = false;
 
   /** A password field is open on one of them. */
   typing(): boolean {
@@ -38,10 +40,18 @@ export class Streams {
   open(stream: PaneStream): void {
     stream.released = () => this.released();
     stream.may = () => this.may();
+    stream.waits = () => this.held;
     stream.foreign = () => this.foreign();
     this.all.value = new Map(this.all.peek()).set(stream.pane, stream);
     if (!this.client) stream.offline();
     this.place(stream.pane);
+  }
+
+  /** Sizes wait while `held`, and are then told as they have come to be. */
+  hold(held: boolean): void {
+    if (held === this.held) return;
+    this.held = held;
+    if (!held) for (const stream of this.attached) stream.fit();
   }
 
   close(stream: PaneStream): void {
