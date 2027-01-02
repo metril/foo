@@ -221,6 +221,20 @@ describe("version 3", () => {
     stop();
   });
 
+  it("drops the signal of a pane that has exited, unless something reads it", () => {
+    const model = host();
+    listed(model, [1, 2, 3]);
+    const [closed, read] = [model.pane(2), model.pane(3)];
+    const stop = effect(() => void read.value);
+    tell(model, 2, { case: "exited", value: 0 });
+    tell(model, 3, { case: "exited", value: 0 });
+    // Numbers are not used again: one signal kept for each would only add up.
+    expect(model.pane(2)).not.toBe(closed);
+    expect(model.pane(3)).toBe(read);
+    expect(read.value).toBeUndefined();
+    stop();
+  });
+
   it("tells the host's time whatever the local clock says", () => {
     let local = 500;
     vi.spyOn(performance, "now").mockImplementation(() => local);

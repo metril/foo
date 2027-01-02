@@ -115,6 +115,8 @@ export class HostModel {
           if (panes.delete(pane)) this.setPanes(panes, pane);
           if (!this.hasLayouts.peek()) this.closed(pane);
         });
+        // Else one is kept for every pane there ever was. One still read stays.
+        this.each.prune((id) => this.allPanes.peek().has(id));
         return;
       }
       case "title":
