@@ -33,7 +33,7 @@ function setup(version = 0) {
   const ws = new Workspace();
   const server = connection(ws.events);
   server.client.version = version;
-  server.client.instance = "abc";
+  if (version >= 3) server.client.instance = "abc";
   const link = {
     client: signal<FooClient | undefined>(server.client),
     serverUp: signal(true),

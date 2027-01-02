@@ -38,9 +38,10 @@ export function Panes({ workspace, host, terminals }: Props) {
           ))}
         </div>
       )}
+      {/* The key has the server's instance: one that numbers anew gets cards of its own. */}
       <div class="panes">
         {arrangement.mounted.value.map((pane) => (
-          <PaneCard key={pane} pane={pane} rect={rects.get(pane)} workspace={workspace} host={host} terminals={terminals} />
+          <PaneCard key={`${model.key.value}.${pane}`} pane={pane} rect={rects.get(pane)} workspace={workspace} host={host} terminals={terminals} />
         ))}
       </div>
     </>

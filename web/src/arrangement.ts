@@ -75,6 +75,8 @@ export class Arrangement {
   private left = false;
   private recent: number[] = [];
   private pending = 0;
+  /** Whether the first pane drawn is to take the keyboard. */
+  private first = true;
   /** Panes the person ended. */
   private readonly ended = new Set<number>();
   /** Where this host's arrangement is saved. */
@@ -145,8 +147,12 @@ export class Arrangement {
     this.ended.add(pane);
   }
 
-  /** For logging out, or another host. */
-  clear(): void {
+  /**
+   * For logging out, another host, or a server that numbers anew. `keyboard`:
+   * whether the next pane drawn may take it.
+   */
+  clear(keyboard = true): void {
+    this.first = keyboard;
     this.name = this.saved = "";
     this.slots = [];
     this.tabs.clear();
@@ -288,7 +294,7 @@ export class Arrangement {
         focused = this.successor(before, entry, was) ?? (remembered && panes.includes(remembered) ? remembered : panes[0]!);
       } else {
         focused = remembered && panes.includes(remembered) ? remembered : panes[0]!;
-        if (changed) passed = true;
+        if (changed) passed = this.first;
       }
       this.panes.set(entry.tab, focused);
       this.tabs.set(entry.session, entry.tab);

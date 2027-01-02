@@ -47,6 +47,8 @@ export class Workspace {
 
   private link?: Followed;
   private client?: FooClient;
+  /** The instance of the server last connected to; "" below version 3. */
+  private instance?: string;
   /** The status of each pane on screen as it was last looked at. */
   private readonly looked = new Map<number, PaneStatus>();
   /** A session asked for while there was no server. */
@@ -101,7 +103,10 @@ export class Workspace {
         const state = link.state.value;
         // A session still wanted is not made long after it was asked for.
         if (state !== "online") this.wanted = false;
-        if (state === "login" || state === "other-host") untracked(() => this.clear());
+        if (state === "login" || state === "other-host") {
+          this.instance = undefined;
+          untracked(() => this.clear());
+        }
       }),
       effect(() => void (link.typing.value = this.streams.typing())),
       // A notice was about the pane then focused.
@@ -180,6 +185,13 @@ export class Workspace {
     this.client = client;
     // What was refused on a connection that is gone no longer matters.
     if (!client && had) this.unsaid();
+    if (client) {
+      // Before anything is attached: its numbers name other panes.
+      if (this.instance !== undefined && client.instance !== this.instance) {
+        this.clear(!!this.streams.of(this.arrangement.focused.peek())?.hasKeyboard());
+      }
+      this.instance = client.instance;
+    }
     client?.request({ case: "list", value: create(ListSchema) }).then(
       () => this.unsaid(),
       () => {},
@@ -187,11 +199,11 @@ export class Workspace {
     this.streams.connected(client);
   }
 
-  private clear(): void {
+  private clear(keyboard = true): void {
     this.looked.clear();
     batch(() => {
       this.model.clear();
-      this.arrangement.clear();
+      this.arrangement.clear(keyboard);
     });
   }
 

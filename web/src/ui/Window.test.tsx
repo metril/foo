@@ -393,3 +393,36 @@ it("opens the field of the focused pane alone with ⇧⌥P", async () => {
   key(document.body, { code: "KeyP", altKey: true, shiftKey: true });
   expect([...document.querySelectorAll(".ask")].map((ask) => ask.closest<HTMLElement>(".pane")!.dataset.pane)).toEqual(["1"]);
 });
+
+it.each([
+  [true, true],
+  [false, false],
+])("starts the panes of a new server instance afresh, with the keyboard only if a terminal had it: %s", async (had, takes) => {
+  const { draw, link, workspace, server, views } = fake();
+  const start = (to: typeof server, instance: string) => {
+    to.client.version = 3;
+    to.client.instance = instance;
+  };
+  start(server, "abc");
+  const leaf = { weight: 1, kind: { case: "pane" as const, value: 1 } };
+  const reply = { panes: [pane(1)], sessions: [{ session: 1, name: "", tabs: [{ tab: 1, root: leaf }] }], nowMs: 0n };
+  act(() => void workspace.events.list!(reply as never));
+  draw();
+  await vi.waitFor(() => expect(server.all("attach")).toHaveLength(1));
+  server.say({ case: "attached", value: { pane: 1, mode: Attached_Mode.REPLAY, startSeq: 7n, cols: 80, rows: 24 } });
+  views[0]!.keyboard = had;
+
+  act(() => void (link.client.value = undefined));
+  const next = connection(workspace.events);
+  start(next, "xyz");
+  act(() => void (link.client.value = next.client));
+  // Nothing is asked of the old terminal.
+  await new Promise((done) => setTimeout(done));
+  expect(next.all("attach")).toEqual([]);
+  expect(views[0]!.disposed).toBe(true);
+
+  act(() => void workspace.events.list!(reply as never));
+  await vi.waitFor(() => expect(next.all("attach")).toHaveLength(1));
+  expect(next.all("attach")[0]!.haveSeq).toBeUndefined();
+  expect([views.length, views[1]!.log.includes("focus")]).toEqual([2, takes]);
+});
