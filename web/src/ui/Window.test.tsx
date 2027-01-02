@@ -1010,7 +1010,7 @@ async function typedInto(...sessions: number[][][]) {
   const sent = () => server.sent.flatMap((m) => ("input" in m ? [[m.pane, m.input]] : []));
   /** The host has made pane 2 beside pane 1, and its terminal is attached. */
   const splits = async () => {
-    event(2, { case: "created", value: pane(2, idle as never) });
+    if (!made.workspace.model.panes.value.has(2)) event(2, { case: "created", value: pane(2, idle as never) });
     event(0, { case: "session", value: { session: 1, tabs: [{ tab: 1, root: row(1, 2) }] } });
     await answer("create", { case: "createReply", value: { pane: 2 } });
     await vi.waitFor(() => expect(views).toHaveLength(2));
@@ -1049,6 +1049,22 @@ it("holds for the neighbour what is typed after a close", async () => {
   expect(sent()).toEqual([]);
   event(1, { case: "exited", value: 0 });
   expect(sent()).toEqual([[2, "ls"]]);
+});
+
+it.each([
+  ["the pane it would go to asks for one", 2, "Not sent, as this pane asks for a password."],
+  ["the pane it was typed at asked for one", 1, "Not sent, as a password was being asked for."],
+])("drops held typing when %s, and says so there", async (_, asking, said) => {
+  const { type, sent, splits, event } = await typedInto([[1]]);
+  if (asking === 1) event(1, { case: "asksSecret", value: true });
+  after("%");
+  type(0, "hunter2\r");
+  if (asking === 2) {
+    event(2, { case: "created", value: pane(2, idle as never) });
+    event(2, { case: "asksSecret", value: true });
+  }
+  await splits();
+  expect([sent(), focused().dataset.pane, mode()]).toEqual([[], "2", said]);
 });
 
 it("drops held typing with the connection, and beyond 64 KiB, and says so", async () => {

@@ -42,8 +42,11 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
     if (none && (!at || at === document.body || at.closest("[hidden]"))) (document.querySelector<HTMLElement>(".row") ?? document.querySelector<HTMLElement>(".host button"))?.focus();
   }, [none]);
 
-  // What was said of a pane goes with the focus.
-  useLayoutEffect(() => void (ui.said.value = undefined), [focused]);
+  // What was said of a pane goes with the focus, unless it was said of the one
+  // the focus is coming to.
+  useLayoutEffect(() => {
+    if (ui.said.peek()?.pane !== focused) ui.said.value = undefined;
+  }, [focused]);
 
   return (
     <div class="window">

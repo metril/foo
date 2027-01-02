@@ -48,6 +48,8 @@ type To = NonNullable<MessageInitShape<typeof TargetSchema>["to"]>;
 interface Held {
   /** The pane that had the keyboard. */
   from: number;
+  /** It asked for a password: what is held may be one. */
+  asked: boolean;
   /** Whose input is held. */
   panes: Set<number>;
   /** The latest request, which decides where it goes. */
@@ -302,10 +304,10 @@ export class Workspace {
 
   /** Before a request that will move the keyboard off `pane`: its number, for `give`. */
   private hold(pane: number): number | undefined {
-    // A password typed here is not for the next pane.
-    if (!pane || this.model.panes.peek().get(pane)?.asksSecret) return;
+    if (!pane) return;
     const request = ++this.requests;
-    const held = (this.held ??= { from: pane, panes: new Set(), request, chunks: [], size: 0 });
+    const held = (this.held ??= { from: pane, asked: false, panes: new Set(), request, chunks: [], size: 0 });
+    held.asked ||= this.asks(pane);
     held.panes.add(pane);
     held.request = request;
     held.closed = held.to = undefined;
@@ -333,9 +335,22 @@ export class Workspace {
     else this.held = undefined;
   }
 
+  private asks(pane: number): boolean {
+    return !!this.model.panes.peek().get(pane)?.asksSecret;
+  }
+
   private handOver(): void {
     const held = this.held;
-    if (!held?.to || !this.streams.of(held.to)?.ready) return;
+    if (!held?.to) return;
+    // A password may be typed only by someone who sees it asked for.
+    const asks = this.asks(held.to);
+    if (asks || held.asked) {
+      this.held = undefined;
+      const why = asks ? "this pane asks for a password" : "a password was being asked for";
+      if (held.size) ui.said.value = { pane: held.to, text: `Not sent, as ${why}.` };
+      return;
+    }
+    if (!this.streams.of(held.to)?.ready) return;
     this.held = undefined;
     for (const bytes of held.chunks) ui.panes.get(held.to)?.send(bytes);
   }
@@ -532,6 +547,8 @@ export class Workspace {
       this.model.event(event);
       this.arrangement.update();
     });
+    // The pane it goes to may have begun to ask for a password.
+    this.handOver();
   }
 
   /**
