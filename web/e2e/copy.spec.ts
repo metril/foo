@@ -436,3 +436,14 @@ for (const scheme of ["dark", "light"] as const) {
     await shot("keys-wide");
   });
 }
+
+test("a pane that is offline can still be read", async ({ page, host, faults }) => {
+  await filled(host, page, faults);
+  await tmux(page, "[");
+  faults.endsWeb = true;
+  await host.crash("web");
+  await expect(page.locator(".sidebar.lost")).toBeVisible();
+  await press(page, "g", "j", "0");
+  expect(await here(page)).toBe("2");
+  await expect(indicator(page)).toHaveCount(1);
+});
