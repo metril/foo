@@ -172,6 +172,10 @@ reported, if still a folder, else the home directory.
 
 - `HelloReply.instance` is 32 hex digits, the same for as long as numbers are
   not reused on this host.
+- `HelloReply.home` is the `HOME` the server's shells are started with, up to
+  4096 bytes, so that a client can show a folder under it as `~`. It is empty
+  below version 3, and a server that does not know the field sends none: then a
+  client takes no folder for the home.
 - `ListReply.sessions` are all of them, in order, and `now_ms` the host's
   clock.
 - `Place` moves a pane or a tab, `SetWeights` resizes a split, `Rename` names a

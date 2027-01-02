@@ -71,6 +71,9 @@ message HelloReply {
   string ghostty_commit = 3;
   // The same for as long as numbers are not reused on this host (version 3).
   string instance = 4;
+  // The home folder of the user the server runs its shells for, by which a
+  // client shows a folder under it as "~"; empty if it has none (version 3).
+  string home = 5;
 }
 
 message List {}

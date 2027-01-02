@@ -40,11 +40,12 @@ const agesOf = (workspace: Workspace) => {
 };
 
 /** One signal for each row, made anew when what it was made with changes. */
-export function useViews(workspace: Workspace, user: string) {
+export function useViews(workspace: Workspace) {
   type Held = { made: readonly unknown[]; view: ReadonlySignal<View | undefined> };
   const held = useRef(new Map<string, Held>());
   const now = new Map<string, Held>();
   const { model, seen } = workspace;
+  const home = model.home.value;
   const pane = (id: number) => model.pane(id).value;
   const at = (id: number) => seen.at(id);
   const view = (key: string, made: readonly unknown[], compute: () => View | undefined) => {
@@ -57,12 +58,12 @@ export function useViews(workspace: Workspace, user: string) {
   useLayoutEffect(() => void (held.current = now));
   return {
     session: (session: Session, focused?: number) =>
-      view(`s${session.session}`, [session, user, focused], () => sessionView(session, pane, at, user, focused)),
-    tab: (tab: Tab) => view(`t${tab.tab}`, [tab, user], () => tabView(tab, pane, at, user)),
+      view(`s${session.session}`, [session, home, focused], () => sessionView(session, pane, at, home, focused)),
+    tab: (tab: Tab) => view(`t${tab.tab}`, [tab, home], () => tabView(tab, pane, at, home)),
     pane: (id: number) =>
-      view(`p${id}`, [user], () => {
+      view(`p${id}`, [home], () => {
         const info = pane(id);
-        return info && paneView(info, at(id), user);
+        return info && paneView(info, at(id), home);
       }),
   };
 }

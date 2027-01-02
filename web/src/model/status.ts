@@ -41,11 +41,10 @@ export function sessionName({ name, title }: PaneInfo): string {
   return title && !PROMPT.test(title) ? title : name;
 }
 
-export function folder(cwd: string, user: string): string {
-  const home = [`/home/${user}`, `/Users/${user}`, ...(user === "root" ? ["/root"] : [])].find(
-    (dir) => cwd === dir || cwd.startsWith(`${dir}/`),
-  );
-  return home ? `~${cwd.slice(home.length)}` : cwd;
+/** `cwd` with the user's home as "~"; `home` is "" where the host told none. */
+export function folder(cwd: string, home: string): string {
+  const root = home.replace(/\/+$/, "");
+  return root && (cwd === root || cwd.startsWith(`${root}/`)) ? `~${cwd.slice(root.length)}` : cwd;
 }
 
 type Doing = Pick<PaneView, "state" | "words" | "since" | "text">;
@@ -94,14 +93,14 @@ function paneName(info: PaneInfo, program: string): string {
   return program || UNNAMED;
 }
 
-export function paneView(info: PaneInfo, look: Look | undefined, user: string): PaneView {
+export function paneView(info: PaneInfo, look: Look | undefined, home: string): PaneView {
   const program = programName(info.status?.program ?? "");
   return {
     ...doing(info, look, program),
     icon: program ? programIcon(program, "") : programIcon(info.name, info.title),
     name: paneName(info, program),
     program,
-    folder: folder(info.cwd, user),
+    folder: folder(info.cwd, home),
   };
 }
 
@@ -122,7 +121,7 @@ function mostUrgent(
   ids: readonly number[],
   pane: (id: number) => PaneInfo | undefined,
   seen: (pane: number) => Look | undefined,
-  user: string,
+  home: string,
   focused?: number,
 ): Shown {
   let shown: Shown;
@@ -130,7 +129,7 @@ function mostUrgent(
   for (const id of ids) {
     const info = pane(id);
     if (!info) continue;
-    const view = paneView(info, seen(id), user);
+    const view = paneView(info, seen(id), home);
     // A password prompt is above all else that needs a person.
     const urgency = info.asksSecret ? PASSWORD : URGENCY[view.state];
     if (urgency > highest || (urgency === highest && id === focused)) {
@@ -146,11 +145,11 @@ export function sessionView(
   session: Session,
   pane: (id: number) => PaneInfo | undefined,
   seen: (pane: number) => Look | undefined,
-  user: string,
+  home: string,
   focused?: number,
 ): Shown {
   const ids = session.tabs.flatMap((tab) => panesOf(tab.root));
-  const shown = mostUrgent(ids, pane, seen, user, focused);
+  const shown = mostUrgent(ids, pane, seen, home, focused);
   return shown && { ...shown, name: session.name || shown.name };
 }
 
@@ -159,10 +158,10 @@ export function tabView(
   tab: Tab,
   pane: (id: number) => PaneInfo | undefined,
   seen: (pane: number) => Look | undefined,
-  user: string,
+  home: string,
   focused?: number,
 ): Shown {
-  const shown = mostUrgent(panesOf(tab.root), pane, seen, user, focused);
+  const shown = mostUrgent(panesOf(tab.root), pane, seen, home, focused);
   return shown && { ...shown, name: tab.name || shown.name };
 }
 

@@ -21,9 +21,10 @@ export function Window({ link, workspace, terminals }: { link: Link; workspace: 
   const active = arrangement.current();
   const session = model.sessions.value.find((s) => s.session === active?.session);
   const host = link.host.value;
+  const home = model.home.value;
   const view = useMemo(
-    () => steady(() => session && sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), host?.user ?? "", focused)),
-    [session, host, focused],
+    () => steady(() => session && sessionView(session, (id) => model.pane(id).value, (id) => seen.at(id), home, focused)),
+    [session, home, focused],
   ).value;
   const title = view && host ? `${view.name} · ${host.name}` : "Foo";
 

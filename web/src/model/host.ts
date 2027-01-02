@@ -31,6 +31,8 @@ export class HostModel {
   private readonly allPanes = signal<ReadonlyMap<number, PaneInfo>>(new Map());
   private readonly hasLayouts = signal(false);
   private readonly hostKey = signal("");
+  /** The home of the host's user, as it told at this connection. */
+  readonly home = signal("");
   private readonly each = new PerPane((id) => this.allPanes.peek().get(id));
   /** In order. */
   readonly sessions: ReadonlySignal<readonly Session[]> = this.allSessions;
@@ -64,19 +66,21 @@ export class HostModel {
     batch(() => {
       this.hasLayouts.value = false;
       this.hostKey.value = "";
+      this.home.value = "";
       this.setPanes(new Map());
       this.allSessions.value = [];
     });
     this.each.prune(() => false);
   }
 
-  listed(reply: ListReply, instance: string, version: number): void {
+  listed(reply: ListReply, instance: string, version: number, home = ""): void {
     const layouts = version >= LAYOUTS;
     this.told = true;
     if (reply.nowMs) this.ahead = Number(reply.nowMs) - performance.now();
     batch(() => {
       this.hasLayouts.value = layouts;
       this.hostKey.value = layouts && instance ? `${this.hostId()}.${instance}` : "";
+      this.home.value = home;
 
       const panes = this.allPanes.peek();
       const next = new Map(

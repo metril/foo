@@ -193,6 +193,8 @@ fn a_version_2_client_hears_nothing_new_and_lists_the_right_numbers() {
     let mut old = Client::speaking(&fx.socket(), COMMIT, true, (1, 2));
     assert_eq!(old.hello.instance, "");
     assert_ne!(new.hello.instance, "");
+    assert_eq!(old.hello.home, "");
+    assert_eq!(new.hello.home, fx.dir.to_str().unwrap());
     let first = new.create("exec cat");
     let split = new.create_at(&["cat"], beside(first, false));
     assert_eq!(close(&mut new, split).0, Closed::Kept);

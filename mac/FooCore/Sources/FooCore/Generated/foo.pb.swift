@@ -376,6 +376,10 @@ public nonisolated struct Foo_V1_HelloReply: Sendable {
   /// The same for as long as numbers are not reused on this host (version 3).
   public var instance: String = String()
 
+  /// The home folder of the user the server runs its shells for, by which a
+  /// client shows a folder under it as "~"; empty if it has none (version 3).
+  public var home: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2233,7 +2237,7 @@ nonisolated extension Foo_V1_Hello: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension Foo_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HelloReply"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}server_version\0\u{3}ghostty_commit\0\u{1}instance\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}server_version\0\u{3}ghostty_commit\0\u{1}instance\0\u{1}home\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2245,6 +2249,7 @@ nonisolated extension Foo_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._M
       case 2: try { try decoder.decodeSingularStringField(value: &self.serverVersion) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.ghosttyCommit) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self.instance) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.home) }()
       default: break
       }
     }
@@ -2263,6 +2268,9 @@ nonisolated extension Foo_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._M
     if !self.instance.isEmpty {
       try visitor.visitSingularStringField(value: self.instance, fieldNumber: 4)
     }
+    if !self.home.isEmpty {
+      try visitor.visitSingularStringField(value: self.home, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2271,6 +2279,7 @@ nonisolated extension Foo_V1_HelloReply: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs.serverVersion != rhs.serverVersion {return false}
     if lhs.ghosttyCommit != rhs.ghosttyCommit {return false}
     if lhs.instance != rhs.instance {return false}
+    if lhs.home != rhs.home {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

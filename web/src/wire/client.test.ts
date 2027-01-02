@@ -90,8 +90,8 @@ it("keeps the instance and hands over the whole list of version 3", async () => 
   const list = vi.fn();
   const { client, sent, serve } = setup({ list });
   void client.request({ case: "hello", value: create(HelloSchema, { minVersion: 1, maxVersion: 3 }) });
-  serve({ id: sent[0]!.id, body: { case: "helloReply", value: { version: 3, instance: "abc" } } });
-  expect([client.version, client.instance]).toEqual([3, "abc"]);
+  serve({ id: sent[0]!.id, body: { case: "helloReply", value: { version: 3, instance: "abc", home: "/srv/people/ann" } } });
+  expect([client.version, client.instance, client.home]).toEqual([3, "abc", "/srv/people/ann"]);
   void client.request({ case: "list", value: create(ListSchema) });
   serve({ id: sent[1]!.id, body: { case: "listReply", value: { sessions: [{ session: 1 }], nowMs: 5n } } });
   expect(list).toHaveBeenCalledWith(expect.objectContaining({ nowMs: 5n, sessions: [expect.objectContaining({ session: 1 })] }));

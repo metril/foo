@@ -26,6 +26,7 @@ use crate::arrange::{self, Refusal};
 use crate::pane::{Pane, resized};
 use crate::queue::{Item, Queue, State, WINDOW};
 use crate::server::{Server, message};
+use crate::text;
 
 /// A connection that has not said Hello by now is closed.
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
@@ -776,10 +777,15 @@ impl Client {
         self.compression.set(hello.compression);
         self.same_commit
             .set(hello.ghostty_commit == crate::GHOSTTY_COMMIT);
-        let instance = if version >= arrange::SINCE {
-            server.instance().to_owned()
+        let (instance, home) = if version >= arrange::SINCE {
+            // As shells inherit it, and cut as their folders are.
+            let home = std::env::var("HOME").unwrap_or_default();
+            (
+                server.instance().to_owned(),
+                text::clean(&home, text::MAX_PATH),
+            )
         } else {
-            String::new()
+            Default::default()
         };
         self.reply(
             id,
@@ -788,6 +794,7 @@ impl Client {
                 server_version: crate::VERSION.into(),
                 ghostty_commit: crate::GHOSTTY_COMMIT.into(),
                 instance,
+                home,
             }),
         );
         self.version.set(version);

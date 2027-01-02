@@ -48,12 +48,12 @@ describe("paneView", () => {
     ["an agent done, its command open", { status: { program: "node", command: open, agent: agent(DONE, SEEN + 1) } }, "done", "finished", SEEN + 1],
     ["an agent waiting and looked at, its command open", { status: { program: "node", command: open, agent: agent(WAITING, SEEN) } }, "idle", ""],
   ])("%s", (_, init, state, words, since, text) => {
-    const view = paneView(pane(init), LOOK, "ann");
+    const view = paneView(pane(init), LOOK, "/home/ann");
     expect([view.state, view.words, view.since, view.text]).toEqual([state, words, since, text]);
   });
 
   it("names a pane", () => {
-    const name = (s: object, title = "") => paneView(status(s, { title }), undefined, "ann").name;
+    const name = (s: object, title = "") => paneView(status(s, { title }), undefined, "/home/ann").name;
     expect(name({ agentName: "review", titleByProgram: true, program: "claude" }, "t")).toBe("review");
     expect(name({ titleByProgram: true, program: "make" }, "building")).toBe("building");
     expect(name({ program: "claude" }, "fixing")).toBe("fixing");
@@ -64,19 +64,19 @@ describe("paneView", () => {
   });
 
   it("shows and judges a program by one name", () => {
-    const view = (program: string, title = "") => paneView(status({ program, command: open }, { title }), undefined, "ann");
+    const view = (program: string, title = "") => paneView(status({ program, command: open }, { title }), undefined, "/home/ann");
     expect(view("node-MainThread")).toMatchObject({ program: "node", name: "node", icon: "script" });
     expect(view("claude-MainThread", "fixing")).toMatchObject({ program: "claude", name: "fixing", state: "idle" });
     expect(view("Vim")).toMatchObject({ program: "Vim", name: "Vim", state: "idle", icon: "editor" });
   });
 
   it("says the program, folder and icon", () => {
-    const view = paneView(status({ program: "vim" }, { title: "claude" }), undefined, "ann");
+    const view = paneView(status({ program: "vim" }, { title: "claude" }), undefined, "/home/ann");
     expect([view.program, view.folder, view.icon]).toEqual(["vim", "~/api", "editor"]);
   });
 
   it("is as in step 1 without a status", () => {
-    const view = paneView(pane({ title: "notes.md - VIM" }), undefined, "ann");
+    const view = paneView(pane({ title: "notes.md - VIM" }), undefined, "/home/ann");
     expect([view.name, view.program, view.icon, view.state]).toEqual(["notes.md - VIM", "", "editor", "idle"]);
   });
 });
@@ -101,33 +101,33 @@ describe("sessionView", () => {
 
   it("shows the most urgent pane, in the session's words", () => {
     const map = panes(program(1, "vim"), program(2, "cargo", { command: open }), program(3, "zsh", { attention: bell(1) }));
-    expect(sessionView(session(), map, never, "ann")).toMatchObject({ pane: 3, state: "needs", words: "needs you", name: "zsh" });
-    expect(sessionView(session(), map, () => ({ attention: 1 }), "ann")).toMatchObject({ pane: 2, words: "working" });
+    expect(sessionView(session(), map, never, "/home/ann")).toMatchObject({ pane: 3, state: "needs", words: "needs you", name: "zsh" });
+    expect(sessionView(session(), map, () => ({ attention: 1 }), "/home/ann")).toMatchObject({ pane: 2, words: "working" });
   });
 
   it("else the focused one, else the first", () => {
     const map = panes(program(1, "vim"), program(2, "zsh"), program(3, "less"));
-    expect(sessionView(session("api"), map, never, "ann")).toMatchObject({ pane: 1, words: "", name: "api" });
-    expect(sessionView(session(), map, never, "ann", 3)).toMatchObject({ pane: 3, name: "less" });
+    expect(sessionView(session("api"), map, never, "/home/ann")).toMatchObject({ pane: 1, words: "", name: "api" });
+    expect(sessionView(session(), map, never, "/home/ann", 3)).toMatchObject({ pane: 3, name: "less" });
   });
 
   it("puts a password prompt above what else needs a person", () => {
     const map = new Map([pane(program(1, "zsh", { attention: bell(1) })), pane({ pane: 2, asksSecret: true }), pane({ pane: 3, asksSecret: true })].map((p) => [p.pane, p]));
-    const shown = (focused?: number) => sessionView(session(), (id) => map.get(id), never, "ann", focused)!.pane;
+    const shown = (focused?: number) => sessionView(session(), (id) => map.get(id), never, "/home/ann", focused)!.pane;
     expect([shown(), shown(1), shown(3)]).toEqual([2, 2, 3]);
   });
 
   it("shows a tab by its typed name, else its pane's", () => {
     const map = panes(program(1, "vim"), program(2, "cargo", { command: open }), program(3, "zsh"));
     const [split, single] = session().tabs;
-    expect(tabView(split!, map, never, "ann")).toMatchObject({ pane: 2, words: "working", name: "cargo" });
-    expect(tabView({ ...single!, name: "logs" }, map, never, "ann")).toMatchObject({ pane: 3, words: "", name: "logs" });
-    expect(tabView(single!, panes(), never, "ann")).toBeUndefined();
+    expect(tabView(split!, map, never, "/home/ann")).toMatchObject({ pane: 2, words: "working", name: "cargo" });
+    expect(tabView({ ...single!, name: "logs" }, map, never, "/home/ann")).toMatchObject({ pane: 3, words: "", name: "logs" });
+    expect(tabView(single!, panes(), never, "/home/ann")).toBeUndefined();
   });
 
   it("skips panes it does not know, and shows nothing of none", () => {
-    expect(sessionView(session(), panes(program(3, "less")), never, "ann")!.pane).toBe(3);
-    expect(sessionView(session("api"), panes(), never, "ann")).toBeUndefined();
+    expect(sessionView(session(), panes(program(3, "less")), never, "/home/ann")!.pane).toBe(3);
+    expect(sessionView(session("api"), panes(), never, "/home/ann")).toBeUndefined();
   });
 });
 
@@ -150,12 +150,13 @@ it("names a session of step 1 by its given name, else its program's title", () =
   expect(name("shell", "")).toBe("shell");
 });
 
-it("shortens the user's own home", () => {
-  expect(folder("/home/ann", "ann")).toBe("~");
-  expect(folder("/home/ann/api", "ann")).toBe("~/api");
-  expect(folder("/Users/ann/x", "ann")).toBe("~/x");
-  expect(folder("/root/x", "root")).toBe("~/x");
-  expect(folder("/home/anna", "ann")).toBe("/home/anna");
+it("shortens the home the host told of, and no other", () => {
+  expect(folder("/srv/people/ann", "/srv/people/ann")).toBe("~");
+  expect(folder("/srv/people/ann/api", "/srv/people/ann/")).toBe("~/api");
+  expect(folder("/srv/people/anna", "/srv/people/ann")).toBe("/srv/people/anna");
+  // A server that says none, and one whose home is the root.
+  expect(folder("/home/ann/api", "")).toBe("/home/ann/api");
+  expect(folder("/srv", "/")).toBe("/srv");
 });
 
 it("says how long ago", () => {

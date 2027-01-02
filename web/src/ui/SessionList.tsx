@@ -21,13 +21,13 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
   const lost = link.state.value !== "online";
   const { side, width, folded, idle } = prefs.value;
   const { nav, handlers, menu, at, hold, shut, current, back } = useTree(workspace, link, { bar: false, over });
-  const views = useViews(workspace, host?.user ?? "");
+  const views = useViews(workspace);
   const sessions = model.sessions.value;
   const focused = workspace.arrangement.focused.value;
   const each = sessions.map((s) => views.session(s, s.session === current ? focused : undefined));
   const many = sessions.length > MANY;
   // Read only where it decides something, so that a short list is not drawn for it.
-  const states = useStates(many || folded ? each : [], [sessions, host?.user, current === undefined ? 0 : focused, many || folded]);
+  const states = useStates(many || folded ? each : [], [sessions, model.home.value, current === undefined ? 0 : focused, many || folded]);
   const renaming = ui.renaming.value;
   const drag = ui.drag.value;
 

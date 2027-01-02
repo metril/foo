@@ -600,7 +600,7 @@ export class Workspace {
     const { client } = this;
     if (!client) return;
     batch(() => {
-      this.model.listed(reply, client.instance, client.version);
+      this.model.listed(reply, client.instance, client.version, client.home);
       this.arrangement.update();
     });
     if (this.wanted) {

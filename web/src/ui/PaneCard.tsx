@@ -152,7 +152,7 @@ export function PaneCard({ pane, rect, workspace, host, terminals }: Props) {
   }, []);
 
   // Nothing of its state is shown here, so what was seen makes no difference.
-  const view = paneView(latest.value, undefined, host?.user ?? "");
+  const view = paneView(latest.value, undefined, workspace.model.home.value);
   const place = rect && { left: percent(rect.x), top: percent(rect.y), width: percent(rect.w), height: percent(rect.h) };
   const over = ui.drag.value?.over;
   const said = ui.said.value;

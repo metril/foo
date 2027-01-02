@@ -22,6 +22,7 @@ const pane = (id: number, more: Partial<PaneInfo> = {}) =>
 function fake(...panes: PaneInfo[]) {
   const workspace = new Workspace();
   const server = connection(workspace.events);
+  server.client.home = "/home/ann";
   const link = {
     client: signal<FooClient | undefined>(server.client),
     state: signal<LinkState>("online"),

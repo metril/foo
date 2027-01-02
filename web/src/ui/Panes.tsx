@@ -53,7 +53,7 @@ export function Panes({ workspace, host, terminals }: Props) {
           {bars.map(({ entry, session }) => (
             <nav key={entry.session} class="tabs" aria-label="Tabs">
               {session?.tabs.map((tab, i) => (
-                <TabName key={tab.tab} workspace={workspace} user={host?.user ?? ""} session={session} tab={tab} number={i} chosen={tab.tab === entry.tab} />
+                <TabName key={tab.tab} workspace={workspace} session={session} tab={tab} number={i} chosen={tab.tab === entry.tab} />
               ))}
             </nav>
           ))}
@@ -171,18 +171,18 @@ function GapLine({ workspace, gap, full, at, of, area }: {
   );
 }
 
-function TabName({ workspace, user, session, tab, number, chosen }: {
+function TabName({ workspace, session, tab, number, chosen }: {
   workspace: Workspace;
-  user: string;
   session: Session;
   tab: Tab;
   number: number;
   chosen: boolean;
 }) {
   const { arrangement, model, seen } = workspace;
+  const home = model.home.value;
   const view = useMemo(
-    () => steady(() => tabView(tab, (id) => model.pane(id).value, (id) => seen.at(id), user)),
-    [tab, user],
+    () => steady(() => tabView(tab, (id) => model.pane(id).value, (id) => seen.at(id), home)),
+    [tab, home],
   ).value;
   const renaming = ui.renaming.value;
   if (!view) return null;

@@ -153,6 +153,7 @@ fn controls(cases: &mut Cases) {
                 server_version: "0.1.0".into(),
                 ghostty_commit: "0123abcd".into(),
                 instance: String::new(),
+                home: String::new(),
             }),
         ),
     );
@@ -455,6 +456,7 @@ fn version_3(cases: &mut Cases) {
                 server_version: "0.1.0".into(),
                 ghostty_commit: "0123abcd".into(),
                 instance: "00112233445566778899aabbccddeeff".into(),
+                home: String::new(),
             }),
         ),
     );

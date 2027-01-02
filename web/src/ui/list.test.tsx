@@ -25,10 +25,11 @@ const sessionsOf = (sessions: Sessions, names: Record<number, string> = {}) =>
 
 let stops: (() => void)[] = [];
 
-function page(sessions: Sessions, { names = {}, version = 3 }: { names?: Record<number, string>; version?: number } = {}) {
+function page(sessions: Sessions, { names = {}, version = 3, home = "/home/ann" }: { names?: Record<number, string>; version?: number; home?: string } = {}) {
   const workspace = new Workspace();
   const server = connection(workspace.events);
   server.client.version = version;
+  server.client.home = home;
   const link = {
     client: signal<FooClient | undefined>(server.client),
     state: signal<LinkState>("online"),
@@ -500,6 +501,15 @@ it("shows the folder's last part on rows that would read the same, and on no oth
   // No longer the same.
   event(0, { case: "session", value: sessionsOf([[[1]]], { 1: "build" })[0] });
   expect([folders(), row("s2").getAttribute("aria-label")]).toEqual([[], null]);
+});
+
+it("shows ~ for the home the host told of, and the folder's name where it told none", () => {
+  page([[[1]], [[2]]], { home: "/home/ann/api" });
+  expect(folders()).toEqual([["s1", "~"], ["s2", "~"]]);
+  act(() => render(null, document.body));
+  const { event } = page([[[1]], [[2]]], { home: "" });
+  event(2, { case: "cwd", value: "/home/ann" });
+  expect(folders()).toEqual([["s1", "api"], ["s2", "ann"]]);
 });
 
 it("does the same for panes of one session, and for the entries of a bar", () => {

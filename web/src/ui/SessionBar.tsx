@@ -19,11 +19,11 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
   const lost = link.state.value !== "online";
   const { side } = prefs.value;
   const { nav, handlers, menu, at, current, back } = useTree(workspace, link, { bar: true, over });
-  const views = useViews(workspace, host?.user ?? "");
+  const views = useViews(workspace);
   const sessions = model.sessions.value;
   const focused = workspace.arrangement.focused.value;
   const each = sessions.map((s) => views.session(s, s.session === current ? focused : undefined));
-  const states = useStates(each, [sessions, host?.user, focused]);
+  const states = useStates(each, [sessions, model.home.value, focused]);
   const same = useRepeats([sessions.map((s, i) => [`s${s.session}`, each[i]!] as const)]);
   const renaming = ui.renaming.value;
   const drag = ui.drag.value;
