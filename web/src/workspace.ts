@@ -214,8 +214,7 @@ export class Workspace {
   /** Closes whatever windows have panes of this. */
   dockBack(what: Partial<Shown>): void {
     for (const pane of this.panesIn(what)) {
-      const held = this.windows?.holding(pane);
-      if (held) this.windows!.dock(held);
+      if (!this.shows(pane)) this.windows?.dock({ pane });
     }
   }
 
@@ -229,8 +228,8 @@ export class Workspace {
   /** What is chosen and is wholly in another window has that brought forward. */
   private raiseInstead(target: Shown): boolean {
     if (!this.away(target)) return false;
-    const what = this.panesIn(target).map((pane) => this.windows!.holding(pane))[0];
-    if (what) this.windows!.raise(what);
+    const pane = this.panesIn(target)[0];
+    if (pane) this.windows!.raise({ pane });
     // The keyboard stays where it was, and not nowhere.
     queueMicrotask(() => {
       if (document.activeElement === document.body) this.arrangement.focus(this.arrangement.focused.peek());
@@ -250,14 +249,8 @@ export class Workspace {
   private settle(): void {
     const { own } = this;
     if (!own || !this.told) return;
-    const here = [...this.model.panes.peek().keys()].filter((pane) => this.shows(pane));
-    if (!here.length) return own.end();
-    // One that another client moved to another tab goes back to the main page.
-    if ("tab" in own.what) return;
-    const tabOf = (pane: number) => this.model.panes.peek().get(pane)?.tab;
-    const focused = this.arrangement.focused.peek();
-    const kept = tabOf(here.includes(focused) ? focused : here[0]!);
-    for (const pane of here) if (tabOf(pane) !== kept) own.drop(pane);
+    const tabs = new Map([...this.model.panes.peek()].map(([pane, info]) => [pane, info.tab]));
+    own.settle(tabs, this.arrangement.focused.peek());
   }
 
   /**

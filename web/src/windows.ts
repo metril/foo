@@ -14,13 +14,16 @@ export interface Box {
   h: number;
 }
 
-/** What is said on the channel. Nothing of a terminal or a login ever is. */
+/**
+ * What is said on the channel, of the window `win`. Nothing of a terminal or a
+ * login ever is.
+ */
 export type Message =
   | { t: "who" }
   | { t: "logout" | "login" }
-  | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front"; key: string; what: Out }
-  | { t: "here"; key: string; what: Out; panes: number[] }
-  | { t: "bye"; key: string; what: Out; box?: Box; dock?: boolean };
+  | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front"; key: string; win: string; what: Out }
+  | { t: "here"; key: string; win: string; what: Out; panes: number[] }
+  | { t: "bye"; key: string; win: string; what: Out; box?: Box; dock?: boolean };
 
 const id = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
 const isOut = (what: unknown): what is Out => {
@@ -28,6 +31,7 @@ const isOut = (what: unknown): what is Out => {
   return id(pane) ? tab === undefined : id(tab) && pane === undefined;
 };
 const isBox = (box: unknown) => ["x", "y", "w", "h"].every((part) => Number.isFinite(Object(box)[part]));
+const isName = (name: unknown) => typeof name === "string" && !!name && name.length <= 200;
 
 /** The message, if it has the shape of one. */
 function message(data: unknown): Message | undefined {
@@ -45,7 +49,7 @@ function message(data: unknown): Message | undefined {
     case "front":
     case "here":
     case "bye":
-      if (typeof m.key !== "string" || !m.key || m.key.length > 200 || !isOut(m.what)) return;
+      if (!isName(m.key) || !isName(m.win) || !isOut(m.what)) return;
       if (m.t === "here" && !(Array.isArray(m.panes) && m.panes.length <= 256 && m.panes.every(id))) return;
       if (m.t === "bye" && m.box !== undefined && !isBox(m.box)) return;
       return m as Message;
@@ -93,6 +97,10 @@ export interface Env {
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   open(url: string, name: string, features: string): Popup | null;
   hasFocus(): boolean;
+  /** An id for a window that is about to be opened. */
+  newId(): string;
+  /** This window's own id, which a reload keeps. */
+  self(): string;
   close(): void;
   focus(): void;
   /** Where a window for it would go: its size and place on screen now. */
@@ -102,7 +110,10 @@ export interface Env {
 const nameOf = (what: Out) => ("pane" in what ? `p${what.pane}` : `t${what.tab}`);
 const outNamed = (name: string): Out => (name[0] === "p" ? { pane: Number(name.slice(1)) } : { tab: Number(name.slice(1)) });
 const idOf = (key: string, what: Out) => `${key}.${nameOf(what)}`;
-const lockName = (key: string, what: Out) => `foo.out.${idOf(key, what)}`;
+/** Held by a window for as long as it is there. */
+const lockName = (key: string, win: string) => `foo.out.${key}.${win}`;
+/** Held by the window that has what it was opened for: another of the same waits. */
+const claimName = (key: string, what: Out) => `foo.has.${idOf(key, what)}`;
 
 /** Which pane or tab `#pane=N` or `#tab=N` asks for. */
 export function outOf(hash: string): Out | undefined {
@@ -123,15 +134,16 @@ const LOADS_MS = 15_000;
 const SAVED = "foo.windows";
 
 interface Saved {
-  out?: [string, string][];
+  out?: [string, string, string][];
   closed?: [string, string][];
   boxes?: Record<string, Box>;
 }
 
 interface Entry {
+  win: string;
   key: string;
   what: Out;
-  /** As the window told them. */
+  /** As the window told them, or what it was opened for. */
   panes: readonly number[];
   /** What its tab held when it said it would split: what is new there is its. */
   base?: ReadonlySet<number>;
@@ -196,71 +208,76 @@ export class Windows {
     if ("tab" in what) return [...this.panes.ofTab(what.tab), ...panes];
     const tab = base && this.panes.tabOf(panes[0] ?? what.pane);
     const split = tab === undefined ? [] : this.panes.ofTab(tab).filter((pane) => !base!.has(pane));
-    return [...(panes.length ? panes : [what.pane]), ...split];
+    return [...panes, ...split];
   }
 
-  /** The window that has this pane, if one has. */
-  holding(pane: number): Out | undefined {
+  /** The window that has `what`. */
+  private find(what: Out): [string, Entry] | undefined {
     const scope = this.panes.scope.peek();
-    for (const entry of this.entries.values()) {
-      if (entry.key === scope && this.panesOf(entry).includes(pane)) return entry.what;
-    }
+    const all = [...this.entries].filter(([, entry]) => entry.key === scope);
+    if ("tab" in what) return all.find(([, entry]) => "tab" in entry.what && entry.what.tab === what.tab);
+    const has = ([, entry]: [string, Entry]) => this.panesOf(entry).includes(what.pane);
+    return all.find(has);
   }
 
   /** False: the browser blocked it. Call it in the event that asks for it. */
   undock(what: Out): boolean {
     const key = this.panes.scope.peek();
     if (!key) return false;
-    const name = idOf(key, what);
-    if (this.entries.has(name)) return this.raise(what), true;
-    const box = this.boxes.get(name) ?? this.env.box(what);
+    if (this.find(what)) return this.raise(what), true;
+    const place = idOf(key, what);
+    const box = this.boxes.get(place) ?? this.env.box(what);
     const size = box && `,width=${Math.round(box.w)},height=${Math.round(box.h)},left=${Math.round(box.x)},top=${Math.round(box.y)}`;
     const url = `${globalThis.location?.pathname ?? "/"}#${"pane" in what ? `pane=${what.pane}` : `tab=${what.tab}`}`;
-    const popup = this.env.open(url, `foo-${name}`, `popup${size ?? ""}`);
+    const win = this.env.newId();
+    const popup = this.env.open(url, `foo-${win}`, `popup${size ?? ""}`);
     if (!popup) return false;
     // A tab takes the windows of its panes into its own.
     if ("tab" in what) {
       for (const pane of this.panes.ofTab(what.tab)) {
-        const other = this.entries.get(idOf(key, { pane }));
-        if (other) this.dock(other.what);
+        const other = [...this.entries].find(([, e]) => e.key === key && "pane" in e.what && e.what.pane === pane);
+        if (other) this.close(...other);
       }
     }
+    const name = `${key}.${win}`;
     this.popups.set(name, popup);
-    const entry: Entry = { key, what, panes: "pane" in what ? [what.pane] : [], mine: true };
+    const entry: Entry = { win, key, what, panes: "pane" in what ? [what.pane] : [], mine: true };
     this.entries.set(name, entry);
-    this.gone.delete(name);
+    this.gone.delete(place);
     // One that never says it has loaded, as a crashed one, is not waited for.
     this.leaving(name, entry, LOADS_MS);
-    this.bus.post({ t: "opened", key, what });
+    this.bus.post({ t: "opened", key, win, what });
     this.save();
     return true;
   }
 
-  /** Closes the window, and its panes are back at once. */
+  /** Closes the window that has `what`, and its panes are back at once. */
   dock(what: Out): void {
-    const key = this.panes.scope.peek();
-    const name = idOf(key, what);
-    this.bus.post({ t: "close", key, what });
+    const found = this.find(what);
+    if (found) this.close(...found);
+  }
+
+  private close(name: string, { key, win, what }: Entry): void {
+    this.bus.post({ t: "close", key, win, what });
     this.popups.get(name)?.close();
     this.drop(name);
   }
 
   /** Brings its window forward; false if there is no hand on it from here. */
   raise(what: Out): boolean {
-    const key = this.panes.scope.peek();
-    const name = idOf(key, what);
-    const entry = this.entries.get(name);
-    if (!entry) return false;
+    const [name, entry] = this.find(what) ?? [];
+    if (!name || !entry) return false;
+    const { key, win } = entry;
     let popup = this.popups.get(name);
     if (!popup && entry.mine) {
-      popup = this.env.open("", `foo-${name}`, "") ?? undefined;
+      popup = this.env.open("", `foo-${win}`, "") ?? undefined;
       // Not found by its name, which made an empty one.
       if (popup?.location.href === "about:blank") popup = void popup.close();
       if (popup) this.popups.set(name, popup);
     }
     if (popup?.closed) return this.drop(name), false;
     popup?.focus();
-    this.bus.post({ t: "raise", key, what });
+    this.bus.post({ t: "raise", key, win, what: entry.what });
     clearTimeout(this.raised?.timer);
     const timer = setTimeout(() => {
       this.raised = undefined;
@@ -299,14 +316,14 @@ export class Windows {
 
   private hear(m: Message): void {
     if (!("key" in m) || m.t === "raise") return;
-    const name = idOf(m.key, m.what);
+    const name = `${m.key}.${m.win}`;
     const entry = this.entries.get(name);
     switch (m.t) {
       case "opened":
       case "here": {
-        const found = entry ?? { key: m.key, what: m.what, panes: "pane" in m.what ? [m.what.pane] : [], mine: this.popups.has(name) };
+        const found = entry ?? { win: m.win, key: m.key, what: m.what, panes: "pane" in m.what ? [m.what.pane] : [], mine: this.popups.has(name) };
         this.entries.set(name, found);
-        this.gone.delete(name);
+        this.gone.delete(idOf(m.key, m.what));
         if (m.t === "here") {
           clearTimeout(found.going);
           found.going = found.base = undefined;
@@ -334,7 +351,7 @@ export class Windows {
         return this.drop(name);
       case "bye":
         if (!entry) return;
-        if (m.box) this.boxes.set(name, m.box);
+        if (m.box) this.boxes.set(idOf(m.key, m.what), m.box);
         if (m.dock || this.popups.get(name)?.closed) return this.drop(name);
         this.leaving(name, entry, GRACE_MS);
         return this.save();
@@ -347,7 +364,7 @@ export class Windows {
   private watch(name: string, entry: Entry): void {
     if (entry.watching || !this.env.locks) return;
     entry.watching = true;
-    void this.env.locks.request(lockName(entry.key, entry.what), { mode: "shared" }, () => {
+    void this.env.locks.request(lockName(entry.key, entry.win), { mode: "shared" }, () => {
       entry.watching = false;
       if (this.entries.get(name) !== entry) return;
       if (this.popups.get(name)?.closed) this.drop(name);
@@ -367,21 +384,20 @@ export class Windows {
     // A slow one may yet be heard of.
     if (this.popups.get(name)?.closed) this.popups.delete(name);
     this.entries.delete(name);
-    if (entry.unsure) this.gone.set(name, { key: entry.key, what: entry.what });
+    if (entry.unsure) this.gone.set(idOf(entry.key, entry.what), { key: entry.key, what: entry.what });
     // Other pages may know of it only from hearsay.
-    if (entry.mine) this.bus.post({ t: "dropped", key: entry.key, what: entry.what });
+    if (entry.mine) this.bus.post({ t: "dropped", key: entry.key, win: entry.win, what: entry.what });
     this.save();
   }
 
   private save(): void {
     this.changed.value = this.changed.peek() + 1;
-    const pairs = (all: Iterable<{ key: string; what: Out }>) => [...all].map(({ key, what }): [string, string] => [key, nameOf(what)]);
     try {
       this.env.storage.setItem(
         SAVED,
         JSON.stringify({
-          out: pairs([...this.entries.values()].filter((entry) => entry.mine)),
-          closed: pairs(this.gone.values()),
+          out: [...this.entries.values()].filter((entry) => entry.mine).map((e): [string, string, string] => [e.key, nameOf(e.what), e.win]),
+          closed: [...this.gone.values()].map(({ key, what }): [string, string] => [key, nameOf(what)]),
           boxes: Object.fromEntries(this.boxes),
         } satisfies Saved),
       );
@@ -392,18 +408,20 @@ export class Windows {
 
   /** What this page had open before it was reloaded. */
   private load(): void {
-    let out: [string, Out][] = [];
+    let out: [string, Out, string][] = [];
     try {
       const saved = Object(JSON.parse(this.env.storage.getItem(SAVED) ?? "{}")) as Saved;
-      const read = (pairs: Saved["out"]) => (pairs ?? []).map(([key, name]): [string, Out] => [key, outNamed(name)]).filter(([, what]) => isOut(what));
-      out = read(saved.out);
-      for (const [key, what] of read(saved.closed)) this.gone.set(idOf(key, what), { key, what });
+      out = (saved.out ?? []).map(([key, name, win]): [string, Out, string] => [key, outNamed(name), win]).filter(([, what, win]) => isOut(what) && isName(win));
+      for (const [key, name] of saved.closed ?? []) {
+        const what = outNamed(name);
+        if (isOut(what)) this.gone.set(idOf(key, what), { key, what });
+      }
       for (const [name, box] of Object.entries(saved.boxes ?? {})) if (isBox(box)) this.boxes.set(name, box);
     } catch {
       // Spoilt, or refused.
     }
-    for (const [key, what] of out) {
-      this.entries.set(idOf(key, what), { key, what, panes: "pane" in what ? [what.pane] : [], mine: true, unsure: true });
+    for (const [key, what, win] of out) {
+      this.entries.set(`${key}.${win}`, { win, key, what, panes: "pane" in what ? [what.pane] : [], mine: true, unsure: true });
     }
     if (!out.length) return;
     const unsure = () => [...this.entries].filter(([, entry]) => entry.unsure);
@@ -413,7 +431,7 @@ export class Windows {
     }
     void this.env.locks.query().then(({ held }) => {
       for (const [name, entry] of unsure()) {
-        const lock = lockName(entry.key, entry.what);
+        const lock = lockName(entry.key, entry.win);
         if (!held?.some((h) => h.name === lock && h.mode === "exclusive")) this.drop(name);
         else this.watch(name, entry);
       }
@@ -429,8 +447,10 @@ export class Own {
   readonly panes = signal<ReadonlySet<number>>(new Set());
   private key = "";
   private release?: () => void;
+  private unclaim?: () => void;
   private held = false;
   private readonly saved: string;
+  private readonly win: string;
 
   constructor(
     readonly what: Out,
@@ -438,6 +458,7 @@ export class Own {
     private readonly bus: Bus,
   ) {
     this.saved = `foo.own.${nameOf(what)}`;
+    this.win = env.self();
     if ("pane" in what) this.panes.value = new Set([what.pane]);
     bus.on((m) => this.hear(m));
   }
@@ -445,6 +466,18 @@ export class Own {
   /** Whether the pane, in the tab `tab`, is shown here. */
   shows(pane: number, tab: number | undefined): boolean {
     return "tab" in this.what ? tab === this.what.tab : this.panes.value.has(pane);
+  }
+
+  /** The host's panes and the tab of each are as told, with the keyboard at `focused`. */
+  settle(panes: ReadonlyMap<number, number>, focused: number): void {
+    if (this.state.peek() === "gone") return;
+    const { what } = this;
+    const here = [...panes].filter(([pane, tab]) => this.shows(pane, tab)).map(([pane]) => pane);
+    if (!here.length) return this.end();
+    if ("tab" in what) return;
+    // One that another client moved to another tab goes back to the main page.
+    const kept = panes.get(here.includes(focused) ? focused : here[0]!);
+    for (const pane of here) if (panes.get(pane) !== kept) this.drop(pane);
   }
 
   /** The host's panes are known, under `key`. */
@@ -475,23 +508,24 @@ export class Own {
     const panes = new Set(this.panes.peek());
     if (!panes.delete(pane)) return;
     this.panes.value = panes;
+    if ("pane" in this.what && this.what.pane === pane) this.unclaim?.();
     this.tell();
   }
 
   /** Before a shell is split off here, so that the main page does not show it. */
   splitting(): void {
-    if (this.key) this.bus.post({ t: "splitting", key: this.key, what: this.what });
+    if (this.key) this.bus.post({ t: "splitting", key: this.key, win: this.win, what: this.what });
   }
 
   /** Says what is here, if the split came to nothing or not. */
   tell(): void {
     this.save();
-    if (this.key && this.held) this.bus.post({ t: "here", key: this.key, what: this.what, panes: [...this.panes.peek()] });
+    if (this.key && this.held) this.bus.post({ t: "here", key: this.key, win: this.win, what: this.what, panes: [...this.panes.peek()] });
   }
 
   /** The window is going, perhaps to be back. */
   leaving(dock = false): void {
-    if (this.key && this.held) this.bus.post({ t: "bye", key: this.key, what: this.what, box: this.env.box(this.what), ...(dock && { dock }) });
+    if (this.key && this.held) this.bus.post({ t: "bye", key: this.key, win: this.win, what: this.what, box: this.env.box(this.what), ...(dock && { dock }) });
   }
 
   dock(): void {
@@ -501,12 +535,13 @@ export class Own {
 
   /** This window has come to the front. */
   came(): void {
-    if (this.key && this.held) this.bus.post({ t: "front", key: this.key, what: this.what });
+    if (this.key && this.held) this.bus.post({ t: "front", key: this.key, win: this.win, what: this.what });
   }
 
   /** The host has none of it any more. */
   end(): void {
     this.state.value = "gone";
+    this.unclaim?.();
     this.release?.();
   }
 
@@ -519,35 +554,40 @@ export class Own {
     }
   }
 
-  /** The lock is held for as long as the window is there. */
+  /** What it was opened for is claimed first, then the window's own lock. */
   private async hold(): Promise<void> {
     const { locks } = this.env;
     const ended = () => this.state.peek() === "gone";
     const got = () => {
       if (ended()) return false;
+      // Before it is told of, so that whoever hears may wait on the lock.
+      void locks?.request(lockName(this.key, this.win), {}, () => new Promise<void>((resolve) => (this.release = resolve)));
       this.held = true;
       this.state.value = "open";
       this.tell();
       return true;
     };
-    if (!locks) return void got();
-    const name = lockName(this.key, this.what);
-    const { held } = await locks.query();
-    if (ended()) return;
-    if (held?.some((h) => h.name === name && h.mode === "exclusive")) this.state.value = "elsewhere";
-    void locks.request(name, {}, () => {
-      if (!got()) return;
-      return new Promise<void>((resolve) => (this.release = resolve));
-    });
+    // One that has let its pane go has nothing to claim.
+    if (!locks || ("pane" in this.what && !this.panes.peek().has(this.what.pane))) return void got();
+    const claim = (now: boolean): void =>
+      void locks.request(claimName(this.key, this.what), now ? { ifAvailable: true } : {}, (lock) => {
+        if (!lock) {
+          this.state.value = "elsewhere";
+          return claim(false);
+        }
+        if (!got()) return;
+        return new Promise<void>((resolve) => (this.unclaim = resolve));
+      });
+    claim(true);
   }
 
   private hear(m: Message): void {
     if (m.t === "who") return this.state.peek() === "open" ? this.tell() : undefined;
-    if (!("key" in m) || m.key !== this.key || nameOf(m.what) !== nameOf(this.what)) return;
+    if (!("key" in m) || m.key !== this.key || m.win !== this.win) return;
     if (m.t === "close") this.env.close();
     else if (m.t === "raise") {
       this.env.focus();
-      if (this.env.hasFocus()) this.bus.post({ t: "front", key: this.key, what: this.what });
+      if (this.env.hasFocus()) this.came();
     }
   }
 }

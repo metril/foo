@@ -7,6 +7,9 @@ import { Workspace } from "./workspace.ts";
 import "./theme.css";
 import "./window.css";
 
+/** Not a secret: only to tell windows apart, also where `randomUUID` is not. */
+const newId = () => Math.random().toString(36).slice(2, 10);
+
 /** What the windows of this browser are made of; `own` for one opened for a pane or tab. */
 function browser(own?: Out): Env {
   return {
@@ -24,6 +27,11 @@ function browser(own?: Out): Env {
       if (!window.closed) location.replace(location.pathname + location.search);
     },
     focus: () => window.focus(),
+    newId,
+    self: () => {
+      if (!window.name.startsWith("foo-")) window.name = `foo-${newId()}`;
+      return window.name.slice(4);
+    },
     box: (what) => {
       if (own) return { x: screenX, y: screenY, w: innerWidth, h: innerHeight };
       const drawn = document.querySelector("pane" in what ? `.pane[data-pane="${what.pane}"]` : ".panes")?.getBoundingClientRect();
