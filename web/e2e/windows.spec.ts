@@ -439,6 +439,7 @@ for (const how of ["the keyboard leaves its pane", "\"Show it here\" is pressed"
     await page.keyboard.type("echo to-");
     const own = await arrive();
     await expect(own.getByRole("status")).toHaveText("It is open in another window.");
+    await expect(own.getByRole("button", { name: "Show it here" })).toBeFocused();
     await page.keyboard.type("its-$((1+1))\r");
     await expect(panes(page)).toHaveCount(2);
     await expect(pane(page, second).locator(".xterm-rows")).toContainText("to-its-2");

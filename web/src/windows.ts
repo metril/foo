@@ -19,7 +19,8 @@ export interface Box {
  * login ever is.
  */
 export type Message =
-  | { t: "who" }
+  /** `page`: a main page asks, which may not know of a window that waits. */
+  | { t: "who"; page?: boolean }
   | { t: "logout" | "login" }
   | { t: "opened" | "splitting" | "close" | "dropped" | "raise" | "front" | "wait" | "free"; key: string; win: string; what: Out }
   | { t: "here"; key: string; win: string; what: Out; panes: number[]; arriving?: boolean; take?: boolean }
@@ -211,7 +212,7 @@ export class Windows {
     });
     this.load();
     bus.on((m) => this.hear(m));
-    bus.post({ t: "who" });
+    bus.post({ t: "who", page: true });
   }
 
   /** The panes that have windows of panes: a tab's window leaves them be. */
@@ -339,6 +340,12 @@ export class Windows {
     }
   }
 
+  /** This page is going: what waits for it no longer has to. */
+  unload(): void {
+    for (const { key, win, what } of this.waiting.values()) this.bus.post({ t: "free", key, win, what });
+    this.waiting.clear();
+  }
+
   /** The focus went elsewhere, as to a window that was raised. */
   blurred(): void {
     clearTimeout(this.raised?.timer);
@@ -346,7 +353,7 @@ export class Windows {
 
   private ask(): void {
     for (const [name, entry] of this.entries) this.leaving(name, entry, ANSWER_MS);
-    this.bus.post({ t: "who" });
+    this.bus.post({ t: "who", page: true });
   }
 
   private hear(m: Message): void {
@@ -666,7 +673,13 @@ export class Own {
   }
 
   private hear(m: Message): void {
-    if (m.t === "who") return this.state.peek() === "open" ? this.tell() : undefined;
+    if (m.t === "who") {
+      if (this.state.peek() === "open") return this.tell();
+      // The page it waited for may be gone: it says that it is there again.
+      if (!m.page || this.state.peek() !== "waiting") return;
+      this.state.value = "open";
+      return this.tell("arriving");
+    }
     if (!("key" in m) || m.key !== this.key) return;
     if (m.win !== this.win) {
       if (!("pane" in m.what)) return;

@@ -468,6 +468,26 @@ it("makes a late window wait while its pane is typed in, until the keyboard leav
   expect([c.own.state.value, a.hidden(), b.hidden()]).toEqual(["open", [1], [1]]);
 });
 
+it.each([
+  ["reloads", true],
+  ["closes", false],
+])("has a waiting window take its pane once the page typed in %s", async (_, again) => {
+  const { world, a, c } = await late();
+  a.windows.unload();
+  a.at.gone();
+  const next = again ? main(world, a.at.session) : undefined;
+  await settle();
+  expect([c.own.state.value, next?.hidden()]).toEqual(["open", next && [1]]);
+});
+
+it("has a waiting window say so again to a page that asks, as after a crash", async () => {
+  const { world, a, c } = await late();
+  a.at.gone();
+  const next = main(world, a.at.session);
+  await settle();
+  expect([c.own.state.value, next.hidden()]).toEqual(["open", [1]]);
+});
+
 it("lets a late window take its pane when asked to", async () => {
   const { a, c } = await late();
   c.own.take();

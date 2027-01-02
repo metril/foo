@@ -52,7 +52,8 @@ if (what) {
   addEventListener("pageshow", (event) => event.persisted && own.tell());
   addEventListener("focus", () => own.came());
 } else {
-  workspace.openWindows(browser(), bus);
+  const windows = workspace.openWindows(browser(), bus);
+  addEventListener("pagehide", () => windows.unload());
 }
 link.tell = (t) => bus.post({ t });
 bus.on(({ t }) => {

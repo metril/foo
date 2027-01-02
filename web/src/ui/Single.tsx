@@ -60,6 +60,10 @@ export function Single({ link, workspace, terminals }: { link: Link; workspace: 
     else if (state === "open" && waited.current) arrangement.focus(arrangement.focused.peek());
   }, [state]);
 
+  // The one thing there is to press.
+  const take = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => take.current?.focus(), [state]);
+
   useLayoutEffect(() => {
     if (ui.said.peek()?.pane !== focused) ui.said.value = undefined;
   }, [focused]);
@@ -69,7 +73,7 @@ export function Single({ link, workspace, terminals }: { link: Link; workspace: 
     return (
       <div class="status">
         <p role="status">It is open in another window.</p>
-        <button onClick={() => own.take()}>Show it here</button>
+        <button ref={take} onClick={() => own.take()}>Show it here</button>
       </div>
     );
   }
