@@ -82,8 +82,7 @@ impl Host {
             Fish => {}
         }
         if kind == Zsh {
-            // Ubuntu's zshrc would ask about folders it does not trust.
-            host.file(".zshenv", "skip_global_compinit=1\n");
+            host.file(".zshenv", "");
         }
         host
     }
@@ -119,7 +118,13 @@ impl Host {
         let path = self.home().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let out = self.fx.dir.join("o");
-        fs::write(path, text.replace("$OUT", out.to_str().unwrap())).unwrap();
+        let mut text = text.replace("$OUT", out.to_str().unwrap());
+        // Ubuntu's zshrc runs compinit, which asks about folders it does not
+        // trust, as on a CI runner, and takes the next key typed as the answer.
+        if path.ends_with(".zshenv") {
+            text.insert_str(0, "skip_global_compinit=1\n");
+        }
+        fs::write(path, text).unwrap();
     }
 
     fn integration(&self, on: bool) {
@@ -352,7 +357,7 @@ fn the_environment_is_as_without_foo() {
             let zd = host.home().join("zd");
             let mut env = vec![];
             if given {
-                host.file("zd/.zshenv", "skip_global_compinit=1\n");
+                host.file("zd/.zshenv", "");
                 host.file("zd/.zshrc", "");
                 env = vec![
                     ("ZDOTDIR", zd.to_str().unwrap()),
