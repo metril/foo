@@ -7,7 +7,7 @@ import { prefs } from "../list.ts";
 import type { State } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
-import { Row, useStates, useTree, useViews } from "./rows.tsx";
+import { Row, useRepeats, useStates, useTree, useViews } from "./rows.tsx";
 
 /** The height of a line of sessions, as in the style sheet. */
 const LINE = 30;
@@ -24,6 +24,7 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
   const focused = workspace.arrangement.focused.value;
   const each = sessions.map((s) => views.session(s, s.session === current ? focused : undefined));
   const states = useStates(each, [sessions, host?.user, focused]);
+  const same = useRepeats([sessions.map((s, i) => [`s${s.session}`, each[i]!] as const)]);
   const renaming = ui.renaming.value;
   const drag = ui.drag.value;
   const strip = useRef<HTMLDivElement>(null);
@@ -90,6 +91,7 @@ export function SessionBar({ link, workspace, over }: { link: Link; workspace: W
                 view={each[i]!}
                 level={2}
                 bar
+                same={same.has(key)}
                 stop={stop === key}
                 current={id === current}
                 line={drag?.line?.key === key ? (drag.line.after ? "after" : "before") : undefined}

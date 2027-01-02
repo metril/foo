@@ -81,11 +81,13 @@ export interface RowProps {
   /** A dragged pane would land in this session. */
   drop?: boolean;
   renaming?: boolean;
+  /** Another row would read the same: its folder tells them apart. */
+  same?: boolean;
   /** The keyboard goes back to the row when the name is done. */
   back?(key: string): void;
 }
 
-export function Row({ workspace, of, kind, id, view, level, stop, bar, current, expanded, line, drop, renaming, back }: RowProps) {
+export function Row({ workspace, of, kind, id, view, level, stop, bar, current, expanded, line, drop, renaming, same, back }: RowProps) {
   const now = view.value;
   if (!now) return null;
   const { arrangement } = workspace;
@@ -109,6 +111,7 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
   }
   // A pane asks since a time, which says how long it has waited.
   const words = kind === "pane" && now.state === "needs" && now.since ? `${now.words} ${agesOf(workspace).of(now.since)}` : now.words;
+  const dir = same ? (now.folder.split("/").filter(Boolean).at(-1) ?? now.folder) : "";
   const tip = [now.name, now.folder, bar ? words : ""].filter(Boolean).join("\n");
   return (
     <button
@@ -119,13 +122,14 @@ export function Row({ workspace, of, kind, id, view, level, stop, bar, current, 
       aria-level={level}
       aria-current={current ? "true" : undefined}
       aria-expanded={expanded}
-      aria-label={bar && words ? `${now.name}, ${words}` : undefined}
+      aria-label={dir || (bar && words) ? [now.name, dir, words].filter(Boolean).join(", ") : undefined}
       tabIndex={stop ? 0 : -1}
       title={tip}
       style={bar ? undefined : { paddingLeft: `${12 + 18 * (level - 2)}px` }}
     >
       <Icon name={now.icon} />
       <span class="name" dir="auto">{now.name}</span>
+      {dir && <span class="folder" dir="auto">{dir}</span>}
       {!bar && words && <span class="state">{words}</span>}
     </button>
   );
@@ -448,4 +452,29 @@ export function useStates(views: readonly ReadonlySignal<View | undefined>[], ma
     held.current = { made, states: computed(() => views.map((view) => view.value?.state ?? "").join()) };
   }
   return held.current.states.value.split(",") as State[];
+}
+
+/** A row's key and its view. */
+export type Keyed = readonly [string, ReadonlySignal<View | undefined>];
+
+/**
+ * The keys of the rows that read as another of their group does. One signal of
+ * them all, so that a name that changes none of this draws one row.
+ */
+export function useRepeats(groups: readonly (readonly Keyed[])[]): ReadonlySet<string> {
+  const held = useRef<{ made: readonly Keyed[]; keys: ReadonlySignal<string> }>(undefined);
+  const made = groups.flat();
+  if (!held.current || held.current.made.length !== made.length || made.some(([key, view], i) => held.current!.made[i]![0] !== key || held.current!.made[i]![1] !== view)) {
+    const keys = computed(() =>
+      groups
+        .flatMap((group) => {
+          const count = new Map<string | undefined, number>();
+          for (const [, view] of group) count.set(view.value?.name, (count.get(view.value?.name) ?? 0) + 1);
+          return group.flatMap(([key, view]) => (count.get(view.value?.name)! > 1 ? [key] : []));
+        })
+        .join(),
+    );
+    held.current = { made, keys };
+  }
+  return new Set(held.current.keys.value.split(","));
 }

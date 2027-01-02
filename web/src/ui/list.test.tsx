@@ -471,3 +471,33 @@ it("does not take the Return that confirms a composition for the end of a name",
   act(() => void input.dispatchEvent(confirm));
   expect([server.all("rename"), document.activeElement === input]).toEqual([[], true]);
 });
+
+const folders = () => items().map((item) => [item.dataset.key, item.querySelector(".folder")?.textContent ?? ""]).filter(([, f]) => f);
+
+it("shows the folder's last part on rows that would read the same, and on no other", () => {
+  const { event } = page([[[1]], [[2]], [[3]]], { names: { 3: "api" } });
+  expect(folders()).toEqual([["s1", "api"], ["s2", "api"]]);
+  event(2, { case: "cwd", value: "/home/ann" });
+  expect(folders()).toEqual([["s1", "api"], ["s2", "~"]]);
+  // Only letters of the name, and only the name is renamed.
+  expect(row("s1").getAttribute("aria-label")).toBe("bash, api");
+  focus("s3");
+  press("b");
+  expect(at()).toBe("s1");
+  press("F2");
+  expect((document.activeElement as HTMLInputElement).value).toBe("bash");
+  press("Escape");
+  // No longer the same.
+  event(0, { case: "session", value: sessionsOf([[[1]]], { 1: "build" })[0] });
+  expect([folders(), row("s2").getAttribute("aria-label")]).toEqual([[], null]);
+});
+
+it("does the same for panes of one session, and for the entries of a bar", () => {
+  page([[[1, 2]], [[3]]], { names: { 1: "work", 3: "other" } });
+  expect(folders()).toEqual([["p1", "api"], ["p2", "api"]]);
+  act(() => render(null, document.body));
+  act(() => setPrefs({ side: "top" }));
+  page([[[1]], [[2]], [[3]]], { names: { 3: "api" } });
+  expect(folders()).toEqual([["s1", "api"], ["s2", "api"]]);
+  expect(row("s1").getAttribute("aria-label")).toBe("bash, api");
+});

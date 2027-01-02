@@ -7,7 +7,7 @@ import { prefs, setPrefs, WIDTH, widthWithin } from "../list.ts";
 import { panesOf } from "../model/status.ts";
 import type { Workspace } from "../workspace.ts";
 import { Icon } from "./icons.tsx";
-import { Row, useStates, useTree, useViews } from "./rows.tsx";
+import { Row, type Keyed, useRepeats, useStates, useTree, useViews } from "./rows.tsx";
 
 /** With more sessions than this, the idle ones fold into one row. */
 const MANY = 6;
@@ -54,14 +54,28 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
     back,
   });
 
+  /** A session with more than one pane shows them while it is the shown one. */
+  const inside = (i: number) => {
+    const { session, tabs } = sessions[i]!;
+    return shownNow(session) && (tabs.length > 1 || panesOf(tabs[0]?.root).length > 1);
+  };
+  // A tab's only pane has no row: it would say the tab's name again.
+  const paneRows = (i: number) =>
+    !inside(i) || shut.has(sessions[i]!.session)
+      ? []
+      : sessions[i]!.tabs.flatMap((tab) => {
+          const panes = panesOf(tab.root);
+          return panes.length < 2 ? [] : panes.map((pane): Keyed => [`p${pane}`, views.pane(pane)]);
+        });
+  const same = useRepeats([sessions.map((s, i): Keyed => [`s${s.session}`, each[i]!]), ...sessions.map((_, i) => paneRows(i))]);
+
   const list: ComponentChildren[] = [];
   sessions.forEach((session, i) => {
     if (!visible[i]) return;
     const id = session.session;
     const panes = session.tabs.map((tab) => panesOf(tab.root));
     const several = session.tabs.length > 1;
-    const inside = shownNow(id) && (several || (panes[0]?.length ?? 0) > 1);
-    const open = inside && !shut.has(id);
+    const open = inside(i) && !shut.has(id);
     list.push(
       <Row
         key={`s${id}`}
@@ -71,7 +85,8 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
         view={each[i]!}
         level={2}
         current={id === current}
-        expanded={inside ? open : undefined}
+        expanded={inside(i) ? open : undefined}
+        same={same.has(`s${id}`)}
         drop={!!drag?.over && "session" in drag.over && drag.over.session === id}
         renaming={!!named(id)}
       />,
@@ -83,10 +98,9 @@ export function SessionList({ link, workspace, over }: { link: Link; workspace: 
         const naming = !!renaming && "tab" in renaming && !!renaming.list && renaming.tab === tab.tab;
         list.push(<Row key={key} {...common(key)} kind="tab" id={tab.tab} view={views.tab(tab)} level={3} renaming={naming} />);
       }
-      // A tab's only pane would say the tab's name again.
       if (panes[t]!.length < 2) return;
       for (const pane of panes[t]!) {
-        list.push(<Row key={`p${pane}`} {...common(`p${pane}`)} kind="pane" id={pane} view={views.pane(pane)} level={several ? 4 : 3} />);
+        list.push(<Row key={`p${pane}`} {...common(`p${pane}`)} kind="pane" id={pane} view={views.pane(pane)} level={several ? 4 : 3} same={same.has(`p${pane}`)} />);
       }
     });
   });

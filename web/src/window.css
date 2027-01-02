@@ -223,6 +223,22 @@ button.row:focus-visible {
   text-align: left;
 }
 
+/* After a name that another row has too; it gives way before the name does. */
+.row .name:has(+ .folder) {
+  flex: 0 1 auto;
+}
+
+.row .folder {
+  flex: 1 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .row .state {
   flex: none;
   color: var(--muted);
@@ -358,6 +374,11 @@ button.row:focus-visible {
 
 .bar .row .name {
   flex: 0 1 auto;
+}
+
+.bar .row .folder {
+  flex-grow: 0;
+  max-width: 10ch;
 }
 
 .bar .row svg {
