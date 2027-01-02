@@ -69,7 +69,7 @@ export function Single({ link, workspace, terminals }: { link: Link; workspace: 
     <div class="window single">
       <main>
         <Outdated link={link} />
-        {!arrangement.shown.value.length && <p class="status" role="status">{lost ? "Reconnecting…" : "Connecting…"}</p>}
+        {!arrangement.shown.value.length && <p class="status" role="status">{lost ? "Reconnecting…" : own.away.value.size ? "Its panes are in other windows." : "Connecting…"}</p>}
         <Panes workspace={workspace} host={link.host.value} terminals={terminals} note={lost ? "Reconnecting…" : link.error.value} />
       </main>
       <PaneMenu />

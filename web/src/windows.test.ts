@@ -370,6 +370,36 @@ it("lets a second page have a pane whose window went before it had said anything
   expect(b.hidden()).toEqual([]);
 });
 
+it("takes the window of a pane's split into the tab's window", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 2 });
+  const c = child(world, { pane: 2 });
+  await settle();
+  change((now) => now.set(5, 10));
+  c.own.add(5);
+  change((now) => now.delete(2));
+  await settle();
+  a.windows.undock({ tab: 10 });
+  await settle();
+  expect([c.at.closed, a.hidden()]).toEqual([true, [1, 5]]);
+});
+
+it("leaves a pane with its own window when another client moves it into a tab's window", async () => {
+  const world = browser();
+  const a = main(world);
+  a.windows.undock({ pane: 3 });
+  const own = child(world, { pane: 3 });
+  a.windows.undock({ tab: 10 });
+  const tab = child(world, { tab: 10 });
+  await settle();
+  change((now) => now.set(3, 10));
+  expect([own.shows(), tab.shows()]).toEqual([[3], [1, 2]]);
+  own.own.dock();
+  await settle();
+  expect([tab.shows(), a.hidden()]).toEqual([[1, 2, 3], [1, 2, 3]]);
+});
+
 it("opens another window for a pane that has left its first", async () => {
   const world = browser();
   const a = main(world);
@@ -389,4 +419,124 @@ it("opens another window for a pane that has left its first", async () => {
   await settle();
   expect(world.popups).toHaveLength(2);
   expect([again.shows(), c.shows(), a.hidden()]).toEqual([[2], [5], [2, 5]]);
+});
+
+/** A small generator, so that a failure is seen again from its seed. */
+function random(seed: number): (n: number) => number {
+  let state = seed;
+  return (n) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((state / 2 ** 32) * n);
+  };
+}
+
+/** Anything a person, another client or a browser can do, then quiet. */
+async function run(seed: number): Promise<void> {
+  const next = random(seed);
+  const pick = <T>(list: readonly T[]) => (list.length ? list[next(list.length)] : undefined);
+  panes.value = new Map([[1, 10], [2, 10], [3, 30], [4, 30]]);
+  let pane = 4;
+  let tab = 30;
+  const world = browser();
+  const mains = [main(world)];
+  const children: ReturnType<typeof child>[] = [];
+  const loaded = new Set<string>();
+  const done: string[] = [];
+  const living = () => children.filter((c) => !c.at.closed);
+  const pending = () => world.popups.filter((p) => !p.closed && !loaded.has(p.name));
+  const load = (popup: (typeof world.popups)[number]) => {
+    loaded.add(popup.name);
+    const [kind, n] = popup.url.split("#")[1]!.split("=");
+    const what = kind === "pane" ? { pane: Number(n) } : { tab: Number(n) };
+    children.push(child(world, what, undefined, popup.name));
+  };
+  const settled = async () => {
+    for (let i = 0; i < 4; i++) {
+      for (const popup of pending()) load(popup);
+      await settle();
+      for (const c of living()) {
+        c.shows();
+        if (c.own.state.value === "gone") c.at.env.close();
+      }
+      await wait(30_000);
+      for (const m of mains) m.windows.focused();
+      await settle();
+    }
+  };
+  const steps: Record<string, () => void> = {
+    undock: () => {
+      const m = pick(mains)!;
+      const here = [...panes.value.keys()].filter((p) => !m.windows.hidden.value.has(p));
+      const p = pick(here);
+      if (p !== undefined) m.windows.undock(next(3) ? { pane: p } : { tab: panes.value.get(p)! });
+    },
+    load: () => {
+      const popup = pick(pending());
+      if (popup) load(popup);
+    },
+    unloaded: () => {
+      const popup = pick(pending());
+      if (popup) popup.closed = true;
+    },
+    split: () => {
+      const c = pick(living().filter((w) => w.shows().length));
+      if (!c) return;
+      const beside = pick(c.shows())!;
+      c.own.splitting();
+      change((now) => now.set(++pane, now.get(beside)!));
+      c.own.add(pane);
+    },
+    end: () => {
+      const p = pick([...panes.value.keys()]);
+      if (p !== undefined && panes.value.size > 1) change((now) => now.delete(p));
+    },
+    move: () => {
+      const p = pick([...panes.value.keys()]);
+      if (p !== undefined) change((now) => now.set(p, next(2) ? ++tab : pick([...now.values()])!));
+    },
+    dock: () => pick(living())?.own.dock(),
+    dockThere: () => {
+      const m = pick(mains)!;
+      const what = pick(m.windows.out.value);
+      if (what) m.windows.dock(what);
+    },
+    closeWindow: () => pick(living())?.at.env.close(),
+    crash: () => pick(living())?.at.gone(),
+    reload: () => {
+      const c = pick(living());
+      if (!c) return;
+      c.at.gone();
+      children.push(child(world, c.what, c.at.session, c.at.name));
+    },
+    second: () => void (mains.length < 3 && mains.push(main(world))),
+    reloadMain: () => {
+      const i = next(mains.length);
+      mains[i]!.at.gone();
+      mains[i] = main(world, mains[i]!.at.session);
+    },
+  };
+  const names = Object.keys(steps);
+  for (let i = 0; i < 40; i++) {
+    const name = pick(names)!;
+    done.push(name);
+    steps[name]!();
+    // Sometimes the next comes before the last is heard.
+    if (next(3)) await settle();
+    if (!next(4)) {
+      await settled();
+      for (const m of mains) {
+        for (const p of panes.value.keys()) {
+          const places = (m.windows.hidden.value.has(p) ? 0 : 1) + living().filter((c) => c.shows().includes(p)).length;
+          expect(places, `seed ${seed}, pane ${p}, page ${mains.indexOf(m)}, after ${done.join(" ")}`).toBe(1);
+        }
+      }
+    }
+  }
+  for (const m of mains) m.at.gone();
+  for (const c of living()) c.at.gone();
+  vi.clearAllTimers();
+}
+
+it("shows every pane in exactly one place, whatever happens", async () => {
+  for (let seed = 1; seed <= 300; seed++) await run(seed);
 });

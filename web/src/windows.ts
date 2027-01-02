@@ -195,7 +195,9 @@ export class Windows {
     this.closed = computed(() => here(this.gone).map((entry) => entry.what).filter((what) => panes.has(what)));
     let last: ReadonlySet<number> = new Set();
     this.hidden = computed(() => {
-      const now = new Set(here(this.entries).flatMap((entry) => this.panesOf(entry)));
+      const entries = here(this.entries);
+      const alone = this.alone(entries);
+      const now = new Set(entries.flatMap((entry) => this.panesOf(entry, alone)));
       if (now.size !== last.size || [...now].some((pane) => !last.has(pane))) last = now;
       return last;
     });
@@ -204,20 +206,29 @@ export class Windows {
     bus.post({ t: "who" });
   }
 
-  private panesOf({ what, panes, base }: Entry): number[] {
-    if ("tab" in what) return [...this.panes.ofTab(what.tab), ...panes];
+  /** The panes that have windows of panes: a tab's window leaves them be. */
+  private alone(entries: readonly Entry[]): ReadonlySet<number> {
+    return new Set(entries.flatMap((entry) => ("pane" in entry.what ? this.panesOf(entry) : [])));
+  }
+
+  private panesOf({ what, panes, base }: Entry, alone?: ReadonlySet<number>): number[] {
+    if ("tab" in what) {
+      // What the host has not told of yet is where the window says.
+      const untold = panes.filter((pane) => this.panes.tabOf(pane) === undefined);
+      return [...this.panes.ofTab(what.tab).filter((pane) => !alone?.has(pane)), ...untold];
+    }
     const tab = base && this.panes.tabOf(panes[0] ?? what.pane);
     const split = tab === undefined ? [] : this.panes.ofTab(tab).filter((pane) => !base!.has(pane));
     return [...panes, ...split];
   }
 
-  /** The window that has `what`. */
+  /** The window that has `what`: for a pane, its own before that of its tab. */
   private find(what: Out): [string, Entry] | undefined {
     const scope = this.panes.scope.peek();
     const all = [...this.entries].filter(([, entry]) => entry.key === scope);
     if ("tab" in what) return all.find(([, entry]) => "tab" in entry.what && entry.what.tab === what.tab);
     const has = ([, entry]: [string, Entry]) => this.panesOf(entry).includes(what.pane);
-    return all.find(has);
+    return all.find((pair) => "pane" in pair[1].what && has(pair)) ?? all.find(has);
   }
 
   /** False: the browser blocked it. Call it in the event that asks for it. */
@@ -235,8 +246,8 @@ export class Windows {
     // A tab takes the windows of its panes into its own.
     if ("tab" in what) {
       for (const pane of this.panes.ofTab(what.tab)) {
-        const other = [...this.entries].find(([, e]) => e.key === key && "pane" in e.what && e.what.pane === pane);
-        if (other) this.close(...other);
+        const other = this.find({ pane });
+        if (other && "pane" in other[1].what) this.close(...other);
       }
     }
     const name = `${key}.${win}`;
@@ -445,6 +456,9 @@ export class Own {
   readonly state = signal<"open" | "elsewhere" | "gone">("open");
   /** Its panes: the one it was opened for, and those split off it here. */
   readonly panes = signal<ReadonlySet<number>>(new Set());
+  /** For a tab's window: what windows of panes have, which it leaves to them. */
+  readonly away = signal<ReadonlySet<number>>(new Set());
+  private readonly others = new Map<string, { panes: number[]; watching?: boolean; going?: ReturnType<typeof setTimeout> }>();
   private key = "";
   private release?: () => void;
   private unclaim?: () => void;
@@ -465,16 +479,19 @@ export class Own {
 
   /** Whether the pane, in the tab `tab`, is shown here. */
   shows(pane: number, tab: number | undefined): boolean {
-    return "tab" in this.what ? tab === this.what.tab : this.panes.value.has(pane);
+    return "tab" in this.what ? tab === this.what.tab && !this.away.value.has(pane) : this.panes.value.has(pane);
   }
 
   /** The host's panes and the tab of each are as told, with the keyboard at `focused`. */
   settle(panes: ReadonlyMap<number, number>, focused: number): void {
     if (this.state.peek() === "gone") return;
     const { what } = this;
-    const here = [...panes].filter(([pane, tab]) => this.shows(pane, tab)).map(([pane]) => pane);
+    if ("tab" in what) {
+      if (![...panes.values()].includes(what.tab)) this.end();
+      return;
+    }
+    const here = [...panes.keys()].filter((pane) => this.panes.peek().has(pane));
     if (!here.length) return this.end();
-    if ("tab" in what) return;
     // One that another client moved to another tab goes back to the main page.
     const kept = panes.get(here.includes(focused) ? focused : here[0]!);
     for (const pane of here) if (panes.get(pane) !== kept) this.drop(pane);
@@ -565,6 +582,8 @@ export class Own {
       this.held = true;
       this.state.value = "open";
       this.tell();
+      // The windows of panes say what a tab's window is to leave to them.
+      if ("tab" in this.what) this.bus.post({ t: "who" });
       return true;
     };
     // One that has let its pane go has nothing to claim.
@@ -583,11 +602,48 @@ export class Own {
 
   private hear(m: Message): void {
     if (m.t === "who") return this.state.peek() === "open" ? this.tell() : undefined;
-    if (!("key" in m) || m.key !== this.key || m.win !== this.win) return;
+    if (!("key" in m) || m.key !== this.key) return;
+    if (m.win !== this.win) return "tab" in this.what && "pane" in m.what ? this.heed(m) : undefined;
     if (m.t === "close") this.env.close();
     else if (m.t === "raise") {
       this.env.focus();
       if (this.env.hasFocus()) this.came();
     }
+  }
+
+  /** What a tab's window hears of the window of a pane. */
+  private heed(m: Extract<Message, { win: string }>): void {
+    const other = this.others.get(m.win);
+    if (m.t === "here") {
+      const now = other ?? { panes: [] };
+      clearTimeout(now.going);
+      now.going = undefined;
+      now.panes = m.panes;
+      this.others.set(m.win, now);
+      this.watch(m.win);
+      this.left();
+    } else if (m.t === "close" || m.t === "dropped" || (m.t === "bye" && m.dock)) this.forget(m.win);
+    else if (m.t === "bye" && other) other.going ??= setTimeout(() => this.forget(m.win), GRACE_MS);
+  }
+
+  private watch(win: string): void {
+    const other = this.others.get(win);
+    if (!other || other.watching || !this.env.locks) return;
+    other.watching = true;
+    void this.env.locks.request(lockName(this.key, win), { mode: "shared" }, () => {
+      other.watching = false;
+      if (this.others.get(win) === other) other.going ??= setTimeout(() => this.forget(win), GRACE_MS);
+    });
+  }
+
+  private forget(win: string): void {
+    clearTimeout(this.others.get(win)?.going);
+    if (this.others.delete(win)) this.left();
+  }
+
+  private left(): void {
+    const now = new Set([...this.others.values()].flatMap((other) => other.panes));
+    const was = this.away.peek();
+    if (now.size !== was.size || [...now].some((pane) => !was.has(pane))) this.away.value = now;
   }
 }

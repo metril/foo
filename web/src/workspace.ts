@@ -290,7 +290,7 @@ export class Workspace {
     const stops = [
       // What other windows hold, or this one, is shown or hidden as it changes.
       effect(() => {
-        const now = this.own?.panes.value ?? this.windows?.hidden.value;
+        const now = this.own ? ("tab" in this.own.what ? this.own.away.value : this.own.panes.value) : this.windows?.hidden.value;
         if (elsewhere && now !== elsewhere) untracked(() => this.arrangement.update());
         elsewhere = now;
       }),
